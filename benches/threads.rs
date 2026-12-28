@@ -119,4 +119,6 @@ fn main() {
     println!("\n{:<44}{all:>9.2} ms", "20 new threads: open, change, snap, click");
     let (daemon, total) = memory(main(&h));
     println!("{:<44}{daemon:>9.1} MB\n{:<44}{total:>9.1} MB", "daemon itself, 20 threads open", "with its browsers and hosts");
+    common::pause(3000);
+    println!("{:<44}{:>9.1} MB", "daemon itself, 3 seconds later", memory(main(&h)).0);
 }

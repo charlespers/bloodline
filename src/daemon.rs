@@ -465,14 +465,20 @@ impl Daemon {
             drop(threads);
             // A second after a job its page has usually set its cookies.
             let _ = nudges.recv_timeout(seconds(if waiting { 1.0 } else { every() }));
+            let mut saved = false;
             for (key, t) in self.idle_for(1.0) {
                 if t.unsaved.load(Relaxed)
                     && let Some(mut s) = self.quiet(&key, &t)
-                    && t.unsaved.swap(false, Relaxed)
-                    && let Err(e) = s.save()
                 {
-                    eprintln!("{key} was not saved: {e}")
+                    t.unsaved.store(false, Relaxed);
+                    saved = true;
+                    if let Err(e) = s.save() {
+                        eprintln!("{key} was not saved: {e}")
+                    }
                 }
+            }
+            if saved {
+                give_back()
             }
             if last.elapsed().as_secs_f64() < every() {
                 continue;
@@ -539,6 +545,13 @@ impl Daemon {
 
 fn files(dir: &str) -> impl Iterator<Item = String> {
     fs::read_dir(paths::state().join(dir)).into_iter().flatten().flatten().filter_map(|f| f.file_name().into_string().ok())
+}
+/// glibc keeps what the jobs freed until it is asked.
+fn give_back() {
+    #[cfg(target_env = "gnu")]
+    unsafe {
+        libc::malloc_trim(0)
+    };
 }
 /// Of this process and all it started, in MB.
 fn memory() -> u64 {
