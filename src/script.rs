@@ -3,7 +3,7 @@ use crate::browser::{Browser, Event};
 use crate::outline;
 use crate::paths::{self, Result};
 use crate::session::{self, Engines, Secrets, Session, Tab};
-use rquickjs::{CatchResultExt, Context, Function, Runtime, Value as Js, prelude::MutFn};
+use rquickjs::{CatchResultExt, Context, Function, Module, Runtime, Value as Js, WriteOptions, prelude::MutFn};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json, value::RawValue};
 use std::cell::RefCell;
@@ -11,8 +11,14 @@ use std::collections::BTreeMap;
 use std::process::Command;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, LazyLock, Mutex, mpsc};
 use std::time::{Duration, Instant};
+
+/// page.js, compiled once. Every run needs it, and parsing it took longer than all else in a short run.
+static PAGE: LazyLock<Vec<u8>> = LazyLock::new(|| {
+    let context = Context::full(&Runtime::new().expect("a JavaScript engine")).expect("a JavaScript engine");
+    context.with(|ctx| Module::declare(ctx, "page.js", include_str!("page.js"))?.write(WriteOptions::default())).expect("page.js compiles")
+});
 
 pub struct Script {
     pub code: String,
@@ -198,7 +204,8 @@ fn attempt(
             "__end",
             Function::new(ctx.clone(), move |ok: bool, text: String| *done.borrow_mut() = Some(if ok { Ok(text) } else { Err(text) })),
         )?;
-        ctx.eval::<(), _>(include_str!("page.js")).catch(&ctx).map_err(|e| e.to_string())?;
+        // Safe: these bytes were written by this same engine, in this process.
+        unsafe { Module::load(ctx.clone(), &PAGE) }.and_then(|page| page.eval()).catch(&ctx).map_err(|e| e.to_string())?;
         let start: Function = ctx
             .eval("(code, setup) => { __run(code, setup).then(t => __end(true, t), e => __end(false, String(e?.message ?? e))) }")
             .map_err(|e| e.to_string())?;
