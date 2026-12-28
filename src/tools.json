@@ -1,0 +1,47 @@
+[
+  {
+    "name": "read",
+    "description": "Read public web pages as Markdown, several at once. No session, clicks or sign-in: use run for those.",
+    "inputSchema": { "type": "object", "properties": {
+      "urls": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 20 },
+      "selector": { "type": "string", "description": "Only this CSS selector" },
+      "main": { "type": "boolean", "description": "Only the main content" },
+      "offset": { "type": "integer", "description": "Go on from here in a long page" },
+      "max": { "type": "integer", "description": "Characters for each page (8000)" }
+    }, "required": ["urls"], "additionalProperties": false },
+    "annotations": { "readOnlyHint": true, "openWorldHint": true }
+  },
+  {
+    "name": "run",
+    "description": "Run JavaScript in this thread's own background browser, with a page like Playwright's. It never touches the user's browser, screen or mouse. Do several steps in one call and return only what you need.\nIn scope: page, context, pages(), state (an object kept between calls and shared by this thread's tabs), console.log, sleep(ms), and\nawait open(url) - go to a page\nawait md({selector, main}) - page as Markdown, the cheapest way to read it\nawait snap({selector, find, full, max}) - outline with refs, for finding what to click or fill; later calls show only changes; click plain text with page.getByText; find:\"text\" shows matching parts\nref(\"e12\") - locator for a ref from the latest snap\nawait fillSecret(locator, \"NAME\") - fill in a configured secret without seeing it\nreturn page.screenshot() to see the page.\nExample: await open(\"news.ycombinator.com\"); return snap({find:\"comments\"})\nCode that outlasts \"wait\" goes on as a job.",
+    "inputSchema": { "type": "object", "properties": {
+      "code": { "type": "string", "description": "JavaScript. The value of an expression, or what you return, is the result." },
+      "background": { "type": "boolean", "description": "Run in its own tab and return a job id at once. Shares cookies with this thread. Several can run together." },
+      "tab": { "type": "string", "description": "Name of a separate tab, for subagents working in parallel (\"main\")" },
+      "wait": { "type": "number", "description": "Seconds to wait before it goes on as a job (45)" },
+      "limit": { "type": "number", "description": "Seconds it may run before it is cancelled (600, background 1800)" }
+    }, "required": ["code"], "additionalProperties": false },
+    "annotations": { "readOnlyHint": false, "destructiveHint": true, "openWorldHint": true }
+  },
+  {
+    "name": "job",
+    "description": "Wait for, list or cancel jobs that run started.",
+    "inputSchema": { "type": "object", "properties": {
+      "action": { "type": "string", "enum": ["wait", "list", "cancel"] },
+      "id": { "type": "string", "description": "Job id. wait without one waits for all of this thread's jobs" },
+      "wait": { "type": "number", "description": "Seconds to wait (45)" }
+    }, "required": ["action"], "additionalProperties": false },
+    "annotations": { "readOnlyHint": false, "destructiveHint": false }
+  },
+  {
+    "name": "session",
+    "description": "Show or change this thread's browser session. Without arguments, shows it.",
+    "inputSchema": { "type": "object", "properties": {
+      "engine": { "type": "string", "enum": ["blood", "chrome"], "description": "blood is light and the default. chrome is for pages it gets wrong. Cookies and addresses move along; unsent form input does not" },
+      "login": { "type": "string", "description": "Start over signed in, from a saved login" },
+      "readOnly": { "type": "boolean", "description": "Block every request except GET and HEAD" },
+      "close": { "type": "boolean", "description": "Close the pages and forget this session" }
+    }, "additionalProperties": false },
+    "annotations": { "readOnlyHint": false, "destructiveHint": true }
+  }
+]

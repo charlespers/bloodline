@@ -1,0 +1,23 @@
+[package]
+name = "bloodline"
+version = "0.2.0"
+edition = "2024"
+license = "MIT"
+description = "Background browser sessions for coding agents, one per thread, on Blood Browser"
+repository = "https://github.com/charlespers/bloodline"
+
+[dependencies]
+libc = "0.2"
+rquickjs = "0.14"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+
+[profile.release]
+panic = "abort" # sessions are on disk, and half-changed ones in memory are worse than a restart
+lto = "fat"
+codegen-units = 1
+strip = true
+
+[[bench]]
+name = "threads"
+harness = false
