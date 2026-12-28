@@ -111,7 +111,16 @@ impl Home {
         }
     }
     pub fn mcp(&self) -> Mcp {
-        let mut child = self.command(&["mcp"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        self.mcp_from(self.command(&["mcp"]))
+    }
+    /// The same from another copy of the program.
+    pub fn mcp_of(&self, program: &std::path::Path) -> Mcp {
+        let mut command = Command::new(program);
+        command.arg("mcp").env_clear().envs(self.command(&[]).get_envs().filter_map(|(k, v)| Some((k, v?))));
+        self.mcp_from(command)
+    }
+    fn mcp_from(&self, mut command: Command) -> Mcp {
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         Mcp { to: child.stdin.take().unwrap(), from: BufReader::new(child.stdout.take().unwrap()), child, last: 0 }
     }
 }
@@ -160,6 +169,9 @@ impl Mcp {
     pub fn ask(&mut self, method: &str, params: Value) -> Value {
         self.send(method, params);
         self.next()
+    }
+    pub fn reply(&mut self, id: &Value, result: Value) {
+        writeln!(self.to, "{}", json!({ "jsonrpc": "2.0", "id": id, "result": result })).unwrap();
     }
     pub fn pid(&self) -> u64 {
         self.child.id().into()

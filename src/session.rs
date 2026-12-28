@@ -1,5 +1,6 @@
 //! What belongs to one thread: a browser context, its tabs, and what is kept of them on disk.
 use crate::browser::Browser;
+use crate::login::{self, Storage, Taken};
 use crate::paths::{self, Result, TempDir};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -7,9 +8,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
-const SOON: Duration = Duration::from_secs(10);
+pub const SOON: Duration = Duration::from_secs(10);
 
 /// The browsers, started when first needed.
 #[derive(Default)]
@@ -64,8 +65,9 @@ pub struct Saved {
     pub engine: String,
     pub read_only: bool,
     cookies: Vec<Value>,
-    /// localStorage by origin.
-    storage: BTreeMap<String, BTreeMap<String, String>>,
+    storage: Storage,
+    /// The saved login it is signed in with.
+    pub login: Option<Taken>,
     pub state: Map<String, Value>,
     /// The last known address of each named tab.
     pub tabs: BTreeMap<String, String>,
@@ -90,6 +92,8 @@ pub struct Session {
     /// The last outline of each tab, with its address.
     pub outlines: HashMap<String, (String, Vec<String>)>,
     pub secrets: Secrets,
+    /// When the file of its login last changed, as far as it knows.
+    met: Option<SystemTime>,
 }
 
 impl Session {
@@ -108,6 +112,7 @@ impl Session {
             origins: BTreeSet::new(),
             outlines: HashMap::new(),
             secrets: Arc::default(),
+            met: None,
         }
     }
     pub fn is_open(&self) -> bool {
@@ -134,12 +139,14 @@ impl Session {
             let browser = engines.get(self.engine())?;
             let made = browser.call(None, "Target.createBrowserContext", json!({}), SOON)?;
             let id = made["browserContextId"].as_str().ok_or("The browser made no context.")?.to_string();
+            self.meet_login()?;
             if !self.saved.cookies.is_empty() {
                 browser.call(None, "Storage.setCookies", json!({ "browserContextId": id, "cookies": self.saved.cookies }), SOON)?;
             }
-            let chrome = self.engine() == "chrome";
             self.context = Some(Context { browser, id });
-            self.restore_storage(chrome)?;
+            self.restore_storage(&self.saved.storage)?;
+        } else if self.saved.login.as_ref().is_some_and(|l| login::changed(&l.name) != self.met) {
+            self.save()?
         }
         let c = self.context.as_ref().unwrap();
         Ok((c.browser.clone(), c.id.clone(), lost))
@@ -155,8 +162,9 @@ impl Session {
         }
         Ok(tab)
     }
-    fn restore_storage(&mut self, chrome: bool) -> Result<()> {
-        let Some(c) = self.context.as_ref().filter(|_| !self.saved.storage.is_empty()) else { return Ok(()) };
+    fn restore_storage(&self, storage: &Storage) -> Result<()> {
+        let Some(c) = self.context.as_ref().filter(|_| !storage.is_empty()) else { return Ok(()) };
+        let chrome = self.engine() == "chrome";
         let made = c.browser.call(None, "Target.createTarget", json!({ "url": "about:blank", "browserContextId": c.id }), SOON)?;
         let tab = attach(&c.browser, made["targetId"].as_str().unwrap_or_default())?;
         let on = Some(tab.session.as_str());
@@ -165,7 +173,7 @@ impl Session {
             c.browser.blank.lock().unwrap().insert(tab.session.clone());
             c.browser.call(on, "Fetch.enable", json!({ "patterns": [{ "urlPattern": "*" }] }), SOON)?;
         }
-        for (origin, items) in &self.saved.storage {
+        for (origin, items) in storage {
             if chrome {
                 c.browser.call(on, "Page.navigate", json!({ "url": origin }), SOON)?;
             }
@@ -232,7 +240,38 @@ impl Session {
             }
         }
         // A browser that died has told us what it could before.
+        self.meet_login()?;
         self.write()
+    }
+    /// Gives its login what this thread was given, and takes over what others were.
+    fn meet_login(&mut self) -> Result<()> {
+        let live = self.browser().is_some();
+        let Some(login) = &mut self.saved.login else { return Ok(()) };
+        if login::changed(&login.name).is_none() {
+            self.saved.login = None; // the user deleted it
+            return Ok(());
+        }
+        let news = login.share(&self.saved.cookies, &self.saved.storage, live)?;
+        self.met = news.at;
+        let key = |c: &Value| ["domain", "path", "name"].map(|k| c[k].as_str().unwrap_or_default().to_string());
+        self.saved.cookies.retain(|c| !news.cookies.iter().any(|n| key(n) == key(c)));
+        self.saved.cookies.extend(news.cookies.iter().cloned());
+        for (origin, items) in &news.storage {
+            self.saved.storage.entry(origin.clone()).or_default().extend(items.clone())
+        }
+        if let Some(c) = self.context.as_ref().filter(|_| live) {
+            if !news.cookies.is_empty() {
+                let cookies = json!({ "browserContextId": c.id, "cookies": news.cookies });
+                c.browser.call(None, "Storage.setCookies", cookies, SOON)?;
+            }
+            self.restore_storage(&news.storage)?
+        }
+        Ok(())
+    }
+    /// Signs this session in as it is, with its pages open.
+    pub fn sign_in(&mut self, name: &str) -> Result<()> {
+        self.saved.login = Some(Taken::new(name));
+        self.save()
     }
     /// Blood answers for any site from any tab, Chrome only for the one the tab is on. What gets no answer stays as it was saved.
     pub fn keep_storage(&mut self, tab: &Tab) {
@@ -272,27 +311,20 @@ impl Session {
         *self = Session::load(&self.saved.key);
     }
 
+    /// Starts over, signed in.
     pub fn use_login(&mut self, name: &str) -> Result<()> {
-        let text = fs::read(login_file(name)?).map_err(|_| format!("There is no saved login \"{name}\"."))?;
-        let login: Saved = serde_json::from_slice(&text).map_err(|e| e.to_string())?;
-        self.saved = Saved { cookies: login.cookies, storage: login.storage, tabs: BTreeMap::new(), ..self.saved.clone() };
-        self.write()
+        login::load(name)?;
+        self.saved =
+            Saved { cookies: vec![], storage: Storage::new(), tabs: BTreeMap::new(), login: Some(Taken::new(name)), ..self.saved.clone() };
+        self.save()
     }
 }
 
-fn login_file(name: &str) -> Result<PathBuf> {
-    Ok(paths::state().join("logins").join(format!("{}.json", paths::safe_name(name)?)))
-}
-pub fn write_login(name: &str, login: &Saved) -> Result<PathBuf> {
-    let file = login_file(name)?;
-    paths::write_private(&file, &serde_json::to_vec(login).map_err(|e| e.to_string())?)?;
-    Ok(file)
-}
-/// All that a browser someone signed in to holds, for `bloodline login`.
-pub fn capture(browser: &Browser) -> Result<(Saved, usize)> {
+/// All that a browser someone signed in to holds.
+pub fn capture(browser: &Browser) -> Result<(Vec<Value>, Storage)> {
     let got = browser.call(None, "Storage.getCookies", json!({}), SOON)?;
-    let cookies: Vec<_> = got["cookies"].as_array().into_iter().flatten().map(cookie).collect();
-    let mut storage = BTreeMap::new();
+    let cookies = got["cookies"].as_array().into_iter().flatten().map(cookie).collect();
+    let mut storage = Storage::new();
     let list = browser.call(None, "Target.getTargets", json!({}), SOON)?;
     for t in list["targetInfos"].as_array().into_iter().flatten().filter(|t| t["type"] == "page") {
         let (Some(origin), Ok(tab)) =
@@ -310,8 +342,7 @@ pub fn capture(browser: &Browser) -> Result<(Saved, usize)> {
             storage.insert(origin.to_string(), items);
         }
     }
-    let count = cookies.len();
-    Ok((Saved { cookies, storage, ..Default::default() }, count))
+    Ok((cookies, storage))
 }
 
 fn attach(browser: &Browser, target: &str) -> Result<Tab> {

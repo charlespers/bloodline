@@ -34,6 +34,12 @@ pub struct Record {
     pub images: Vec<Picture>,
     notes: Vec<String>,
     place: String,
+    /// Its result was given to whoever asked for it.
+    #[serde(default = "yes")]
+    pub told: bool,
+}
+fn yes() -> bool {
+    true
 }
 impl Record {
     pub fn load(id: &str) -> Option<Record> {
@@ -41,6 +47,16 @@ impl Record {
     }
     fn text_file(&self) -> PathBuf {
         dir().join(&self.id).with_extension("txt")
+    }
+    /// Notes on disk that this result was given out.
+    pub fn told(&self) {
+        if let Some(mut kept) = Record::load(&self.id).filter(|r| !r.told) {
+            kept.told = true;
+            let _ = kept.keep();
+        }
+    }
+    fn keep(&self) -> Result<()> {
+        paths::write_private(&dir().join(&self.id).with_extension("json"), &serde_json::to_vec(self).map_err(|e| e.to_string())?)
     }
     /// What an agent reads. The rest of a long result goes to a file it can open.
     pub fn show(&self, max: usize) -> Result<String> {
@@ -88,6 +104,8 @@ pub struct Job {
     pub limit: f64,
     pub cancelled: Arc<AtomicBool>,
     pub log: Arc<Mutex<Vec<String>>>,
+    /// It waits for the user to answer.
+    pub asking: Arc<AtomicBool>,
     wake: mpsc::Sender<Event>,
     progress: Mutex<Progress>,
     change: Condvar,
@@ -105,6 +123,7 @@ impl Job {
             limit,
             cancelled: Arc::default(),
             log: Arc::default(),
+            asking: Arc::default(),
             wake,
             progress,
             change: Condvar::new(),
@@ -154,16 +173,16 @@ impl Job {
             images: out.images,
             notes: out.notes,
             place: out.place,
+            told: false,
         };
         let mut p = self.progress.lock().unwrap();
         if p.stage == Stage::Ended {
             return;
         }
-        if p.shown {
-            let text = serde_json::to_vec(&record).unwrap();
-            if let Err(e) = paths::write_private(&dir().join(&self.id).with_extension("json"), &text) {
-                eprintln!("The result of {} was not kept: {e}", self.id)
-            }
+        if p.shown
+            && let Err(e) = record.keep()
+        {
+            eprintln!("The result of {} was not kept: {e}", self.id)
         }
         p.stage = Stage::Ended;
         p.record = Some(Arc::new(record));
@@ -181,6 +200,8 @@ impl Job {
             "being cancelled"
         } else if p.stage == Stage::Queued {
             "queued"
+        } else if self.asking.load(Relaxed) {
+            "waiting for the user, who can answer on their desktop, in this chat if it shows the question, or with \"bloodline approve\" in a terminal"
         } else {
             "running"
         };

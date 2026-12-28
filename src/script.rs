@@ -1,5 +1,7 @@
 //! Runs an agent's JavaScript in an engine of its own, which starts in about a millisecond and is gone when the code ends.
+use crate::ask::{self, Asks, Card};
 use crate::browser::{Browser, Event};
+use crate::login;
 use crate::outline;
 use crate::paths::{self, Result};
 use crate::session::{self, Engines, Secrets, Session, Tab};
@@ -25,12 +27,19 @@ pub struct Script {
     /// The named tab to use, or a new one that closes afterwards.
     pub tab: Option<String>,
     pub cancelled: Arc<AtomicBool>,
-    pub end: Instant,
+    pub end: Arc<Mutex<Instant>>,
+    /// Of the job it runs for, with whether it waits for the user.
+    pub job: String,
+    pub asking: Arc<AtomicBool>,
+    pub asks: Arc<Asks>,
     pub log: Arc<Mutex<Vec<String>>>,
 }
 impl Script {
     fn over(&self) -> bool {
-        self.cancelled.load(Relaxed) || Instant::now() >= self.end
+        self.cancelled.load(Relaxed) || Instant::now() >= self.end()
+    }
+    fn end(&self) -> Instant {
+        *self.end.lock().unwrap()
     }
 }
 /// In base64.
@@ -57,6 +66,8 @@ struct End {
     text: String,
     images: Vec<usize>,
     state: Option<Map<String, Value>>,
+    /// It ended on a page to sign in on, though it uses a login.
+    out: bool,
     at: Place,
 }
 #[derive(Deserialize, Default)]
@@ -154,13 +165,18 @@ fn attempt(
         }
         (browser, id, tab, reopen, s.saved.state.clone(), s.secrets.clone())
     };
-    let setup = json!({ "target": tab.target, "session": tab.session, "state": state, "reopen": reopen, "blood": session.lock().unwrap().engine() == "blood" }).to_string();
+    let setup = {
+        let s = session.lock().unwrap();
+        let login = s.saved.login.as_ref().map(|l| &l.name);
+        let guard = login.is_some() && paths::config()?.guard;
+        json!({ "target": tab.target, "session": tab.session, "state": state, "reopen": reopen, "blood": s.engine() == "blood", "login": login, "guard": guard }).to_string()
+    };
 
     let runtime = Runtime::new().map_err(|e| e.to_string())?;
     runtime.set_memory_limit(256 << 20);
     runtime.set_max_stack_size(1 << 20);
-    let (cancelled, end) = (script.cancelled.clone(), script.end);
-    runtime.set_interrupt_handler(Some(Box::new(move || cancelled.load(Relaxed) || Instant::now() >= end)));
+    let (cancelled, end) = (script.cancelled.clone(), script.end.clone());
+    runtime.set_interrupt_handler(Some(Box::new(move || cancelled.load(Relaxed) || Instant::now() >= *end.lock().unwrap())));
     let context = Context::full(&runtime).map_err(|e| e.to_string())?;
     let asked: Rc<RefCell<Vec<Ask>>> = Rc::default();
     let ended: Rc<RefCell<Option<Result<String>>>> = Rc::default();
@@ -231,6 +247,8 @@ fn attempt(
         });
     };
     let mut timers: BTreeMap<(Instant, u64), ()> = BTreeMap::new();
+    // The question under way, and the time the run had left when it was put. Waiting for the user doesn't count.
+    let mut question: Option<(u64, Duration)> = None;
     let result = loop {
         while runtime.is_job_pending() {
             let _ = runtime.execute_pending_job();
@@ -252,6 +270,16 @@ fn attempt(
                             (),
                         );
                     }
+                    "ask" | "signIn" if question.is_some() => answer(ask.id, Err("ask the user one thing at a time".into())),
+                    "ask" | "signIn" => match work.question(&ask, tx.clone()) {
+                        Ok(()) => {
+                            let left = script.end().saturating_duration_since(Instant::now());
+                            *script.end.lock().unwrap() = Instant::now() + left + ask::LONGEST * 2;
+                            script.asking.store(true, Relaxed);
+                            question = Some((ask.id, left));
+                        }
+                        Err(e) => answer(ask.id, Err(e)),
+                    },
                     _ => answer(ask.id, work.op(&ask)),
                 }
             }
@@ -264,9 +292,13 @@ fn attempt(
                 answer(id, Ok(String::new()));
                 continue;
             }
-            next => rx.recv_timeout(next.map_or(script.end, |(at, _)| at.min(script.end)).saturating_duration_since(now)).ok(),
+            next => rx.recv_timeout(next.map_or(script.end(), |(at, _)| at.min(script.end())).saturating_duration_since(now)).ok(),
         };
         if let Some(Event::Reply { token, body }) = event {
+            if let Some((_, left)) = question.take_if(|(id, _)| *id == token) {
+                *script.end.lock().unwrap() = Instant::now() + left;
+                script.asking.store(false, Relaxed);
+            }
             answer(token, body.map(|b| b.get().to_string()))
         }
     };
@@ -291,6 +323,13 @@ fn attempt(
         out.notes.push(format!("Read-only: blocked {what}"))
     }
     s.visited(&end.at.url);
+    if let Some(login) = s.saved.login.as_mut().filter(|_| end.out) {
+        login.out = true;
+        out.notes.push(format!(
+            "This looks like a sign-in page. If the login \"{}\" has ended, await signIn() asks the user to renew it.",
+            login.name
+        ))
+    }
     Ok(end)
 }
 
@@ -319,6 +358,13 @@ struct Look {
     frames: Vec<(String, String)>,
 }
 #[derive(Deserialize)]
+struct Question {
+    title: String,
+    text: String,
+    yes: String,
+    picture: Option<usize>,
+}
+#[derive(Deserialize)]
 struct Shot {
     data: String,
 }
@@ -330,6 +376,49 @@ struct Part {
     main: bool,
 }
 impl Work<'_> {
+    /// Puts a question to the user, and sends the answer to the script when there is one.
+    fn question(&self, ask: &Ask, tx: mpsc::Sender<Event>) -> Result<()> {
+        let (asks, job, cancelled, id) = (self.script.asks.clone(), self.script.job.clone(), self.script.cancelled.clone(), ask.id);
+        let secrets = self.session.lock().unwrap().secrets.clone();
+        let work: Box<dyn FnOnce() -> Result<Option<bool>> + Send> = if ask.op == "ask" {
+            let q: Question = serde_json::from_str(&ask.a).map_err(|e| e.to_string())?;
+            let picture = q.picture.and_then(|i| self.images.borrow().get(i).and_then(|p| decode(&p.data).ok()));
+            let card = Card { title: q.title, text: redact(&secrets, &q.text), yes: q.yes, no: "No".into(), picture: None };
+            Box::new(move || Ok(asks.ask(&job, card, picture, || cancelled.load(Relaxed))))
+        } else {
+            let (name, url) = (ask.a.clone(), ask.b.clone());
+            paths::safe_name(&name)?;
+            Box::new(move || {
+                let card =
+                    |title: String, text: String, yes: &str| Card { title, text, yes: yes.into(), no: "Not now".into(), picture: None };
+                let site = session::origin(&url).unwrap_or(&url).to_string();
+                let text = format!("An agent needs you to sign in to {site}. A window opens for it, and the login is saved as \"{name}\".");
+                let first = card(format!("Sign in to {name}?"), text, "Open the window");
+                if asks.ask(&job, first, None, || cancelled.load(Relaxed)) != Some(true) {
+                    return Ok(Some(false));
+                }
+                let window = login::Window::open(&name, &url)?;
+                let text = format!("Sign in to {site} in the new window and leave it open. Then choose this.");
+                let then = card(format!("Signed in to {name}?"), text, "I'm signed in");
+                let done = asks.ask(&job, then, None, || cancelled.load(Relaxed) || !window.browser.alive());
+                if done == Some(true) { window.save().map(|_| done) } else { Ok(Some(false)) }
+            })
+        };
+        std::thread::spawn(move || {
+            let text = work().map(|said| {
+                if said == Some(true) {
+                    "\"yes\""
+                } else if said.is_some() {
+                    "\"no\""
+                } else {
+                    "\"\""
+                }
+            });
+            let body = text.map(|t| RawValue::from_string(t.into()).unwrap());
+            let _ = tx.send(Event::Reply { token: id, body });
+        });
+        Ok(())
+    }
     fn op(&self, ask: &Ask) -> Result<String> {
         let (a, b, c) = (&ask.a, &ask.b, &ask.c);
         match ask.op.as_str() {
@@ -358,6 +447,7 @@ impl Work<'_> {
                 }
                 Ok((images.len() - 1).to_string())
             }
+            "signedIn" => self.session.lock().unwrap().sign_in(a).map(|_| String::new()),
             "newTab" => {
                 let mut s = self.session.lock().unwrap();
                 let tab = s.new_tab(self.engines)?;

@@ -31,6 +31,10 @@ pub struct Config {
     pub blood: Option<PathBuf>,
     pub chrome: Option<PathBuf>,
     pub secrets: BTreeMap<String, Secret>,
+    /// Asks the user in place of a desktop notification. It gets the question as JSON and prints "yes" or "no".
+    pub ask: Vec<String>,
+    /// In a signed-in session, buttons like Post, Pay and Delete work only through `approve`.
+    pub guard: bool,
 }
 #[derive(Deserialize)]
 pub struct Secret {
@@ -50,6 +54,8 @@ impl Default for Config {
             blood: None,
             chrome: None,
             secrets: BTreeMap::new(),
+            ask: Vec::new(),
+            guard: true,
         }
     }
 }

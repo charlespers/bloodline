@@ -20,8 +20,11 @@ fn dial(hello: &str) -> Option<BufReader<UnixStream>> {
     (serde_json::from_str::<Value>(&line).ok()?["ready"] == true).then_some(from)
 }
 pub fn connect(thread: Option<String>, start: bool) -> Result<BufReader<UnixStream>> {
+    connect_as(thread, start, false)
+}
+fn connect_as(thread: Option<String>, start: bool, asks: bool) -> Result<BufReader<UnixStream>> {
     let fixed = thread.is_some() || env::var_os("BLOODLINE_THREAD").is_some();
-    let hello = Hello { version: env!("CARGO_PKG_VERSION").into(), thread: thread.unwrap_or_else(paths::thread), fixed };
+    let hello = Hello { version: env!("CARGO_PKG_VERSION").into(), thread: thread.unwrap_or_else(paths::thread), fixed, asks };
     let hello = serde_json::to_string(&hello).unwrap() + "\n";
     if let Some(link) = dial(&hello) {
         return Ok(link);
@@ -71,7 +74,9 @@ fn launch(attempt: usize) -> Result<()> {
     if env::var_os("XDG_RUNTIME_DIR").is_none() && fs::exists(&runtime).unwrap_or(false) {
         set.push(("XDG_RUNTIME_DIR".into(), runtime))
     }
+    // After an update Linux calls the file we were started from "… (deleted)", and the new one has its name.
     let me = env::current_exe().map_err(|e| e.to_string())?;
+    let me = me.to_str().and_then(|m| m.strip_suffix(" (deleted)")).map(Into::into).unwrap_or(me);
     // As a user service it outlives the agent that started it, and yields the processor to whatever you are doing.
     if env::var_os("BLOODLINE_HOME").is_none()
         && let Some(run) = paths::which("systemd-run")
@@ -126,16 +131,37 @@ fn launch(attempt: usize) -> Result<()> {
 struct Head<'a> {
     #[serde(borrow)]
     id: Option<&'a RawValue>,
+    #[serde(default)]
+    method: String,
 }
 fn id(line: &str) -> Option<String> {
     serde_json::from_str::<Head>(line).ok()?.id.map(|id| id.get().into())
 }
+/// Whether the user is who answers this app's questions. Others say they ask too, but T3 Code says yes for Codex by itself when that
+/// has full access, so only an app known to ask counts.
+fn asks(line: &str) -> Option<bool> {
+    let v: Value = serde_json::from_str(line).ok().filter(|v: &Value| v["method"] == "initialize")?;
+    Some(v["params"]["clientInfo"]["name"] == "claude-code" && v["params"]["capabilities"]["elicitation"].is_object())
+}
 /// Passes lines between the agent and the daemon. If the daemon goes, open calls fail and the next one starts another.
 pub fn pipe() -> Result<()> {
     let mut link: Option<(UnixStream, Open)> = None;
+    let mut asking = false;
     for line in io::stdin().lines() {
         let line = line.map_err(|e| e.to_string())? + "\n";
-        let Some(id) = id(&line) else { continue }; // notifications need nothing from us
+        let Ok(Head { id: Some(id), method }) = serde_json::from_str(&line) else { continue }; // notifications need nothing from us
+        let id = id.get().to_string();
+        if method.is_empty() {
+            // An answer to a question of the daemon's.
+            if let Some((to, _)) = &mut link {
+                let _ = to.write_all(line.as_bytes());
+            }
+            continue;
+        }
+        if let Some(asks) = asks(&line).filter(|a| *a != asking) {
+            asking = asks;
+            link = None; // the daemon hears of it when we connect
+        }
         if let Some((to, open)) = &mut link {
             open.lock().unwrap().push(id.clone());
             // When it could not be sent, it is still ours unless the reader has answered it with a failure.
@@ -145,7 +171,7 @@ pub fn pipe() -> Result<()> {
         }
         link = None;
         let open = Open::new(vec![id].into());
-        match connect(None, true) {
+        match connect_as(None, true, asking) {
             Ok(from) => {
                 let mut to = from.get_ref().try_clone().map_err(|e| e.to_string())?;
                 let _ = to.write_all(line.as_bytes()); // if this fails, so does the reader, and says so

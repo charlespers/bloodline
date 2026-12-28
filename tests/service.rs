@@ -214,3 +214,13 @@ fn a_person_signs_in_once_and_agents_start_signed_in() {
     h.cli("a", &["session", "--login", "shop"]);
     has!(h.run("a", "await open('SITE'); return page.evaluate(() => document.cookie + localStorage.token)"), "sid=7t\n");
 }
+#[test]
+fn an_agent_started_before_an_update_can_start_the_new_version() {
+    let h = Home::new(json!({}));
+    let (program, next) = (h.dir.join("bloodline"), h.dir.join("next"));
+    std::fs::copy(h.command(&[]).get_program(), &program).unwrap();
+    std::fs::copy(&program, &next).unwrap();
+    let mut m = h.mcp_of(&program);
+    std::fs::rename(&next, &program).unwrap();
+    has!(m.run("return 'still here'", "a"), "still here");
+}

@@ -41,9 +41,27 @@ return snap({ find: "comments" })   // an outline with refs; after a plain snap(
 - **Idle threads cost nothing.** After 15 minutes, or sooner when memory is tight, a thread's cookies, storage, addresses and `state` go to disk and its pages close. The next call brings them back. `localStorage` is kept for sites a run ended on. Unsent form input and `sessionStorage` are lost.
 - **Runaway code hurts only itself.** Each run has a JavaScript engine of its own, with limits on time, memory and output. The time limit starts when a job does, not while it waits for a free place.
 
+## Your yes
+
+`await approve(button, "Publishes the campaign")` is for steps that act in your name. The agent fills everything in first. You then see its words, and apart from them what the page itself shows: the button, the address, what the fields hold, the amounts, and a picture with the button outlined. Bloodline presses the button if you say yes and the button, address, fields and amounts are still the same. The page waits for up to 12 hours.
+
+You can answer in three places, and the first answer counts:
+
+- **On the desktop** (Linux, with `notify-send`), in a notification with buttons. It never takes the focus.
+- **In the chat**, for Claude Code, also inside T3 Code, where it is an approval card. Not for Codex: with full access, T3 Code says yes for it without asking you.
+- **In a terminal**, with `bloodline approve`, for example over SSH.
+
+`"ask": ["my-command"]` in the config replaces the notification, for example to reach your phone. It gets the question as JSON in its last argument, and prints `yes` or `no`.
+
+In a session with a saved login, buttons called Post, Send, Pay, Delete and the like work only this way. It goes by their English names, so it catches a hasty agent and not a determined one. `"guard": false` turns it off.
+
 ## Sign-ins and secrets
 
-`bloodline login github https://github.com/login` opens a separate window for you to sign in. Agents then use `session({login: "github"})`. The cookies are kept in a file only your user can read. They are not encrypted, and any agent running as you can use them.
+When a page wants you to sign in, the agent calls `await signIn("github")`. You are asked first, then a window opens for you to sign in. `bloodline login github https://github.com/login` does the same from a terminal. Other threads use it with `session({login: "github"})`.
+
+Sites renew their cookies as they are used. What one thread is given goes back to the saved login, and the others take it over on their next run, so it lasts as long as the site allows. A thread that ends up on a sign-in page keeps that to itself and tells the agent to ask you.
+
+The cookies are kept in a file only your user can read. They are not encrypted, and any agent running as you can use them.
 
 Secrets are filled in on one exact site and removed from output. Configure them in `~/.config/bloodline/config.json`:
 
@@ -70,6 +88,8 @@ The other settings, with their defaults, are at the top of [src/paths.rs](src/pa
 - `page` has the common part of Playwright, not all of it. A missing method says what there is instead. There is no `route`, download or frame API.
 - An outline gives refs to links, buttons and fields. Click plain text that acts as a button with `page.getByText()`.
 - Read-only blocks requests other than GET, HEAD and OPTIONS. It doesn't cover WebSockets, or sites that change things on a GET.
+- An agent with a shell could also press a button with `page.evaluate`, or answer its own question. `approve` keeps honest agents from acting on a guess, and shows you facts they didn't write.
+- Two threads that renew the same login at the same moment can still sign each other out, on sites that accept only the newest token.
 - An agent can still get a secret out if it tries, for example by having the page encode it.
 - Cursor and Grok don't tell MCP servers which thread is calling. Their sessions are still separate, but last only as long as the MCP connection, and aren't shared with `bloodline` in their shell. Job ids work in both.
 - Built and used on Linux. On macOS only the test suite has run.

@@ -1,7 +1,9 @@
+mod ask;
 mod browser;
 mod client;
 mod daemon;
 mod jobs;
+mod login;
 mod markdown;
 mod mcp;
 mod outline;
@@ -23,6 +25,7 @@ const HELP: &str = "bloodline: background browser sessions for coding agents, on
   bloodline job list|wait|cancel [ID]    [--wait S] [--all]
   bloodline session [--engine blood|chrome] [--login NAME] [--read-only | --no-read-only] [--close]
   bloodline login NAME URL    sign in yourself, in a window of its own, and save it for agents
+  bloodline approve           see what agents want to do, and say yes or no
   bloodline status | stop [--force] | doctor
   bloodline mcp               the same tools as an MCP server on standard I/O
 
@@ -127,6 +130,7 @@ fn run(command: &str, given: Vec<String>) -> Result<bool> {
             let (Some(name), Some(url)) = (words.next(), words.next()) else { return Err("Usage: bloodline login NAME URL".into()) };
             return login(&name, &url).map(|_| true);
         }
+        "approve" => return approve().map(|_| true),
         "doctor" => return Ok(doctor()),
         _ => return Err(format!("Unknown command: {command}\n\n{HELP}")),
     }
@@ -149,23 +153,47 @@ fn run(command: &str, given: Vec<String>) -> Result<bool> {
 
 /// Opens an ordinary window with an empty profile for a person to sign in to, and keeps what it then holds.
 fn login(name: &str, url: &str) -> Result<()> {
-    paths::safe_name(name)?;
-    paths::private_dir(&paths::state().join("logins"))?;
-    let profile = paths::TempDir::new()?;
-    let browser = browser::Browser::chrome(&profile.0, Some(url))?;
+    let window = login::Window::open(name, url)?;
     print!("Sign in in the new window. Keep it open, then press Enter here to save it as \"{name}\". ");
     let _ = io::stdout().flush();
     let (enter, pressed) = mpsc::channel();
     std::thread::spawn(move || enter.send(io::stdin().read_line(&mut String::new())));
     while pressed.recv_timeout(Duration::from_millis(200)).is_err() {
-        if !browser.alive() {
+        if !window.browser.alive() {
             return Err("The window was closed before you pressed Enter, so nothing was saved.".into());
         }
     }
-    let kept = session::capture(&browser).and_then(|(login, count)| session::write_login(name, &login).map(|file| (file, count)));
-    browser.stop();
-    let (file, count) = kept?;
-    println!("Saved {count} cookies. Agents can use it with session({{login:\"{name}\"}}). To remove it, delete {}", file.display());
+    let count = window.save()?;
+    println!("Saved {count} cookies. Agents can use it with session({{login:\"{name}\"}}), and keep it fresh.");
+    Ok(())
+}
+
+/// Puts each open question to the person at the terminal.
+fn approve() -> Result<()> {
+    if unsafe { libc::isatty(0) } == 0 {
+        return Err("Only the user can answer, at a terminal.".into());
+    }
+    let link = client::connect(None, false).map_err(|_| "Nothing is waiting for you.")?;
+    let asks = client::call(link, "bloodline/asks", json!({}))?;
+    let asks = asks.as_array().filter(|a| !a.is_empty()).ok_or("Nothing is waiting for you.")?;
+    for ask in asks {
+        let card = &ask["card"];
+        let text = |key: &str| card[key].as_str().unwrap_or_default().to_string();
+        println!("{}\n\n{}\n", text("title"), text("text"));
+        if !card["picture"].is_null() {
+            println!("Picture: {}\n", text("picture"))
+        }
+        print!("{}? [y/n, Enter to leave it open] ", text("yes"));
+        let _ = io::stdout().flush();
+        let mut line = String::new();
+        io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
+        let yes = match line.trim().to_lowercase().as_str() {
+            "y" | "yes" => true,
+            "n" | "no" => false,
+            _ => continue,
+        };
+        client::call(client::connect(None, false)?, "bloodline/answer", json!({ "id": ask["id"], "yes": yes }))?;
+    }
     Ok(())
 }
 

@@ -50,7 +50,20 @@
       filter: (els, s) => els.filter(el => (!s.hasText || match(el.textContent, s.hasText)) && (!s.hasNotText || !match(el.textContent, s.hasNotText))),
       nth: (els, s) => [els.at(s.nth)].filter(Boolean)
     };
+    // Buttons that send, spend or delete, by their name. Links and menus only lead somewhere.
+    const risk = /^(publish|post|send|submit|pay|buy|purchase|place (your )?order|order now|check ?out|subscribe|confirm|delete|remove|transfer|withdraw|donate|tweet|reply|comment|launch|go live|deploy|authorize|invite|follow|book|sign up)\b/i;
+    const risky = el => { el = el?.closest('button,input,[role=button],a'); return el && !/^(link|tab|menuitem|textbox|searchbox|combobox)$/.test(role(el)) && !el.hasAttribute('aria-haspopup') && risk.test(name(el)) ? clean(name(el)).slice(0, 60) : ''; };
+    // What Enter or Ctrl+Enter would press for the field that has the focus.
+    const enters = combo => { const el = document.activeElement, form = el?.form ?? el?.closest('form'); return !el || el === document.body ? '' : risky(el) || (combo || el.tagName === 'INPUT') && risky([...form?.querySelectorAll('button,input[type=submit]') ?? []].find(b => /^(submit|image)$/.test(b.type))) || (combo && (el.isContentEditable || el.tagName === 'TEXTAREA') ? 'send with ' + combo : ''); };
+    // What a yes to this button would be about: its name, what the fields around hold, and the amounts shown.
+    const facts = el => {
+      const part = el.closest('form,dialog,[role=dialog],main') ?? document.body, short = s => clean(s).slice(0, 300);
+      const fields = all(document).filter(e => (/^(INPUT|TEXTAREA|SELECT)$/.test(e.tagName) && !/^(hidden|submit|button|reset|image)$/.test(e.type) || e.isContentEditable && !e.parentElement?.isContentEditable) && visible(e))
+        .map(e => [short(name(e)).slice(0, 80) || e.name || 'Text', e.type === 'password' ? '(hidden)' : /^(checkbox|radio)$/.test(e.type) ? (e.checked ? 'yes' : '') : e.type === 'file' ? [...e.files].map(f => f.name).join(', ') : e.tagName === 'SELECT' ? [...e.selectedOptions].map(o => o.label).join(', ') : e.isContentEditable ? e.innerText : e.value]).filter(f => clean(f[1]));
+      return { url: location.href, button: short(name(el)) || clean(el.outerHTML).slice(0, 80), fields, amounts: [...new Set(part.innerText.match(/(?:[$€£¥]|\b(?:USD|EUR|GBP))\s?\d[\d.,]*/g) ?? [])].slice(0, 12) };
+    };
     return {
+      risky, enters, facts,
       find: (list, from = document) => [...new Set(list.reduce((els, s) => steps[Object.keys(s)[0]](els, s), [from]))],
       one(list, from) { const els = this.find(list, from); if (els.length > 1) throw `matches ${els.length} elements: ${els.slice(0, 3).map(el => clean(el.outerHTML).slice(0, 80)).join('  ')}. Narrow it, or add .first() or .nth(i)`; return els[0] ?? null; },
       visible
@@ -123,7 +136,8 @@
     _call(f, args = [], options) { return this._with(async id => ({ value: await this._page._callOn(id, f, args) }), options).then(r => r.value); }
     _aim(options, enabled, then) { return this._with(async id => { const at = await this._page._callOn(id, aim, [enabled]); return typeof at === 'string' ? { wait: at } : then(at, id); }, options); }
 
-    click(options = {}) {
+    async click(options = {}) {
+      if (guard && !options._approved) refuse(await this._find('els => els.length === 1 ? bl.risky(els[0]) : ""', this._steps).catch(() => ''), this._label);
       return this._aim(options, true, async at => {
         const button = options.button ?? 'left', modifiers = (options.modifiers ?? []).reduce((m, k) => m | flags[k], 0), buttons = { left: 1, right: 2, middle: 4 }[button];
         const mouse = (type, more) => this._page._cdp('Input.dispatchMouseEvent', { type, ...at, modifiers, ...more });
@@ -201,6 +215,10 @@
     }
   }
 
+  // In a signed-in session, what sends or spends waits for the user.
+  let guard = false;
+  const refuse = (what, label) => { if (what) throw new Error(`${label}: "${what}" acts in the user's name, so it needs their yes. Use await approve(button, "what it does") in place of this step. Don't try another way.`); };
+
   class Picture { constructor(index) { this._index = Number(index); } toJSON() { return '(picture)'; } }
   class Page {
     constructor(target, session) {
@@ -215,7 +233,7 @@
         insertText: text => this._cdp('Input.insertText', { text }),
         press: key => this._key(key)
       };
-      this.mouse = { wheel: (deltaX, deltaY) => this._cdp('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 400, y: 300, deltaX, deltaY }), click: async (x, y) => { for (const type of ['mousePressed', 'mouseReleased']) await this._cdp('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 }); } };
+      this.mouse = { wheel: (deltaX, deltaY) => this._cdp('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 400, y: 300, deltaX, deltaY }), click: async (x, y) => { if (guard) refuse(await this._world(`bl.risky(document.elementFromPoint(${Number(x)}, ${Number(y)}))`).catch(() => ''), 'mouse.click'); for (const type of ['mousePressed', 'mouseReleased']) await this._cdp('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 }); } };
     }
     async _cdp(method, params = {}) { return JSON.parse(await ask('cdp', method, JSON.stringify(params), this._session)); }
     async _value(method, params) {
@@ -252,6 +270,7 @@
       const [code, text = key.length === 1 ? key : undefined] = keys[key] ?? [/[a-z0-9]/i.test(key) ? key.toUpperCase().charCodeAt(0) : 0];
       const event = { key: key === 'Space' ? ' ' : key, code: /^[a-z]$/i.test(key) ? 'Key' + key.toUpperCase() : /^\d$/.test(key) ? 'Digit' + key : key.length > 1 ? key : '', windowsVirtualKeyCode: code, modifiers };
       const types = text !== undefined && !(modifiers & 7);
+      if (guard && (key === 'Enter' || key === 'Space')) refuse(await this._world(key === 'Enter' ? `bl.enters(${JSON.stringify(modifiers & 6 ? combo : '')})` : 'bl.risky(/^(BUTTON|INPUT)$/.test(document.activeElement?.tagName) ? document.activeElement : null)').catch(() => ''), key);
       await this._cdp('Input.dispatchKeyEvent', { type: types ? 'keyDown' : 'rawKeyDown', ...event, ...(types && { text }), ...(modifiers & 2 && key === 'a' && { commands: ['selectAll'] }) });
       await this._cdp('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
       if (key === 'Enter') await this._settle();
@@ -315,7 +334,8 @@
   const wrap = json => { const { target, session } = JSON.parse(json); return new Page(target, session); };
 
   globalThis.__run = async (code, setup) => {
-    const { target, session, state, reopen, blood } = JSON.parse(setup);
+    const { target, session, state, reopen, blood, login, guard: on } = JSON.parse(setup);
+    guard = on;
     const raw = new Page(target, session), page = strict(raw, 'page');
     const console = Object.fromEntries(['log', 'info', 'warn', 'error', 'debug'].map(k => [k, (...a) => __log(a.map(show).join(' '))]));
     globalThis.console = console;
@@ -355,6 +375,31 @@
         });
       }
     };
+    // Shows the user the button, and presses it if they say yes to it as it was shown.
+    scope.approve = async (target, what) => {
+      if (typeof what !== 'string' || !what.trim()) throw new Error('approve(button, "what it does, in a sentence") needs both');
+      const l = typeof target === 'string' ? raw.locator(target) : target, p = l._page, one = s => String(s).replace(/\s+/g, ' ').trim();
+      const look = () => l._aim({}, true, async () => l._find('els => bl.facts(els[0])', l._steps));
+      const before = await look(), frame = on => l.evaluate((e, on) => { if (on) { e.dataset.bloodline = e.style.outline; e.style.outline = '4px solid #e11'; } else { e.style.outline = e.dataset.bloodline; delete e.dataset.bloodline; } }, on);
+      await frame(true);
+      let picture;
+      try { picture = (await p.screenshot())._index; } finally { await frame(false).catch(() => {}); }
+      const text = [`The agent says: ${one(what).slice(0, 400)}`, `Button: ${before.button}`, `Page: ${before.url.slice(0, 200)}`, ...before.fields.slice(0, 15).map(([k, v]) => `${k}: ${one(v).slice(0, 300)}`), before.fields.length > 15 && `and ${before.fields.length - 15} more fields`, before.amounts.length && `Amounts shown: ${before.amounts.join(', ')}`].filter(Boolean).join('\n');
+      const said = await ask('ask', JSON.stringify({ title: `Press "${before.button.slice(0, 60)}" on ${before.url.split('/')[2]}?`, text, yes: before.button.slice(0, 30), picture }));
+      if (JSON.parse(said) !== 'yes') throw new Error(JSON.parse(said) === 'no' ? "The user said no, so nothing was pressed. Don't try it another way." : 'Nobody answered, so nothing was pressed.');
+      if (JSON.stringify(await look()) !== JSON.stringify(before)) throw new Error('The page changed while the user was deciding, so nothing was pressed. Check it, then ask again.');
+      await l.click({ _approved: true });
+      return 'approved and pressed';
+    };
+    // Has the user sign in, in a window of their own, and signs this session in with that.
+    scope.signIn = async (name = login, url = raw.url()) => {
+      if (!name) throw new Error('signIn("name", address) needs a name to save the login under');
+      if (!/^https?:/.test(url)) throw new Error('signIn needs the address of the site: open it first, or pass it');
+      if (JSON.parse(await ask('signIn', name, url)) !== 'yes') throw new Error('The user did not sign in.');
+      await ask('signedIn', name);
+      await raw.goto(url, { waitUntil: 'domcontentloaded' });
+      return `signed in as "${name}"`;
+    };
     scope.context = strict({ pages: scope.pages, cookies: async () => (await raw._cdp('Network.getCookies')).cookies, newPage: async () => strict(wrap(await ask('newTab', '')), 'page') }, 'context');
     if (reopen) await raw.goto(reopen, { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
     const names = Object.keys(scope), make = body => new Function(...names, `return (async () => {${body}\n})()`);
@@ -372,6 +417,7 @@
     result.images = pictures.map(p => p._index);
     if (out !== undefined && !pictures.length) result.text = out instanceof Page ? '' : out instanceof Locator ? `(${out._label})` : show(out);
     try { result.state = JSON.parse(JSON.stringify(state)); } catch { result.lost = true; }
+    if (login) result.out = /\/(log|sign)[-_]?in\b|\/sso\b/i.test(__url(raw._target).split('?')[0]) || await Promise.race([raw._world("bl.find([{ css: 'input[type=password]:not([autocomplete=new-password])' }]).filter(bl.visible).length === 1").catch(() => false), sleep(1000).then(() => false)]);
     result.at = { url: __url(raw._target), title: await Promise.race([raw.title().catch(() => ''), sleep(1000).then(() => '')]) };
     return JSON.stringify(result);
   };

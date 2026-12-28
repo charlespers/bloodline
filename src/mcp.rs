@@ -17,6 +17,9 @@ pub struct Hello {
     pub thread: String,
     /// The person named the thread, so what a call says doesn't matter.
     pub fixed: bool,
+    /// Questions sent to it are put to the user.
+    #[serde(default)]
+    pub asks: bool,
 }
 #[derive(Deserialize)]
 struct Request<'a> {
@@ -26,6 +29,8 @@ struct Request<'a> {
     method: String,
     #[serde(default)]
     params: Value,
+    #[serde(default)]
+    result: Value,
 }
 
 pub fn serve(caller: UnixStream, daemon: Arc<Daemon>) {
@@ -46,11 +51,15 @@ pub fn serve(caller: UnixStream, daemon: Arc<Daemon>) {
         process::exit(0)
     }
     for line in lines {
-        let Ok(Request { id, method, mut params }) = serde_json::from_str(&line) else {
+        let Ok(Request { id, method, mut params, result }) = serde_json::from_str(&line) else {
             send(&out, reply("null", "error", json!({ "code": -32700, "message": "Not JSON" })));
             continue;
         };
         let Some(id) = id else { continue };
+        if method.is_empty() {
+            daemon.asks.heard(id.get().trim_matches('"'), &result);
+            continue;
+        }
         if method != "tools/call" {
             match answer(&daemon, &method, &params) {
                 Ok(result) => send(&out, reply(id.get(), "result", result)),
@@ -67,7 +76,7 @@ pub fn serve(caller: UnixStream, daemon: Arc<Daemon>) {
         let (id, out, daemon) = (id.get().to_string(), out.clone(), daemon.clone());
         thread::spawn(move || {
             let args = Some(params["arguments"].take()).filter(|a| !a.is_null()).unwrap_or_else(|| json!({}));
-            let answer = daemon.tool(params["name"].as_str().unwrap_or_default(), args, &thread);
+            let answer = daemon.tool(params["name"].as_str().unwrap_or_default(), args, &thread, hello.asks.then_some(&out));
             let (text, images, failed) = match answer {
                 Ok(a) => (a.text, a.images, a.failed),
                 Err(e) => (format!("Error: {e}"), Vec::new(), true),
@@ -95,6 +104,11 @@ fn answer(daemon: &Daemon, method: &str, params: &Value) -> Result<Value> {
         "ping" => json!({}),
         "tools/list" => json!({ "tools": serde_json::from_str::<Value>(include_str!("tools.json")).expect("tools.json") }),
         "bloodline/status" => daemon.status(),
+        "bloodline/asks" => daemon.asks.list(),
+        "bloodline/answer" => {
+            daemon.asks.answer(params["id"].as_str().unwrap_or_default(), params["yes"] == true)?;
+            json!({})
+        }
         "bloodline/stop" => {
             if params["force"] != true && !daemon.leave_if_idle() {
                 return Err("Work is under way. Use --force to end it.".into());

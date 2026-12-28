@@ -1,4 +1,5 @@
 //! One per user. Holds the threads' sessions, their jobs and the browsers, and puts away what is idle.
+use crate::ask::{Asks, Out};
 use crate::jobs::{Job, Record, Slots, seconds};
 use crate::markdown::{self, Page};
 use crate::mcp;
@@ -24,6 +25,7 @@ pub struct Daemon {
     engines: Engines,
     threads: Mutex<HashMap<String, Arc<Thread>>>,
     jobs: Mutex<HashMap<String, Arc<Job>>>,
+    pub asks: Arc<Asks>,
     background: Slots,
     reading: Slots,
     pages: Mutex<HashMap<String, (Instant, Arc<Read>)>>,
@@ -92,7 +94,8 @@ struct SessionArgs {
 }
 
 impl Daemon {
-    pub fn tool(self: &Arc<Self>, name: &str, args: Value, thread: &str) -> Result<Answer> {
+    /// `chat` is there when the caller's app puts questions to its user.
+    pub fn tool(self: &Arc<Self>, name: &str, args: Value, thread: &str, chat: Option<&Out>) -> Result<Answer> {
         {
             // Under the lock, so that `leave_if_idle` sees either this call or none.
             let mut calls = self.calls.lock().unwrap();
@@ -101,17 +104,17 @@ impl Daemon {
             }
             *calls = Calls { open: calls.open + 1, last: Instant::now() };
         }
-        let answer = self.answer(name, args, thread);
+        let answer = self.answer(name, args, thread, chat);
         self.calls.lock().unwrap().open -= 1;
         answer
     }
-    fn answer(self: &Arc<Self>, name: &str, args: Value, thread: &str) -> Result<Answer> {
+    fn answer(self: &Arc<Self>, name: &str, args: Value, thread: &str, chat: Option<&Out>) -> Result<Answer> {
         fn parse<T: serde::de::DeserializeOwned>(args: Value) -> Result<T> {
             serde_json::from_value(args).map_err(|e| e.to_string())
         }
         match name {
-            "run" => self.run(thread, parse(args)?),
-            "job" => self.job(thread, parse(args)?),
+            "run" => self.run(thread, parse(args)?, chat),
+            "job" => self.job(thread, parse(args)?, chat),
             "read" => self.read(thread, parse(args)?),
             "session" => self.session(thread, parse(args)?),
             _ => Err(format!("Unknown tool: {name}")),
@@ -130,7 +133,7 @@ impl Daemon {
     }
 
     // ---- run and job
-    fn run(self: &Arc<Self>, key: &str, args: RunArgs) -> Result<Answer> {
+    fn run(self: &Arc<Self>, key: &str, args: RunArgs, chat: Option<&Out>) -> Result<Answer> {
         if args.code.trim().is_empty() {
             return Err("\"code\" is needed.".into());
         }
@@ -169,7 +172,19 @@ impl Daemon {
             .map_err(|e| e.to_string())?;
         // A job with a free place shows as running.
         let wait = if args.background { Duration::from_millis(5) } else { seconds(args.wait.unwrap_or(45.0)) };
-        self.told(job.wait(wait), args.max, true)
+        let _chat = chat.filter(|_| !args.background).map(|out| self.asks.in_chat(vec![job.id.clone()], out));
+        self.told(self.wait(&job, wait), args.max, true)
+    }
+    /// A question in the chat is part of this call, so it lasts until that is answered.
+    fn wait(&self, job: &Job, limit: Duration) -> std::result::Result<Arc<Record>, String> {
+        let mut result = job.wait(limit);
+        while result.is_err() && self.asks.shows(&job.id) {
+            result = job.wait(Duration::from_millis(500));
+            if result.is_err() && !self.asks.shows(&job.id) {
+                result = job.wait(limit)
+            }
+        }
+        result
     }
     fn execute(&self, job: &Job, code: String, events: script::Events) -> Outcome {
         let thread = self.thread(&job.thread);
@@ -177,7 +192,10 @@ impl Daemon {
             code,
             tab: job.tab.clone(),
             cancelled: job.cancelled.clone(),
-            end: Instant::now() + seconds(job.limit),
+            end: Arc::new(Mutex::new(Instant::now() + seconds(job.limit))),
+            job: job.id.clone(),
+            asking: job.asking.clone(),
+            asks: self.asks.clone(),
             log: job.log.clone(),
         };
         let mut out = script::run(&script, &thread.session, &self.engines, events);
@@ -193,11 +211,13 @@ impl Daemon {
     }
     fn told(&self, result: std::result::Result<Arc<Record>, String>, max: Option<usize>, pictures: bool) -> Result<Answer> {
         Ok(match result {
-            Ok(r) => Answer {
-                text: r.show(max.unwrap_or(9000))?,
-                images: if pictures { r.images.clone() } else { Vec::new() },
-                failed: r.error.is_some(),
-            },
+            Ok(r) => {
+                let text = r.show(max.unwrap_or(9000))?;
+                if pictures {
+                    r.told()
+                }
+                Answer { text, images: if pictures { r.images.clone() } else { Vec::new() }, failed: r.error.is_some() }
+            }
             Err(text) => Answer { text, ..Default::default() },
         })
     }
@@ -208,19 +228,37 @@ impl Daemon {
             self.background.look();
         }
     }
-    fn job(&self, key: &str, args: JobArgs) -> Result<Answer> {
+    fn job(&self, key: &str, args: JobArgs, chat: Option<&Out>) -> Result<Answer> {
         let running = |id: &str| self.jobs.lock().unwrap().get(id).cloned();
         let find = |id: &str, wait: Duration| match running(id) {
-            Some(job) => Ok(job.wait(wait)),
+            Some(job) => Ok(self.wait(&job, wait)),
             None => Record::load(id).map(|r| Ok(Arc::new(r))).ok_or_else(|| format!("There is no job \"{id}\".")),
         };
         let mut all = Vec::new();
         match args.action.as_str() {
             "wait" => {
                 let until = Instant::now() + seconds(args.wait.unwrap_or(45.0));
-                let ids = args.id.map_or_else(|| self.jobs_of(key).iter().map(|j| j.id.clone()).collect(), |id| vec![id]);
-                for id in ids {
-                    all.push(self.told(find(&id, until.saturating_duration_since(Instant::now()))?, args.max, true)?)
+                let left = || until.saturating_duration_since(Instant::now());
+                if let Some(id) = args.id {
+                    let _chat = chat.map(|out| self.asks.in_chat(vec![id.clone()], out));
+                    all.push(self.told(find(&id, left())?, args.max, true)?)
+                } else {
+                    // Those that ended before anyone waited for them count too.
+                    let live = self.jobs_of(key);
+                    let ended = records().filter(|r| r.thread == key && !r.told && !live.iter().any(|j| j.id == r.id));
+                    for r in ended.collect::<Vec<_>>() {
+                        all.push(self.told(Ok(Arc::new(r)), args.max, true)?)
+                    }
+                    let _chat = chat.map(|out| self.asks.in_chat(live.iter().map(|j| j.id.clone()).collect(), out));
+                    for job in live {
+                        all.push(self.told(self.wait(&job, left()), args.max, true)?)
+                    }
+                    if all.is_empty() {
+                        return Ok(Answer {
+                            text: "No job is running, and every result was given out. \"list\" shows them again.".into(),
+                            ..Default::default()
+                        });
+                    }
                 }
             }
             "cancel" => {
@@ -232,10 +270,7 @@ impl Daemon {
             }
             "list" => {
                 let live: Vec<_> = self.jobs.lock().unwrap().values().filter(|j| args.all || j.thread == key).cloned().collect();
-                let mut old: Vec<_> = files("jobs")
-                    .filter_map(|f| Record::load(f.strip_suffix(".json")?))
-                    .filter(|r| r.background && (args.all || r.thread == key))
-                    .collect();
+                let mut old: Vec<_> = records().filter(|r| r.background && (args.all || r.thread == key)).collect();
                 old.sort_by(|a, b| b.ended.total_cmp(&a.ended));
                 let results = live.iter().map(|j| j.wait(Duration::ZERO)).chain(old.into_iter().take(10).map(|r| Ok(Arc::new(r))));
                 for r in results {
@@ -354,8 +389,16 @@ impl Daemon {
             json!(url),
             json!({ "selector": args.selector, "main": args.main })
         );
-        let script =
-            Script { code, tab: None, cancelled: Arc::default(), end: Instant::now() + Duration::from_secs(40), log: Arc::default() };
+        let script = Script {
+            code,
+            tab: None,
+            cancelled: Arc::default(),
+            end: Arc::new(Mutex::new(Instant::now() + Duration::from_secs(40))),
+            job: String::new(),
+            asking: Arc::default(),
+            asks: self.asks.clone(),
+            log: Arc::default(),
+        };
         let out = script::run(&script, &session, &self.engines, mpsc::channel());
         session.into_inner().unwrap().close();
         if let Some(e) = out.error {
@@ -403,6 +446,9 @@ impl Daemon {
             s.save()?;
         }
         let mut out = vec![format!("Engine: {}{}", s.saved.engine, if s.read_only() { ", read-only" } else { "" })];
+        out.extend(
+            s.saved.login.iter().map(|l| format!("Signed in with: {}{}", l.name, if l.out { " (it seems to have ended)" } else { "" })),
+        );
         out.extend(s.addresses().iter().map(|(name, url)| format!("Tab {name}: {url}")));
         let logins: Vec<_> = files("logins").filter_map(|f| f.strip_suffix(".json").map(String::from)).collect();
         if !logins.is_empty() {
@@ -543,6 +589,9 @@ impl Daemon {
     }
 }
 
+fn records() -> impl Iterator<Item = Record> {
+    files("jobs").filter_map(|f| Record::load(f.strip_suffix(".json")?))
+}
 fn files(dir: &str) -> impl Iterator<Item = String> {
     fs::read_dir(paths::state().join(dir)).into_iter().flatten().flatten().filter_map(|f| f.file_name().into_string().ok())
 }
@@ -591,6 +640,7 @@ pub fn serve() -> Result<()> {
     for dir in ["", "threads", "jobs", "logins"] {
         paths::private_dir(&paths::state().join(dir))?
     }
+    let _ = fs::remove_dir_all(paths::state().join("asks")); // of a daemon that was killed
     let socket = paths::socket()?;
     // Whoever holds the lock is the daemon. The one before may still be ending.
     let lock = fs::File::create(paths::state().join("daemon.lock")).map_err(|e| e.to_string())?;
@@ -617,6 +667,7 @@ pub fn serve() -> Result<()> {
         engines: Engines::default(),
         threads: Mutex::default(),
         jobs: Mutex::default(),
+        asks: Arc::default(),
         background: Slots::default(),
         reading: Slots::default(),
         pages: Mutex::default(),
