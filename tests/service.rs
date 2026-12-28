@@ -8,6 +8,7 @@ use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Stdio};
 use std::thread;
+use std::time::{Duration, Instant};
 
 fn browsers(daemon: &Value) -> Vec<String> {
     let out = Command::new("ps").args(["-A", "-o", "pid=,ppid=,args="]).output().unwrap();
@@ -195,13 +196,16 @@ fn a_person_signs_in_once_and_agents_start_signed_in() {
     let h = Home::new(json!({}));
     // The real thing opens a window.
     let chrome = h.dir.join("chrome");
-    let find = "for c in google-chrome-stable google-chrome chromium chromium-browser brave; do command -v $c && break; done";
-    fs::write(&chrome, format!("#!/bin/sh\nexec \"$({find})\" --headless=new \"$@\"\n")).unwrap();
+    let found = h.cli("a", &["doctor"]);
+    let real = found.lines().find_map(|l| l.strip_prefix("ok   chrome: ")).expect("Chrome is installed");
+    fs::write(&chrome, format!("#!/bin/sh\nexec '{real}' --headless=new \"$@\"\n")).unwrap();
     fs::set_permissions(&chrome, fs::Permissions::from_mode(0o700)).unwrap();
     h.configure(json!({ "chrome": chrome }));
     let mut login =
         h.command(&["login", "shop", &format!("{}/sign-in", h.url)]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let end = Instant::now() + Duration::from_secs(20);
     while h.seen("GET /done") == 0 {
+        assert!(Instant::now() < end, "the sign-in page never opened");
         pause(50);
     }
     pause(200);
