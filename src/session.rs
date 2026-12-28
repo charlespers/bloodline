@@ -324,7 +324,8 @@ fn attach(browser: &Browser, target: &str) -> Result<Tab> {
 pub fn tabs(browser: &Browser, context: &str) -> Result<Vec<Tab>> {
     let list = browser.call(None, "Target.getTargets", json!({}), SOON)?;
     let mine = list["targetInfos"].as_array().into_iter().flatten().filter(|t| t["type"] == "page" && t["browserContextId"] == context);
-    mine.map(|t| attach(browser, t["targetId"].as_str().unwrap_or_default())).collect()
+    // One that is closing can't be attached to, and is no reason to leave out the others.
+    Ok(mine.filter_map(|t| attach(browser, t["targetId"].as_str().unwrap_or_default()).ok()).collect())
 }
 /// Tabs that these opened, and those that they opened in turn.
 pub fn opened_by(browser: &Browser, targets: &[Tab]) -> Vec<String> {
