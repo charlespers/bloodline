@@ -72,7 +72,7 @@ The other settings, with their defaults, are at the top of [src/paths.rs](src/pa
 - Read-only blocks requests other than GET, HEAD and OPTIONS. It doesn't cover WebSockets, or sites that change things on a GET.
 - An agent can still get a secret out if it tries, for example by having the page encode it.
 - Cursor and Grok don't tell MCP servers which thread is calling. Their sessions are still separate, but last only as long as the MCP connection, and aren't shared with `bloodline` in their shell. Job ids work in both.
-- Used daily on Linux only. On macOS it has the test suite behind it, and nobody has lived with it yet.
+- Built and used on Linux. On macOS only the test suite has run.
 
 ## Development
 
