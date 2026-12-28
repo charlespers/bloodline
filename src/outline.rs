@@ -1,7 +1,9 @@
 //! Turns the accessibility tree into a short outline: what a page says, and what can be used on it.
 use serde::Deserialize;
+use serde::de::{Deserializer, Visitor};
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::fmt;
 
 #[derive(Deserialize)]
 pub struct Tree<'a> {
@@ -40,15 +42,47 @@ struct Property<'a> {
     #[serde(borrow)]
     value: Text<'a>,
 }
-#[derive(Deserialize, Default)]
-#[serde(untagged)]
+#[derive(Default)]
 enum Scalar<'a> {
     Bool(bool),
     Number(f64),
-    #[serde(borrow)]
     Str(Cow<'a, str>),
     #[default]
     None,
+}
+/// By hand, because serde copies every value of an untagged enum before it looks at it.
+impl<'de: 'a, 'a> Deserialize<'de> for Scalar<'a> {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        struct Any;
+        impl<'de> Visitor<'de> for Any {
+            type Value = Scalar<'de>;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("text, a number or true or false")
+            }
+            fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E> {
+                Ok(Scalar::Bool(v))
+            }
+            fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(Scalar::Number(v as f64))
+            }
+            fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(Scalar::Number(v as f64))
+            }
+            fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E> {
+                Ok(Scalar::Number(v))
+            }
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(Scalar::None)
+            }
+            fn visit_borrowed_str<E>(self, v: &'de str) -> Result<Self::Value, E> {
+                Ok(Scalar::Str(v.into()))
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(Scalar::Str(v.to_string().into()))
+            }
+        }
+        from.deserialize_any(Any)
+    }
 }
 impl Scalar<'_> {
     fn text(&self) -> Cow<'_, str> {
