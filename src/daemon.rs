@@ -477,10 +477,8 @@ impl Daemon {
                     }
                 }
             }
-            #[cfg(target_env = "gnu")]
             if saved {
-                // glibc keeps what the jobs freed until it is asked.
-                unsafe { libc::malloc_trim(0) };
+                give_back()
             }
             if last.elapsed().as_secs_f64() < every() {
                 continue;
@@ -547,6 +545,13 @@ impl Daemon {
 
 fn files(dir: &str) -> impl Iterator<Item = String> {
     fs::read_dir(paths::state().join(dir)).into_iter().flatten().flatten().filter_map(|f| f.file_name().into_string().ok())
+}
+/// glibc keeps what the jobs freed until it is asked.
+fn give_back() {
+    #[cfg(target_env = "gnu")]
+    unsafe {
+        libc::malloc_trim(0)
+    };
 }
 /// Of this process and all it started, in MB.
 fn memory() -> u64 {
