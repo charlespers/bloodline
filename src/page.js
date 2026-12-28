@@ -38,9 +38,12 @@
     const roots = root => [root, ...[...root.querySelectorAll(':not(a,b,i,br,li,ul,ol,td,th,tr,img,svg,input,button,option,label,script,style,link,meta)')].flatMap(el => el.shadowRoot ? roots(el.shadowRoot) : [])];
     const css = (root, selector) => roots(root).flatMap(r => [...r.querySelectorAll(selector)]);
     const text = (root, p, exact) => { const hits = all(root).filter(el => !/^(SCRIPT|STYLE|NOSCRIPT|HEAD|TITLE)$/.test(el.tagName) && match(el.tagName === 'INPUT' && /^(submit|button)$/.test(el.type) ? el.value : el.textContent, p, exact)); const set = new Set(hits); return hits.filter(el => ![...el.children].some(c => set.has(c))); };
+    // Elements that can have a role, before looking at each.
+    const kinds = { link: 'a,area', heading: 'h1,h2,h3,h4,h5,h6', listbox: 'select', combobox: 'select' };
+    const candidates = role => ['[role],input', kinds[role], ...Object.keys(tags).filter(t => tags[t] === role)].filter(Boolean).join();
     const steps = {
       css: (roots, s) => roots.flatMap(r => s.css.startsWith('text=') ? text(r, { text: s.css.slice(5) }) : /^(xpath=|\/\/)/.test(s.css) ? (x => Array.from({ length: x.snapshotLength }, (_, i) => x.snapshotItem(i)))(document.evaluate(s.css.replace(/^xpath=/, ''), r, null, 7)) : css(r, s.css)),
-      role: (roots, s) => roots.flatMap(r => all(r).filter(el => role(el) === s.role && (!s.name || match(name(el), s.name, s.exact)) && (s.hidden || visible(el) && !hidden(el)))),
+      role: (roots, s) => roots.flatMap(r => css(r, candidates(s.role)).filter(el => role(el) === s.role && (!s.name || match(name(el), s.name, s.exact)) && (s.hidden || visible(el) && !hidden(el)))),
       text: (roots, s) => roots.flatMap(r => text(r, s.text, s.exact)),
       label: (roots, s) => roots.flatMap(r => all(r).filter(el => /^(INPUT|TEXTAREA|SELECT|BUTTON|METER|OUTPUT|PROGRESS)$/.test(el.tagName) || el.isContentEditable || el.hasAttribute('role')).filter(el => match(el.getAttribute('aria-label') || labels(el) || (el.hasAttribute('aria-labelledby') ? byId(el, el.getAttribute('aria-labelledby')) : ''), s.label, s.exact))),
       attribute: (roots, s) => roots.flatMap(r => css(r, `[${s.attribute}]`).filter(el => match(el.getAttribute(s.attribute), s.value, s.exact))),
