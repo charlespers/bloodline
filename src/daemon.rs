@@ -465,14 +465,22 @@ impl Daemon {
             drop(threads);
             // A second after a job its page has usually set its cookies.
             let _ = nudges.recv_timeout(seconds(if waiting { 1.0 } else { every() }));
+            let mut saved = false;
             for (key, t) in self.idle_for(1.0) {
                 if t.unsaved.load(Relaxed)
                     && let Some(mut s) = self.quiet(&key, &t)
-                    && t.unsaved.swap(false, Relaxed)
-                    && let Err(e) = s.save()
                 {
-                    eprintln!("{key} was not saved: {e}")
+                    t.unsaved.store(false, Relaxed);
+                    saved = true;
+                    if let Err(e) = s.save() {
+                        eprintln!("{key} was not saved: {e}")
+                    }
                 }
+            }
+            #[cfg(target_env = "gnu")]
+            if saved {
+                // glibc keeps what the jobs freed until it is asked.
+                unsafe { libc::malloc_trim(0) };
             }
             if last.elapsed().as_secs_f64() < every() {
                 continue;
