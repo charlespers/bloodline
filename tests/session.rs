@@ -208,3 +208,12 @@ fn storage_a_background_job_wrote_is_kept_and_what_was_cleared_stays_cleared() {
     }
     assert_eq!(h.seen_exactly("GET /"), 0, "restoring storage never reaches the site");
 }
+#[test]
+fn every_kind_of_element_is_found_by_its_role() {
+    let h = Home::new(json!({}));
+    let out = h.run("a", r#"await open('SITE'); await page.evaluate(() => { document.body.innerHTML = `<a href=x>a</a><h3>a</h3><select><option>a</select><select multiple></select>
+        <input type=submit><input type=radio><input list=l><textarea></textarea><ul><li>a</ul><table><tr><td>a</table><span role="button tab">a</span><main>a</main><p>a</p><summary>a</summary>` });
+        const roles = ['link', 'heading', 'combobox', 'listbox', 'button', 'radio', 'textbox', 'list', 'listitem', 'table', 'row', 'cell', 'main', 'paragraph', 'tab'];
+        return (await Promise.all(roles.map(r => page.getByRole(r, { includeHidden: true }).count()))).join('')"#);
+    has!(out, "112131111111110\n");
+}
