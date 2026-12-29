@@ -237,6 +237,7 @@ pub fn event(ws: &Arc<Workspace>, caller: Caller, arg: Value) -> Reply {
     let limit = Instant::now() + crate::hooks::wait(vendor, name);
     let _hold = ws.hold("terminal question");
     let gone = Arc::new(AtomicBool::new(false));
+    #[cfg(target_os = "linux")]
     let ended = gone.clone();
     let (_open, closed) = mpsc::channel::<()>();
     let live = ws.clone();

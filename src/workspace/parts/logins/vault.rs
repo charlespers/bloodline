@@ -275,6 +275,7 @@ pub(super) fn lock(ws: &Arc<Workspace>, c: Caller, _: Value) -> Reply {
 
 // The bar calls desk.locked. Also drop the key before sleep, even if
 // the compositor hasn't drawn its lock screen yet.
+#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
 pub(super) fn watch(ws: &Arc<Workspace>) {
     #[cfg(target_os = "linux")]
     if env::var_os("BLOODLINE_HOME").is_none() {

@@ -89,6 +89,7 @@ pub fn start(ws: Arc<Workspace>) {
 }
 
 /// Files that change, told by the kernel.
+#[cfg(target_os = "linux")]
 struct Watch(fs::File);
 #[cfg(target_os = "linux")]
 impl Watch {
@@ -112,9 +113,11 @@ impl Watch {
 
 /// There is no Omarchy elsewhere.
 #[cfg(not(target_os = "linux"))]
+struct Watch;
+#[cfg(not(target_os = "linux"))]
 impl Watch {
     fn new() -> Watch {
-        Watch(fs::File::open("/dev/null").expect("/dev/null"))
+        Watch
     }
     fn add(&self, _: &Path) {}
     fn wait(&self) -> bool {

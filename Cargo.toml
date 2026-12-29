@@ -15,7 +15,7 @@ ignore = "0.4"
 jiff = "0.2"
 libc = "0.2"
 lz4_flex = { version = "0.13", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
-notify = { version = "8", default-features = false }
+notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
 regex = "1"
 rquickjs = "0.14"
 rusqlite = { version = "0.38", features = ["bundled", "functions", "serde_json"] }

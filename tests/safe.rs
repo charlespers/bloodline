@@ -264,6 +264,8 @@ fn a_no_holds_for_what_the_page_tries_in_other_ways_and_later() {
                     let (ws, said) = sockets();
                     let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
                     udp.set_nonblocking(true).unwrap();
+                    // Only a page told of this port can send to it. What comes to another's is some other program's, such as a late answer about a name.
+                    let told = setup.contains("UDP");
                     let setup = setup.replace("UDP", &format!("https://{}/x", udp.local_addr().unwrap()));
                     let (url, sent) = site(|path| {
                         Some(match path {
@@ -292,7 +294,10 @@ fn a_no_holds_for_what_the_page_tries_in_other_ways_and_later() {
                     pause(1500);
                     let mut got: Vec<_> = sent.lock().unwrap().iter().filter(|r| !r.starts_with("GET ") || r.contains("get-")).cloned().collect();
                     got.extend(said.lock().unwrap().clone());
-                    got.extend(udp.recv(&mut [0; 2000]).ok().map(|n| format!("{n} bytes by UDP")));
+                    if told {
+                        let mut bytes = [0; 2000];
+                        got.extend(udp.recv_from(&mut bytes).ok().map(|(n, from)| format!("by UDP from {from}: {:02x?}", &bytes[..n])));
+                    }
                     if !got.is_empty() || asked.len() != usize::from(!silent.contains(name)) {
                         wrong.lock().unwrap().push((*name, asked.len(), got))
                     }

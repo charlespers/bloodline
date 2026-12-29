@@ -488,7 +488,7 @@ fn terminal_waits_out_a_key_already_down_and_shows_other_modules_choices() {
     );
     let (mut master, mut slave) = (0, 0);
     let (mut input, tty) = unsafe {
-        assert_eq!(libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null(), std::ptr::null()), 0);
+        assert_eq!(libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()), 0);
         (fs::File::from_raw_fd(master), fs::File::from_raw_fd(slave))
     };
     writeln!(input, "1").unwrap();

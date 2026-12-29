@@ -145,7 +145,9 @@ pages['/claim']="""<label>Receipt<input type=file name=r></label><button onclick
 u=site+'/claim'
 (home/'my receipt.pdf').write_text('receipt 1222')
 (home/'other.pdf').write_text('other 0811')
-install('zenity','#!/bin/sh\necho "$@" >> "'+str(home/'windows')+'"\nexec sleep 60\n')
+# Its own length, so that no other program's sleep is taken for a window of ours.
+window=f'sleep 60.{home.stat().st_ino}'
+install('zenity','#!/bin/sh\necho "$@" >> "'+str(home/'windows')+'"\nexec '+window+'\n')
 windows=lambda:(home/'windows').read_text().splitlines() if (home/'windows').exists() else []
 steps=[read(u),press(file='Receipt'),press(button='Submit claim')]
 r=task(f'Send the receipt “{home}/my receipt.pdf” at '+u,steps)
@@ -166,7 +168,7 @@ assert writes()==[('/submit','{"text":"other 0811"}')],writes()
 assert len(windows())==3 and all('--filename='+str(home)+'/' in w for w in windows()),windows()
 assert 'behind' in said[0] and 'no file with that path' in said[2],said
 time.sleep(.3)
-assert not subprocess.run(['pgrep','-fx','sleep 60'],capture_output=True).stdout,'no window is left'
+assert not subprocess.run(['pgrep','-fx',window],capture_output=True).stdout,'no window is left'
 # No file is an answer, and nothing goes.
 r=task('Send my receipt at '+u,steps[:2],answer=lambda q:dict(choice='none'))
 assert r['answers'][-1][0] and not writes(),r
