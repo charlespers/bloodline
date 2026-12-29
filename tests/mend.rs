@@ -392,8 +392,13 @@ fn tomorrow_restores_only_the_daily_pause() {
 #[test]
 fn cli_reports_version_and_previews_without_json() {
     let h = Home::new(json!({}));
+    for tool in ["claude", "codex"] {
+        fs::write(h.dir.join(tool), "#!/bin/sh\n").unwrap();
+        fs::set_permissions(h.dir.join(tool), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    let path = format!("{}:/usr/bin:/bin", h.dir.display());
     let cmd = |args: &[&str]| {
-        let out = h.command(args).env("HOME", &h.dir).output().unwrap();
+        let out = h.command(args).env("HOME", &h.dir).env("PATH", &path).output().unwrap();
         assert!(out.status.success());
         String::from_utf8(out.stdout).unwrap()
     };
