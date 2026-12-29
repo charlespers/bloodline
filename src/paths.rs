@@ -33,6 +33,8 @@ pub struct Config {
     pub secrets: BTreeMap<String, Secret>,
     /// Asks the user in place of a desktop notification. It gets the question as JSON and prints "yes" or "no".
     pub ask: Vec<String>,
+    /// Opens the question deck. Without it, Review opens bloodline approve in a terminal.
+    pub review: Vec<String>,
     /// In a signed-in session, buttons like Post, Pay and Delete work only through `approve`.
     pub guard: bool,
 }
@@ -55,13 +57,21 @@ impl Default for Config {
             chrome: None,
             secrets: BTreeMap::new(),
             ask: Vec::new(),
+            review: Vec::new(),
             guard: true,
         }
     }
 }
 
-fn home() -> PathBuf {
+pub fn home() -> PathBuf {
     PathBuf::from(env::var_os("HOME").unwrap_or_else(|| "/".into()))
+}
+/// A folder as the user writes it, with "~" for his home.
+pub fn whole(folder: &str) -> PathBuf {
+    match folder.strip_prefix("~").filter(|rest| rest.is_empty() || rest.starts_with('/')) {
+        Some(rest) => home().join(rest.trim_start_matches('/')),
+        None => folder.into(),
+    }
 }
 fn base(xdg: &str, fallback: &str) -> PathBuf {
     if let Some(own) = env::var_os("BLOODLINE_HOME") {
@@ -162,7 +172,11 @@ pub fn chrome() -> Result<PathBuf> {
 
 /// What a command says, ended with all it started when `over` comes true.
 pub fn output(command: &mut Command, over: impl Fn() -> bool + Sync) -> io::Result<Output> {
-    let mut child = command.process_group(0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    fed(command, Stdio::null(), over)
+}
+/// The same, with something to read.
+pub fn fed(command: &mut Command, input: Stdio, over: impl Fn() -> bool + Sync) -> io::Result<Output> {
+    let mut child = command.process_group(0).stdin(input).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     let group = -(child.id() as i32);
     let (ended, end) = mpsc::channel::<()>();
     thread::scope(|s| {
@@ -175,7 +189,7 @@ pub fn output(command: &mut Command, over: impl Fn() -> bool + Sync) -> io::Resu
         let over = &over;
         s.spawn(move || {
             while end.recv_timeout(Duration::from_millis(50)) == Err(mpsc::RecvTimeoutError::Timeout) {
-                if over() {
+                if over() || crate::workspace::parts::asks::paused() {
                     unsafe { libc::kill(group, libc::SIGKILL) };
                     break;
                 }
@@ -202,5 +216,39 @@ impl TempDir {
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A state folder for one test in this process. Tests run side by side and share the environment, so they take turns at it.
+#[cfg(test)]
+pub fn own_home() -> (std::sync::MutexGuard<'static, ()>, TempDir) {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let home = TempDir::new().unwrap();
+    unsafe { env::set_var("BLOODLINE_HOME", &home.0) };
+    (turn, home)
+}
+
+/// Whether an address is one to sign in on, by its name.
+pub fn sign_in(url: &str) -> bool {
+    let Ok(u) = url::Url::parse(url) else { return false };
+    let word = |w: &str| {
+        matches!(w, "login" | "log-in" | "log_in" | "signin" | "sign-in" | "sign_in" | "sso" | "oauth" | "oauth2" | "saml" | "auth")
+    };
+    u.path().to_ascii_lowercase().split(['/', '.']).any(word)
+        || u.host_str().and_then(|h| h.split('.').next()).is_some_and(|h| word(h) || h == "accounts")
+}
+#[test]
+fn an_address_to_sign_in_on_is_known_by_a_whole_word() {
+    for yes in [
+        "https://shop.example/login?next=/a",
+        "https://accounts.google.com/v3/x",
+        "https://a.example/users/sign_in",
+        "https://login.live.com/",
+    ] {
+        assert!(sign_in(yes), "{yes}");
+    }
+    for no in ["https://shop.example/blog/logins-explained", "https://shop.example/authors/1", "https://shop.example/", "nothing"] {
+        assert!(!sign_in(no), "{no}");
     }
 }

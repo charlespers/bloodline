@@ -1,0 +1,83 @@
+//! `bloodline open`: the small window, a task in it, or a page from outside in a window of its own.
+use crate::paths::{self, Result};
+use crate::setup::Place;
+use std::env;
+use std::io::{Read, Write};
+use std::os::unix::fs::MetadataExt;
+use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
+use std::process::Command;
+use std::time::Duration;
+
+const CHROME: &str = "google-chrome-stable";
+
+/// Nothing, "questions", "task:ID", or an address.
+pub fn open(what: Option<&str>) -> Result<()> {
+    let place = Place::here();
+    let page = match what {
+        None => "task.html".into(),
+        Some("questions") => "task.html?deck".into(),
+        Some(w) if w.starts_with("task:") => format!("task.html?id={}", encoded(&w[5..])),
+        Some(url) => {
+            // What isn't a page, or has nowhere to go, is for his browser as always.
+            let web = ["http://", "https://"].iter().any(|s| url.get(..s.len()).is_some_and(|start| start.eq_ignore_ascii_case(s)));
+            if !web || !place.has("little.html") {
+                return browser(url);
+            }
+            format!("little.html?u={}", encoded(url))
+        }
+    };
+    app(&place, &page)
+}
+pub fn picture(blob: &str) -> Result<()> {
+    app(&Place::here(), &format!("task.html?capture={}", encoded(blob)))
+}
+fn app(place: &Place, page: &str) -> Result<()> {
+    let id = place.id().ok_or("The panel isn't set up. Do it with: bloodline setup")?;
+    let app = format!("--app=chrome-extension://{id}/{page}");
+    if hand_over(place, &[&app]).is_none() { start(&[CHROME, &app]) } else { Ok(()) }
+}
+/// Chrome reads a changed policy after some seconds by itself, and at once when told.
+pub fn read_policy(place: &Place) {
+    hand_over(place, &["--refresh-platform-policy", "--no-startup-window"]);
+}
+/// Chrome ignores a chrome:// URL on the command line. The installed page
+/// opens the settings tab instead. Neither program gets the CSV path.
+pub fn passwords(place: &Place) -> Result<()> {
+    if place.has("passwords.html") {
+        app(place, "passwords.html")?;
+    } else {
+        println!("Open chrome://password-manager/settings in Chrome.");
+    }
+    Ok(())
+}
+fn encoded(text: &str) -> String {
+    text.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+/// What Chrome's own second process says to the one that runs. That process takes a fifth of a second to start, and does nothing
+/// else. None when no Chrome took it.
+fn hand_over(place: &Place, args: &[&str]) -> Option<()> {
+    let socket = place.chrome().join("SingletonSocket");
+    // It is somewhere in /tmp, where another user could have put theirs.
+    if socket.metadata().ok()?.uid() != unsafe { libc::getuid() } {
+        return None;
+    }
+    let mut link = UnixStream::connect(socket).ok()?;
+    link.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+    let here = env::current_dir().unwrap_or_else(|_| "/".into());
+    link.write_all(format!("START\0{}\0{CHROME}\0{}", here.display(), args.join("\0")).as_bytes()).ok()?;
+    link.shutdown(std::net::Shutdown::Write).ok()?;
+    let mut answer = [0; 3];
+    link.read_exact(&mut answer).ok()?;
+    (&answer == b"ACK").then_some(())
+}
+fn browser(url: &str) -> Result<()> {
+    // Not xdg-open where links come to us: that would go round in a circle.
+    if paths::which("omarchy-launch-browser").is_some() { start(&["omarchy-launch-browser", url]) } else { start(&[CHROME, url]) }
+}
+/// Becomes that program, as one of the desktop's own where it keeps track of them.
+fn start(words: &[&str]) -> Result<()> {
+    let through: &[&str] = if words[0] == CHROME && paths::which("uwsm-app").is_some() { &["uwsm-app", "--"] } else { &[] };
+    let all = [through, words].concat();
+    Err(format!("{} can't be started: {}", all[0], Command::new(all[0]).args(&all[1..]).exec()))
+}

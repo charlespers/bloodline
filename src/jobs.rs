@@ -45,6 +45,9 @@ impl Record {
     pub fn load(id: &str) -> Option<Record> {
         serde_json::from_slice(&std::fs::read(dir().join(paths::safe_name(id).ok()?).with_extension("json")).ok()?).ok()
     }
+    pub fn status(&self) -> &str {
+        &self.status
+    }
     fn text_file(&self) -> PathBuf {
         dir().join(&self.id).with_extension("txt")
     }
@@ -133,6 +136,9 @@ impl Job {
     pub fn show(&self) -> &str {
         self.progress.lock().unwrap().shown = true;
         &self.id
+    }
+    pub fn runs(&self) -> bool {
+        self.progress.lock().unwrap().stage == Stage::Running
     }
     pub fn ended(&self) -> bool {
         self.progress.lock().unwrap().stage == Stage::Ended

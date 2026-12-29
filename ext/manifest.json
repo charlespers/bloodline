@@ -1,0 +1,30 @@
+{
+  "manifest_version": 3,
+  "name": "Bloodline",
+  "version": "0.3.0",
+  "description": "Your agents beside the page: what they do, what they ask, and a place to give them work.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvLaEw6t9mUamhLhS1CO7eAyt9tomhK180mBctPXngiKwMkUKydCyH8du9e0UTAdmj+QaDHB+5n4PYPnJtgpjTdSiZP4+gbjvh3EmWAFRoFW4FsDX7olwmC2z4IbspLLWk32lbKX6eCHq7v7AgSek2uhMObne1kCthsuWgHeAfjhK9U8cN9ogSfa6MajiABONtL3to1IEw9QhZPKTWZBpyqDgyGjesDy35Q6/g1tCT1JkKprOjLkbaK4FwwwhzXahsHK2v3GkGZ1vUBtSBTX6sgpGO5RtdvLKu2h50xerrjxy6/76G8qx7glrVCEBFn9F2DaMfvehgLs3lCHYz7DaPwIDAQAB",
+  "minimum_chrome_version": "145",
+  "permissions": ["activeTab", "alarms", "contextMenus", "declarativeNetRequest", "history", "nativeMessaging", "scripting", "sessions", "sidePanel", "storage", "tabGroups", "tabs"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "sw.js", "type": "module" },
+  "action": { "default_title": "Bloodline" },
+  "declarative_net_request": { "rule_resources": [{ "id": "bloodline_adblock", "enabled": true, "path": "page/adblock-rules.json" }] },
+  "content_scripts": [
+    { "matches": ["http://*/*", "https://*/*"], "js": ["peek.js"], "run_at": "document_start", "all_frames": true },
+    { "matches": ["<all_urls>"], "js": ["page/boot.js"], "run_at": "document_idle", "all_frames": true }
+  ],
+  "side_panel": { "default_path": "task.html?panel" },
+  "icons": { "16": "icons/16.png", "48": "icons/48.png", "128": "icons/128.png" },
+  "omnibox": { "keyword": "b" },
+  "commands": {
+    "_execute_action": { "suggested_key": { "default": "Ctrl+E" } },
+    "new": { "suggested_key": { "default": "Alt+N" }, "description": "New task, in a tab" },
+    "deck": { "suggested_key": { "default": "Alt+A" }, "description": "Questions that wait for you" },
+    "find": { "suggested_key": { "default": "Ctrl+K" }, "description": "Find a tab, a task or a command" },
+    "peek": { "description": "Take away the page beside this one" }
+  },
+  "content_security_policy": {
+    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
+  }
+}

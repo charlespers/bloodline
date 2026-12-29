@@ -7,10 +7,28 @@ description = "Background browser sessions for coding agents, one per thread, on
 repository = "https://github.com/charlespers/bloodline"
 
 [dependencies]
+httparse = "1"
+mail-parser = { version = "0.11.9", default-features = false }
+qrcode = { version = "0.15", default-features = false, features = ["std"] }
+ring = "0.17"
+ignore = "0.4"
+jiff = "0.2"
 libc = "0.2"
+lz4_flex = { version = "0.13", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
+notify = { version = "8", default-features = false }
+regex = "1"
 rquickjs = "0.14"
+rusqlite = { version = "0.38", features = ["bundled", "functions", "serde_json"] }
+scraper = { version = "0.24", default-features = false }
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["raw_value"] }
+serde_json = { version = "1", features = ["raw_value", "preserve_order"] }
+sha2 = "0.10"
+similar = "2"
+tl = "0.7"
+toml = { version = "1", default-features = false, features = ["parse", "display", "serde", "std"] }
+tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
+url = "2"
+zeroize = "1"
 
 [profile.release]
 panic = "abort" # sessions are on disk, and half-changed ones in memory are worse than a restart

@@ -100,6 +100,57 @@ fn read_only_blocks_what_changes_things() {
     assert_eq!(h.seen("POST"), 0);
 }
 #[test]
+fn a_signed_out_page_works_as_in_any_browser_until_it_acts_in_your_name() {
+    let h = Home::new(json!({"ask":["sh","-c","echo yes"]}));
+    h.configure(
+        json!({ "ask":["sh","-c","echo yes"], "secrets": { "PW": { "origin": h.url, "command": ["sh", "-c", "echo hunter2hunter"] } } }),
+    );
+    let post =
+        |path: &str| format!("page.evaluate(() => fetch('{path}', {{ method: 'POST', body: 'q' }}).then(() => 'sent', () => 'blocked'))");
+    for engine in ["blood", "chrome"] {
+        h.cli(engine, &["session", "--engine", engine]);
+        let search = format!("await open('SITE'); return {}", post(&format!("/search-{engine}")));
+        assert!(h.run(engine, &search).starts_with("sent"), "{engine}");
+        assert_eq!(h.seen(&format!("POST /search-{engine}")), 1);
+        // A tab of its own, and the page after that.
+        let out = h.run(engine, &format!("const p = await context.newPage(); await p.goto('SITE/two'); return p.{}", &post("/tab")[5..]));
+        assert!(out.starts_with("sent"), "{engine}: {out}");
+        // Once a secret is in it, it could be signed in as him. That lasts, also over another page and a restart.
+        let typed = format!("await open('SITE'); await fillSecret('[name=w]', 'PW'); return {}", post("/after"));
+        has!(h.run(engine, &typed), "blocked");
+        let later = format!("await open('SITE/x'); return {}", post("/after"));
+        has!(h.run(engine, &later), "blocked");
+        h.cli(engine, &["stop"]);
+        has!(h.run(engine, &later), "blocked");
+        assert_eq!(h.seen("POST /after"), 0, "{engine}");
+    }
+    // Tasks and routines never send without a yes.
+    has!(h.run("task-1", &format!("await open('SITE'); return {}", post("/task"))), "blocked");
+    assert_eq!(h.seen("POST /task"), 0);
+}
+#[test]
+fn what_agents_know_from_playwright_works_and_the_rest_says_what_to_do() {
+    let h = Home::new(json!({}));
+    for engine in ["blood", "chrome"] {
+        h.cli(engine, &["session", "--engine", engine]);
+        let code = r#"await open('SITE');
+await page.evaluate(() => {
+  document.body.insertAdjacentHTML('beforeend', '<i class=t>1</i><i class=t>2</i><p style="height:3000px"></p><input type=file id=f><b id=low>low</b>');
+  const f = document.querySelector('#f'); f.onchange = async () => { document.title = f.files[0].name + ':' + await f.files[0].text() } });
+await page.setInputFiles('#f', { name: 'a.txt', mimeType: 'text/plain', buffer: 'made up' });
+await page.waitForFunction(() => document.title.includes(':'));
+await page.locator('#low').scrollIntoViewIfNeeded();
+return [await page.title(), await page.$$eval('.t', e => e.length), await page.$eval('.t', e => e.textContent), (await page.$$('.t')).length,
+  await page.$('.none'), await page.evaluate(() => scrollY > 100)].join()"#;
+        has!(h.run(engine, code), "a.txt:made up,2,1,2,,true");
+        let his =
+            "await page.evaluate(() => { document.body.innerHTML = '<input type=file>' }); await page.setInputFiles('input', '/etc/hosts')";
+        has!(h.run(engine, his), "Only the user can choose");
+        has!(h.run(engine, "return document.title"), "use page.evaluate");
+    }
+    has!(h.run("blood", "await open('SITE/moody'); return 'x'"), "refused Blood Browser (status 403)", "chrome");
+}
+#[test]
 fn switching_to_chrome_keeps_cookies_storage_tabs_and_state() {
     let h = Home::new(json!({}));
     h.run("a", "await open('SITE/x'); await page.evaluate(() => { document.cookie = 'k=1'; localStorage.y = '2' }); state.kept = [1]");
@@ -116,6 +167,20 @@ fn switching_to_chrome_keeps_cookies_storage_tabs_and_state() {
     has!(h.run("a", "await open('SITE/undrawn'); return snap()"), "Top", "Far below");
     has!(h.cli("a", &["session", "--engine", "blood"]), "Engine: blood\nTab main: http");
     has!(h.run("a", "page.evaluate(() => document.cookie + localStorage.y)"), "k=12\n");
+}
+#[test]
+fn without_a_key_cookies_of_a_site_stay_in_memory_and_the_rest_is_saved() {
+    let h = Home::new(json!({ "idleMinutes": 0.01 }));
+    let site = h.url.replace("127.0.0.1", "localhost");
+    h.run("a", &format!("await open('{site}/x'); await page.evaluate(() => {{ document.cookie = 'k=secret1; path=/' }}); state.kept = 1"));
+    has!(h.cli("a", &["session", "--engine", "chrome"]), "Engine: chrome\nTab main: http", "/x");
+    let file = || fs::read_dir(h.dir.join("threads")).unwrap().map(|f| fs::read_to_string(f.unwrap().path()).unwrap()).collect::<String>();
+    assert!(file().contains("kept") && !file().contains("secret1"), "{}", file());
+    // Put away and brought back.
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    assert_eq!(h.cli("a", &["status"]).matches("\"a\"").count(), 0, "still open");
+    has!(h.run("a", "[await page.evaluate(() => document.cookie), state.kept].join()"), "k=secret1,1\n");
+    assert!(!file().contains("secret1"));
 }
 #[test]
 fn stopping_saves_sessions_privately_and_the_next_call_brings_them_back() {

@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Tasks</title>
+<link rel="icon" href="icons/16.png">
+<link rel="stylesheet" href="task.css">
+<link rel="modulepreload" href="link.js">
+<link rel="modulepreload" href="copies.js">
+<link rel="modulepreload" href="panel/dom.js">
+<link rel="modulepreload" href="panel/state.js">
+<link rel="modulepreload" href="panel/list.js">
+<link rel="modulepreload" href="panel/plans.js">
+<link rel="modulepreload" href="panel/talk.js">
+<link rel="modulepreload" href="panel/card.js">
+<link rel="modulepreload" href="panel/facts.js">
+<link rel="modulepreload" href="panel/limit.js">
+<link rel="modulepreload" href="panel/look.js">
+<link rel="modulepreload" href="panel/composer.js">
+<link rel="modulepreload" href="panel/drafts.js">
+<link rel="modulepreload" href="panel/room.js">
+<link rel="modulepreload" href="panel/markdown.js">
+<link rel="modulepreload" href="panel/tabs.js">
+<link rel="modulepreload" href="panel/find.js">
+<link rel="modulepreload" href="panel/pop.js">
+<link rel="modulepreload" href="panel/commands.js">
+<link rel="modulepreload" href="panel/blobs.js">
+<body data-view="home">
+<header>
+  <button id="back" type="button" aria-label="All tasks" title="All tasks (Escape)" hidden>←</button>
+  <h1 id="title">Tasks</h1>
+  <button id="waiting" type="button" hidden></button>
+  <button id="stop" type="button" hidden></button>
+  <button id="find" type="button" title="Find a tab, a task or a command (Ctrl+K)">Find</button>
+  <button id="more" type="button" aria-label="More" title="More" aria-haspopup="menu">⋯</button>
+</header>
+<p id="off" role="status" hidden></p>
+<nav id="list" aria-label="Tasks" tabindex="-1"></nav>
+<main id="talk" tabindex="-1"></main>
+<form id="composer">
+  <div id="look"></div>
+  <ul id="chips" aria-label="Goes with your message"></ul>
+  <textarea id="box" autocomplete="off" rows="2" autofocus aria-label="Message" placeholder="Give it work, or ask" dir="auto" spellcheck="true"></textarea>
+  <div id="foot"></div>
+</form>
+<div id="tip" role="status"></div>
+<div id="aloud" role="status"></div>
+<script type="module" src="task.js"></script>

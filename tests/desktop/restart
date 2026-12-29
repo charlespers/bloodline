@@ -1,0 +1,28 @@
+"""In the test VM, time a SIGKILL until a different PID answers to the name."""
+import os
+import signal
+import subprocess
+import sys
+import time
+
+what = sys.argv[1]
+if os.getenv("BLOODLINE_HOME") != "/home/test/bl" or not os.path.isfile("/session"):
+    sys.exit("Run this only in the desktop VM.")
+if what not in ("bar", "daemon", "chrome-extension"):
+    sys.exit("Choose bar, daemon or chrome-extension.")
+
+
+def pids():
+    out = subprocess.run(["pgrep", "-f", "^/usr/local/bin/bloodline " + what], capture_output=True, text=True)
+    return set(map(int, out.stdout.split()))
+
+
+old = pids()
+assert old
+start = time.monotonic()
+for pid in old:
+    os.kill(pid, signal.SIGKILL)
+while not (new := pids() - old):
+    assert time.monotonic() - start < 25
+    time.sleep(.025)
+print(what, old, new, round(time.monotonic() - start, 3))

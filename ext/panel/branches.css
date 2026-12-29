@@ -1,0 +1,15 @@
+#talk .branches { max-width: none; }
+#talk .branches form { border: 0; display: grid; grid-template-columns: 1fr auto; gap: 8px; margin-bottom: 8px; }
+.branches :is(input,select) { background: var(--bg); color: var(--fg); border: 1px solid var(--edge); min-width: 0; font: inherit; padding: 6px 10px; }
+.branches select { grid-column: 1 / -1; }
+.branches div { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(46%,320px),1fr)); gap: 14px 10px; }
+.branches article { min-width: 0; border-top: 1px solid var(--line); padding-top: 6px; overflow-wrap: anywhere; }
+.branches article > :first-child { display: block; width: 100%; }
+.branches canvas { width: 100%; display: block; margin: 5px 0; }
+.branches details { margin-top: 16px; }
+.branches summary { cursor: pointer; padding-bottom: 8px; }
+.branches .problem { color: var(--ask); }
+.branches button:not(.btn) { color: var(--accent); }
+.branches article button:last-child { display: inline; margin-inline-start: 8px; font-size: 12px; }
+.branches .now { overflow-wrap: anywhere; }
+.branches button.now { margin-top: 14px; }

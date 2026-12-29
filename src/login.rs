@@ -2,13 +2,55 @@
 use crate::browser::Browser;
 use crate::paths::{self, Result};
 use crate::session::{self, SOON};
+use crate::workspace::parts::logins::vault;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
-use std::time::SystemTime;
 use std::{fs, thread, time::Duration};
+
+/// Keep the key and sign-in window in the daemon, including for CLI users.
+pub fn terminal(name: &str, url: &str) -> Result<()> {
+    use crate::workspace::bridge::{ask, once};
+    use std::{
+        io::{self, Write},
+        sync::mpsc,
+    };
+    let (_, events) = ask("watch", json!({"scopes":["logins"]}))?;
+    let response = once("login.open", json!({"name":name,"url":url}))?;
+    let id = response["id"].clone();
+    let q = once("ask.get", json!({"id":id}))?;
+    print!("Sign in on {}. Leave the window open. Press Enter to share it as {name}. ", response["site"]);
+    let _ = io::stdout().flush();
+    let (to, from) = mpsc::channel();
+    let end = to.clone();
+    thread::spawn(move || {
+        for event in events.map_while(|r| r.ok()) {
+            if let Ok(e) = serde_json::from_str::<Value>(&event)
+                && e["now"]["id"] == id
+            {
+                let _ = end.send(e["now"].clone());
+                return;
+            }
+        }
+        let _ = end.send(Value::Null);
+    });
+    thread::spawn(move || {
+        let _ = to.send(json!(io::stdin().read_line(&mut String::new()).is_ok_and(|n| n > 0)));
+    });
+    let mut answer = from.recv().map_err(|e| e.to_string())?;
+    if let Some(yes) = answer.as_bool() {
+        once("ask.answer", json!({"id":q["id"],"hash":q["hash"],"choice":if yes{"yes"}else{"no"}}))?;
+        answer = from.recv_timeout(Duration::from_secs(30)).map_err(|_| "Check saved sign-ins before trying again.")?;
+    }
+    let count = answer["cookies"]
+        .as_u64()
+        .ok_or_else(|| answer["error"].as_str().unwrap_or("The window closed or the sign-in was cancelled.").to_owned())?;
+    println!("Saved {count} cookies. Agents can use this sign-in with session({{login:\"{name}\"}}).");
+    Ok(())
+}
 
 /// localStorage by origin.
 pub type Storage = BTreeMap<String, BTreeMap<String, String>>;
@@ -22,40 +64,85 @@ pub struct Login {
     pub url: String,
     /// Changes each time the user signs in.
     pub signed: String,
+    pub confirmed: Option<f64>,
+    pub account: Option<String>,
 }
 /// What a thread has of a login, as it last saw it.
 #[derive(Serialize, Deserialize, Default, Clone)]
 #[serde(default)]
 pub struct Taken {
     pub name: String,
+    #[serde(skip)]
     seen: Login,
+    pub generation: String,
     /// The site showed this thread a sign-in page. What it has since then is no use to others.
     pub out: bool,
 }
 /// Held while a login is read and written, also by `bloodline login` in another process.
-struct Lock(#[allow(dead_code)] fs::File);
+pub struct Lock(#[allow(dead_code)] fs::File);
 
-fn file(name: &str) -> Result<PathBuf> {
+pub fn file(name: &str) -> Result<PathBuf> {
     Ok(paths::state().join("logins").join(format!("{}.json", paths::safe_name(name)?)))
 }
-fn lock() -> Result<Lock> {
+pub fn lock() -> Result<Lock> {
     let dir = paths::state().join("logins");
     paths::private_dir(&dir)?;
     let file = fs::File::create(dir.join(".lock")).map_err(|e| e.to_string())?;
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
-        return Err("The saved logins are locked.".into());
+    let start = std::time::Instant::now();
+    while unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        if start.elapsed() > Duration::from_secs(2) {
+            return Err("Another sign-in change is in progress.".into());
+        }
+        thread::sleep(Duration::from_millis(10));
     }
     Ok(Lock(file))
 }
+pub fn destination(text: &str) -> Result<url::Url> {
+    let u = sign_in_address(text)?;
+    if u.scheme() == "http" && (u.host_str() != Some("127.0.0.1") || u.port().is_none()) {
+        return Err("Use an HTTPS address.".into());
+    }
+    Ok(u)
+}
+pub fn sign_in_address(text: &str) -> Result<url::Url> {
+    let bad = "Use an HTTPS address without a password or user name.";
+    let u = url::Url::parse(text).map_err(|_| bad)?;
+    let local = u.scheme() == "http" && matches!(u.host_str(), Some("127.0.0.1" | "localhost"));
+    if !(local || u.scheme() == "https")
+        || !u.username().is_empty()
+        || u.password().is_some()
+        || u.as_str() != text && u.as_str() != format!("{text}/")
+    {
+        return Err(bad.into());
+    }
+    Ok(u)
+}
 pub fn load(name: &str) -> Result<Login> {
-    let text = fs::read(file(name)?).map_err(|_| format!("There is no saved login \"{name}\"."))?;
-    serde_json::from_slice(&text).map_err(|e| format!("The saved login \"{name}\": {e}"))
+    crate::workspace::parts::logins::available(name)?;
+    let path = file(name)?;
+    if !path.try_exists().map_err(|e| e.to_string())? {
+        return Err(format!("There is no saved login \"{name}\"."));
+    }
+    let text = vault::read(&path)?;
+    let login: Login = serde_json::from_slice(&text).map_err(|_| format!("The saved login \"{name}\" could not be read."))?;
+    if !vault::unlocked() && !login.local() {
+        return Err("Unlock sign-ins first.".into());
+    }
+    Ok(login)
+}
+impl Login {
+    fn local(&self) -> bool {
+        let url = if self.url.is_empty() { self.storage.keys().next().map_or("", String::as_str) } else { &self.url };
+        vault::local(url) && self.cookies.iter().all(|c| c["domain"] == "127.0.0.1") && self.storage.keys().all(|u| vault::local(u))
+    }
 }
 fn write(name: &str, login: &Login) -> Result<()> {
-    paths::write_private(&file(name)?, &serde_json::to_vec(login).map_err(|e| e.to_string())?)
+    vault::write(&file(name)?, serde_json::to_vec(login).map_err(|e| e.to_string())?, login.local())
 }
-pub fn changed(name: &str) -> Option<SystemTime> {
-    file(name).ok()?.metadata().ok()?.modified().ok()
+pub type Stamp = (u64, i64, i64);
+pub fn changed(name: &str) -> Option<Stamp> {
+    let m = file(name).ok()?.metadata().ok()?;
+    Some((m.ino(), m.ctime(), m.ctime_nsec()))
 }
 
 /// A window for the user to sign in to, with what an earlier sign-in left, so that the site still knows this device.
@@ -64,26 +151,74 @@ pub struct Window {
     _profile: paths::TempDir,
     name: String,
     url: String,
+    before: Option<Login>,
+    pub account: Option<String>,
 }
 impl Window {
     pub fn open(name: &str, url: &str) -> Result<Window> {
-        paths::safe_name(name)?;
-        let profile = paths::TempDir::new()?;
-        let before = load(name).unwrap_or_default().cookies;
-        let browser = Browser::chrome(&profile.0, Some(if before.is_empty() { url } else { "about:blank" }))?;
-        let window = Window { browser, _profile: profile, name: name.into(), url: url.into() };
-        if !before.is_empty() {
-            window.browser.call(None, "Storage.setCookies", json!({ "cookies": before }), SOON)?;
-            window.browser.call(None, "Target.createTarget", json!({ "url": url }), SOON)?;
+        crate::workspace::parts::logins::available(name)?;
+        let url = sign_in_address(url)?;
+        if !vault::unlocked() && !vault::local(url.as_str()) {
+            return Err("Unlock sign-ins first. Run bloodline ws login.protect to set up storage.".into());
         }
+        let before = if file(name)?.try_exists().map_err(|e| e.to_string())? { Some(load(name)?) } else { None };
+        if let Some(old) = &before
+            && sign_in_address(&old.url)?.origin() != url.origin()
+        {
+            return Err("That name is for another site. Choose a new name.".into());
+        }
+        let profile = session::profile()?;
+        let account = before.as_ref().and_then(|b| b.account.clone());
+        let url = url.as_str();
+        let browser = Browser::chrome(&profile.0, Some("about:blank"), name)?;
+        let window = Window { browser, _profile: profile, name: name.into(), url: url.into(), before, account };
+        crate::workspace::parts::logins::available(name)?;
+        if !vault::unlocked() && !vault::local(url) {
+            return Err("Sign-ins locked while opening the window.".into());
+        }
+        if let Some(old) = &window.before
+            && !old.cookies.is_empty()
+        {
+            window.browser.call(None, "Storage.setCookies", json!({ "cookies": old.cookies }), SOON)?;
+        }
+        let list = window.browser.call(None, "Target.getTargets", json!({}), SOON)?;
+        let target = list["targetInfos"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|t| t["type"] == "page")
+            .and_then(|t| t["targetId"].as_str())
+            .ok_or("The window closed.")?;
+        let tab = session::attach(&window.browser, target)?;
+        if let Some(old) = &window.before {
+            let site = sign_in_address(url)?.origin().ascii_serialization();
+            if let Some(items) = old.storage.get(&site).filter(|m| !m.is_empty()) {
+                session::restore(&window.browser, &tab, &Storage::from([(site, items.clone())]), true)?;
+            }
+        }
+        window.browser.call(Some(&tab.session), "Page.navigate", json!({"url":url}), SOON)?;
         Ok(window)
     }
     /// Keeps what the window holds, and says how many cookies that is.
     pub fn save(self) -> Result<usize> {
-        let (cookies, storage) = session::capture(&self.browser)?;
+        self.save_as(paths::random())
+    }
+    pub fn save_as(self, signed: String) -> Result<usize> {
+        let (cookies, storage) = session::capture(&self.browser, &self.url)?;
         let count = cookies.len();
         let _lock = lock()?;
-        write(&self.name, &Login { cookies, storage, url: self.url.clone(), signed: paths::random() })?;
+        if count == 0 && storage.values().all(|m| m.is_empty()) {
+            return Err("No sign-in was found. Nothing was saved.".into());
+        }
+        crate::workspace::parts::logins::available(&self.name)?;
+        let present = file(&self.name)?.try_exists().map_err(|e| e.to_string())?;
+        if present != self.before.is_some() || present && Some(load(&self.name)?) != self.before {
+            return Err("This login changed. Open the window again.".into());
+        }
+        write(
+            &self.name,
+            &Login { cookies, storage, url: self.url.clone(), signed, confirmed: Some(crate::jobs::now()), account: self.account.clone() },
+        )?;
         Ok(count)
     }
 }
@@ -91,7 +226,6 @@ impl Drop for Window {
     fn drop(&mut self) {
         // Asked to close, it leaves nothing running that would write to the profile while that is deleted.
         let _ = self.browser.call(None, "Browser.close", json!({}), Duration::from_secs(2));
-        thread::sleep(Duration::from_millis(100));
         self.browser.stop();
     }
 }
@@ -102,7 +236,7 @@ pub struct News {
     pub cookies: Vec<Value>,
     pub storage: Storage,
     /// When the file last changed.
-    pub at: Option<SystemTime>,
+    pub at: Option<Stamp>,
 }
 impl Taken {
     pub fn new(name: &str) -> Taken {
@@ -110,13 +244,21 @@ impl Taken {
     }
     /// Gives the login what this thread was given since, and returns what others gave it.
     pub fn share(&mut self, cookies: &[Value], storage: &Storage, live: bool) -> Result<News> {
-        let _lock = lock()?;
         let mut login = load(&self.name)?;
+        let generation = paths::key(&login.signed);
+        if self.out && !live && self.generation == generation && self.seen == Login::default() {
+            // A restart is not a new sign-in. Don't send the same credentials again.
+            self.seen = login;
+            return Ok(News { at: changed(&self.name), ..Default::default() });
+        }
         let before = login.clone();
-        let news = merge(&mut login, self, cookies, storage, live);
+        let mut next = self.clone();
+        next.generation = generation;
+        let news = merge(&mut login, &mut next, cookies, storage, live);
         if login != before {
             write(&self.name, &login)?
         }
+        *self = next;
         Ok(News { at: changed(&self.name), ..news })
     }
 }
@@ -149,7 +291,8 @@ fn host_of(origin: &str) -> &str {
 /// `shared` takes the changes of `mine` since `seen`, and what remains different there is news.
 fn meet<K: Ord + Clone>(shared: &mut Items<K>, seen: &Items<K>, mine: &Items<K>, give: impl Fn(&K) -> bool, all: bool) -> Items<K> {
     for (k, v) in mine {
-        if !same(seen.get(k), v) && !same(shared.get(k), v) && give(k) {
+        // A late background update must not overwrite another thread's newer copy.
+        if shared.get(k) == seen.get(k) && !same(seen.get(k), v) && give(k) {
             shared.insert(k.clone(), v.clone());
         }
     }
@@ -160,11 +303,10 @@ fn meet<K: Ord + Clone>(shared: &mut Items<K>, seen: &Items<K>, mine: &Items<K>,
 fn merge(login: &mut Login, taken: &mut Taken, cookies: &[Value], storage: &Storage, live: bool) -> News {
     let signed = login.signed != taken.seen.signed;
     let give = !signed && !taken.out;
-    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
     let known = login.clone();
 
     let mut shared = by_name(&login.cookies);
-    shared.retain(|_, c| c["expires"].as_f64().is_none_or(|end| end <= 0.0 || end > now));
+    // Let the browser apply expiry. A clock jump must not destroy the saved copy.
     let new_cookies = meet(&mut shared, &by_name(&taken.seen.cookies), &by_name(cookies), |k| give && covers(&known, &k[0]), signed);
     login.cookies = shared.into_values().collect();
 

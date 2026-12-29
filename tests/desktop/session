@@ -1,0 +1,34 @@
+[[ $HOME == /home/test && -e /session ]] || exit 1
+exec 2>&1
+export PATH=/usr/share/omarchy/bin:$PATH NO_COLOR=1
+set -eu
+cd "$HOME"
+export XDG_RUNTIME_DIR=/tmp/rt XDG_CONFIG_HOME=$HOME/.config OMARCHY_PATH=/usr/share/omarchy BLOODLINE_HOME=$HOME/bl
+export LIBGL_ALWAYS_SOFTWARE=1 QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software LIBSEAT_BACKEND=seatd
+mkdir -p -m700 $XDG_RUNTIME_DIR .config .local/state/omarchy/current
+cp -a $OMARCHY_PATH/config/{omarchy,hypr,hyprland-mimeapps.list} .config/
+mkdir .local/state/omarchy/current/theme
+cp $OMARCHY_PATH/themes/catppuccin/colors.toml .local/state/omarchy/current/theme/
+echo -e '[Default Applications]\nx-scheme-handler/http=google-chrome.desktop\nx-scheme-handler/https=google-chrome.desktop' >.config/mimeapps.list
+export XDG_CURRENT_DESKTOP=Hyprland XDG_SESSION_TYPE=wayland
+Hyprland >hypr.log 2>&1 </dev/null &
+for i in {1..120}; do test -e /tmp/rt/hypr/*/hyprland.lock && break; sleep .1; done
+export HYPRLAND_INSTANCE_SIGNATURE=$(basename /tmp/rt/hypr/*)
+export WAYLAND_DISPLAY=$(sed -n 2p /tmp/rt/hypr/*/hyprland.lock)
+# No systemd in this guest. Launch the same shell without the journal wrapper.
+pipewire </dev/null >pipewire.log 2>&1 &
+wireplumber </dev/null >wire.log 2>&1 &
+QS_DISABLE_FILE_WATCHER=1 quickshell -n -p "$OMARCHY_PATH/shell" </dev/null >qs.log 2>&1 &
+google-chrome-stable --ozone-platform=wayland --no-first-run \
+  --no-default-browser-check about:blank </dev/null >chrome.log 2>&1 &
+for i in {1..120}; do
+  if omarchy-shell shell ping && hyprctl -j clients | jq -e 'any(.class=="google-chrome" and .xwayland==false)'; then break; fi
+  sleep .1
+done
+omarchy-shell shell ping
+hyprctl -j clients | jq -e 'any(.class=="google-chrome" and .xwayland==false)'
+hyprctl configerrors
+stty -echo
+echo READY
+set +eu
+while read -r line; do (eval "$line"); printf "\n__END__%d\n" "$?"; done

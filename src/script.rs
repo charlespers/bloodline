@@ -1,10 +1,15 @@
 //! Runs an agent's JavaScript in an engine of its own, which starts in about a millisecond and is gone when the code ends.
-use crate::ask::{self, Asks, Card};
+use crate::ask::{self, Asks};
 use crate::browser::{Browser, Event};
 use crate::login;
 use crate::outline;
 use crate::paths::{self, Result};
 use crate::session::{self, Engines, Secrets, Session, Tab};
+use crate::workspace::parts::{
+    asks::{self, Kind},
+    logins::{check, human, lost},
+    receipts,
+};
 use rquickjs::{CatchResultExt, Context, Function, Module, Runtime, Value as Js, WriteOptions, prelude::MutFn};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json, value::RawValue};
@@ -30,6 +35,7 @@ pub struct Script {
     pub end: Arc<Mutex<Instant>>,
     /// Of the job it runs for, with whether it waits for the user.
     pub job: String,
+    pub thread: String,
     pub asking: Arc<AtomicBool>,
     pub asks: Arc<Asks>,
     pub log: Arc<Mutex<Vec<String>>>,
@@ -123,17 +129,34 @@ pub fn run(script: &Script, session: &Mutex<Session>, engines: &Engines, events:
         let popups = session::opened_by(&browser, &made);
         made.iter().map(|t| &t.target).chain(&popups).for_each(|t| s.close_tab(t));
     }
+    s.hide_cookies();
     let mut text = script.log.lock().unwrap().clone();
-    text.extend(Some(redact(&s.secrets, &out.text)).filter(|t| !t.is_empty()));
-    out.text = text.join("\n");
+    text.extend(Some(std::mem::take(&mut out.text)).filter(|t| !t.is_empty()));
+    out.text = redact(&s.secrets, &text.join("\n"));
     out.error = out.error.map(|e| redact(&s.secrets, &e).chars().take(1500).collect());
-    if s.engine() == "blood" && out.error.as_ref().is_some_and(|e| e.contains("crashed")) {
+    out.place = redact(&s.secrets, &out.place);
+    out.notes.iter_mut().for_each(|n| *n = redact(&s.secrets, n));
+    if s.engine() == "blood"
+        && out.error.as_ref().is_some_and(|e| ["crashed", "memory limit", "execution timed out"].iter().any(|w| e.contains(w)))
+    {
         out.notes.push("If this page is too much for Blood Browser, session({engine:\"chrome\"}) moves this session to Chrome.".into())
     }
     if script.tab.is_none() {
         out.place.clear()
     }
     out
+}
+/// A secret as it is, and as it looks in an address, in JSON and in the source of a page.
+fn forms(value: &str) -> Vec<String> {
+    let html = value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let json = json!(value).to_string();
+    let form: String = url::form_urlencoded::byte_serialize(value.as_bytes()).collect();
+    let mut all = vec![value.into(), json[1..json.len() - 1].into(), html.replace('"', "&quot;"), html, form.replace('+', "%20"), form];
+    all.push(url::Url::parse_with_params("http://x", [("", value)]).map_or(String::new(), |u| u.query().unwrap_or("=")[1..].into()));
+    all.sort_by_key(|v: &String| std::cmp::Reverse(v.len()));
+    all.dedup();
+    all.retain(|v| !v.is_empty());
+    all
 }
 fn redact(secrets: &Secrets, text: &str) -> String {
     secrets.lock().unwrap().iter().fold(text.into(), |t, (value, name)| t.replace(value, &format!("[{name}]")))
@@ -147,7 +170,7 @@ fn attempt(
     out: &mut Outcome,
     made: &mut Vec<Tab>,
 ) -> Result<End> {
-    let (browser, context_id, tab, reopen, state, secrets) = {
+    let (browser, context_id, tab, reopen, state, secrets, free) = {
         let mut s = session.lock().unwrap();
         let (browser, id, lost) = s.open(engines)?;
         if lost {
@@ -163,13 +186,22 @@ fn attempt(
         if let Some(url) = &reopen {
             out.notes.push(format!("This tab was reopened at {url} from the saved session. Unsent form input is gone."))
         }
-        (browser, id, tab, reopen, s.saved.state.clone(), s.secrets.clone())
+        s.hide_cookies();
+        (browser, id, tab, reopen, s.saved.state.clone(), s.secrets.clone(), s.free())
     };
+    let task = script.thread.starts_with("task-") || script.thread.starts_with("routine:");
+    if reopen.is_some() && task {
+        return Err("The task page closed. Read it again.".into());
+    }
+    browser.begin(&context_id, free);
     let setup = {
         let s = session.lock().unwrap();
         let login = s.saved.login.as_ref().map(|l| &l.name);
-        let guard = login.is_some() && paths::config()?.guard;
-        json!({ "target": tab.target, "session": tab.session, "state": state, "reopen": reopen, "blood": s.engine() == "blood", "login": login, "guard": guard }).to_string()
+        let guard = (login.is_some() || s.engine() == "chrome") && paths::config()?.guard;
+        if (s.temporary || login.is_some()) && guard && s.engine() == "chrome" {
+            browser.draft(&tab.target)?;
+        }
+        json!({ "target": tab.target, "session": tab.session, "state": state, "reopen": reopen, "blood": s.engine() == "blood", "login": login, "guard": guard, "task":task, "free": free }).to_string()
     };
 
     let runtime = Runtime::new().map_err(|e| e.to_string())?;
@@ -178,6 +210,7 @@ fn attempt(
     let (cancelled, end) = (script.cancelled.clone(), script.end.clone());
     runtime.set_interrupt_handler(Some(Box::new(move || cancelled.load(Relaxed) || Instant::now() >= *end.lock().unwrap())));
     let context = Context::full(&runtime).map_err(|e| e.to_string())?;
+    let guest: Arc<Mutex<Option<session::Guest>>> = Arc::default();
     let asked: Rc<RefCell<Vec<Ask>>> = Rc::default();
     let ended: Rc<RefCell<Option<Result<String>>>> = Rc::default();
     context.with(|ctx| -> Result<()> {
@@ -189,7 +222,7 @@ fn attempt(
                 queue.borrow_mut().push(Ask { id: id as u64, op, a, b, c })
             }),
         )?;
-        let (on, id) = (browser.clone(), context_id);
+        let (on, id) = (browser.clone(), context_id.clone());
         give(
             &ctx,
             "__tabs",
@@ -200,7 +233,19 @@ fn attempt(
             }),
         )?;
         let on = browser.clone();
-        give(&ctx, "__url", Function::new(ctx.clone(), move |target: String| session::url_of(&on, &target)))?;
+        let window = guest.clone();
+        give(
+            &ctx,
+            "__url",
+            Function::new(ctx.clone(), move |target: String, session: rquickjs::function::Opt<String>| {
+                if session.0.as_deref() == Some("guest")
+                    && let Some(g) = window.lock().unwrap().as_ref()
+                {
+                    return session::url_of(&g.browser, &target);
+                }
+                session::url_of(&on, &target)
+            }),
+        )?;
         let on = browser.clone();
         give(&ctx, "__moving", Function::new(ctx.clone(), move |target: String| on.moving(&target)))?;
         let (log, mut room) = (script.log.clone(), MOST_TEXT);
@@ -234,8 +279,12 @@ fn attempt(
         engines,
         script,
         images: RefCell::default(),
+        guest,
+        guest_tab: RefCell::default(),
+        fresh: RefCell::default(),
         made: RefCell::new(std::mem::take(made)),
         tab: RefCell::new(tab),
+        finished: Arc::default(),
     };
     let answer = |id: u64, result: Result<String>| {
         let (ok, text) = match result {
@@ -263,6 +312,30 @@ fn attempt(
         if !batch.is_empty() {
             for ask in batch {
                 match ask.op.as_str() {
+                    "settled" => {
+                        browser.begin(&context_id, session.lock().unwrap().free());
+                        answer(ask.id, Ok(String::new()));
+                    }
+                    "cdp" if let Err(e) = allowed(&ask, browser.holds) => answer(ask.id, Err(e)),
+                    "cdp" if ask.c == "guest" => {
+                        if let Some(tab) = work.guest_tab.borrow().as_ref()
+                            && let Some(g) = work.guest.lock().unwrap().as_ref()
+                        {
+                            g.browser.ask(Some(&tab.session), &ask.a, &ask.b, &tx, ask.id)
+                        } else {
+                            answer(ask.id, Err("The temporary window closed.".into()))
+                        }
+                    }
+                    "cdp" if ask.c.starts_with("read-") => {
+                        let fresh = work.fresh.borrow();
+                        if let Some((s, t)) = fresh.get(&ask.c)
+                            && let Some(b) = s.browser()
+                        {
+                            b.ask(Some(&t.session), &ask.a, &ask.b, &tx, ask.id);
+                        } else {
+                            answer(ask.id, Err("The read tab closed.".into()));
+                        }
+                    }
                     "cdp" => browser.ask(Some(&ask.c), &ask.a, &ask.b, &tx, ask.id),
                     "sleep" => {
                         timers.insert(
@@ -270,8 +343,23 @@ fn attempt(
                             (),
                         );
                     }
-                    "ask" | "signIn" if question.is_some() => answer(ask.id, Err("ask the user one thing at a time".into())),
-                    "ask" | "signIn" => match work.question(&ask, tx.clone()) {
+                    "ask" | "hold" | "attach" | "guest" | "signIn" | "takeOver" if question.is_some() => {
+                        answer(ask.id, Err("ask the user one thing at a time".into()))
+                    }
+                    "takeOver" => {
+                        // Freeze this script, including its timers and pending promises.
+                        let (to, from) = mpsc::channel();
+                        let left = script.end().saturating_duration_since(Instant::now());
+                        script.asking.store(true, Relaxed);
+                        let result = work.question(&ask, to).and_then(|_| match from.recv() {
+                            Ok(Event::Reply { body, .. }) => body.map(|v| v.get().to_string()),
+                            _ => Err("The window closed.".into()),
+                        });
+                        *script.end.lock().unwrap() = Instant::now() + left;
+                        script.asking.store(false, Relaxed);
+                        answer(ask.id, result);
+                    }
+                    "ask" | "hold" | "attach" | "guest" | "signIn" => match work.question(&ask, tx.clone()) {
                         Ok(()) => {
                             let left = script.end().saturating_duration_since(Instant::now());
                             *script.end.lock().unwrap() = Instant::now() + left + ask::LONGEST * 2;
@@ -302,6 +390,13 @@ fn attempt(
             answer(token, body.map(|b| b.get().to_string()))
         }
     };
+    if question.is_some() {
+        work.finished.store(true, Relaxed);
+        asks::moved();
+    }
+    for (_, (mut s, _)) in work.fresh.take() {
+        s.close()
+    }
     *made = work.made.take();
     let end: End = serde_json::from_str(&result?).map_err(|e| e.to_string())?;
     let images = work.images.take();
@@ -319,8 +414,12 @@ fn attempt(
         out.notes.push("state holds something that isn't plain data, so its changes were not kept.".into())
     }
     let tab = work.tab.borrow();
-    if let Some(what) = browser.refused.lock().unwrap().remove(&tab.session) {
-        out.notes.push(format!("Read-only: blocked {what}"))
+    if let Some(what) = browser.refusal(&tab.session) {
+        if s.read_only() {
+            out.notes.push(format!("Read-only: blocked {what}"))
+        } else {
+            out.notes.push(format!("Blocked {what}. Use Chrome and approve for writes."))
+        }
     }
     s.visited(&end.at.url);
     if let Some(login) = s.saved.login.as_mut().filter(|_| end.out) {
@@ -331,6 +430,38 @@ fn attempt(
         ))
     }
     Ok(end)
+}
+
+/// What page.js itself uses. The rest of the protocol could read his files, other threads or let go of what is held.
+fn allowed(ask: &Ask, chrome: bool) -> Result<()> {
+    const METHODS: &[&str] = &[
+        "Accessibility.queryAXTree",
+        "DOM.describeNode",
+        "DOM.resolveNode",
+        "Fetch.disable",
+        "Fetch.enable",
+        "Input.dispatchKeyEvent",
+        "Input.dispatchMouseEvent",
+        "Input.insertText",
+        "Network.getCookies",
+        "Network.setBypassServiceWorker",
+        "Page.createIsolatedWorld",
+        "Page.getFrameTree",
+        "Page.navigate",
+        "Page.reload",
+        "Runtime.callFunctionOn",
+        "Runtime.evaluate",
+        "Runtime.releaseObjectGroup",
+    ];
+    if !METHODS.contains(&ask.a.as_str()) || ask.a.starts_with("Fetch.") && !chrome {
+        return Err(format!("{} isn't available here. To attach a file use approve(locator,reason,{{file:true}}).", ask.a));
+    }
+    let url = serde_json::from_str::<Value>(&ask.b).unwrap_or_default()["url"].as_str().unwrap_or_default().trim().to_ascii_lowercase();
+    let web = ["http:", "https:", "about:", "data:", "blob:"].iter().any(|s| url.starts_with(s));
+    if ask.a == "Page.navigate" && !web {
+        return Err("open takes web addresses, not files of this computer.".into());
+    }
+    Ok(())
 }
 
 fn give<'js>(ctx: &rquickjs::Ctx<'js>, name: &str, f: rquickjs::Result<Function<'js>>) -> Result<()> {
@@ -344,8 +475,12 @@ struct Work<'a> {
     engines: &'a Engines,
     script: &'a Script,
     images: RefCell<Vec<Picture>>,
+    guest: Arc<Mutex<Option<session::Guest>>>,
+    guest_tab: RefCell<Option<Tab>>,
+    fresh: RefCell<BTreeMap<String, (Session, Tab)>>,
     made: RefCell<Vec<Tab>>,
     tab: RefCell<Tab>,
+    finished: Arc<AtomicBool>,
 }
 #[derive(Deserialize)]
 struct Look {
@@ -359,8 +494,13 @@ struct Look {
 }
 #[derive(Deserialize)]
 struct Question {
+    #[serde(default)]
+    point: Value,
+    #[serde(default)]
+    legacy: bool,
     title: String,
-    text: String,
+    words: String,
+    facts: Vec<(String, String)>,
     yes: String,
     picture: Option<usize>,
 }
@@ -378,30 +518,325 @@ struct Part {
 impl Work<'_> {
     /// Puts a question to the user, and sends the answer to the script when there is one.
     fn question(&self, ask: &Ask, tx: mpsc::Sender<Event>) -> Result<()> {
-        let (asks, job, cancelled, id) = (self.script.asks.clone(), self.script.job.clone(), self.script.cancelled.clone(), ask.id);
+        let (asks, job, cancelled, id) = (self.script.asks.clone(), self.script.job.clone(), self.finished.clone(), ask.id);
+        let thread = self.script.thread.clone();
+        let on = self.browser.clone();
+        let browser = self.browser.clone();
+        let stopped = self.script.cancelled.clone();
+        let target =
+            if ask.b.is_empty() || !matches!(ask.op.as_str(), "hold" | "ask") { self.tab.borrow().target.clone() } else { ask.b.clone() };
+        let chrome = self.session.lock().unwrap().engine() == "chrome";
+        let over = move || stopped.load(Relaxed) || cancelled.load(Relaxed) || !browser.alive() || chrome && !browser.has_page(&target);
         let secrets = self.session.lock().unwrap().secrets.clone();
-        let work: Box<dyn FnOnce() -> Result<Option<bool>> + Send> = if ask.op == "ask" {
+        let work: Box<dyn FnOnce() -> Result<Option<bool>> + Send> = if matches!(ask.op.as_str(), "ask" | "hold") {
             let q: Question = serde_json::from_str(&ask.a).map_err(|e| e.to_string())?;
             let picture = q.picture.and_then(|i| self.images.borrow().get(i).and_then(|p| decode(&p.data).ok()));
-            let card = Card { title: q.title, text: redact(&secrets, &q.text), yes: q.yes, no: "No".into(), picture: None };
-            Box::new(move || Ok(asks.ask(&job, card, picture, || cancelled.load(Relaxed))))
+            let mut card = ask::card(Kind::Act, &redact(&secrets, &q.title), &redact(&secrets, &q.words), &redact(&secrets, &q.yes));
+            card.facts = q
+                .facts
+                .iter()
+                .map(|(k, v)| {
+                    let v = if sensitive(k) {
+                        "(hidden)"
+                    } else if k == "Page" {
+                        v.split(['?', '#']).next().unwrap_or("")
+                    } else {
+                        v
+                    };
+                    (redact(&secrets, k), redact(&secrets, v))
+                })
+                .collect();
+            if ask.op == "hold" {
+                if self.session.lock().unwrap().read_only() {
+                    return Err("This session is read-only.".into());
+                }
+                let account =
+                    self.session.lock().unwrap().saved.login.as_ref().map(|l| l.name.clone()).unwrap_or_else(|| "Thread session".into());
+                card.facts.push(("Account".into(), account));
+                let (target, s) = (ask.b.clone(), ask.c.clone());
+                let log = self.script.log.clone();
+                Box::new(move || {
+                    if over() {
+                        return Ok(None);
+                    }
+                    // A page that is moving on already can't be asked anything until it may.
+                    let follow = q.point["follow"] == true;
+                    let probe = receipts::undo::Probe::before(&on, &s, &target, &thread, !follow);
+                    let task = thread.starts_with("task-") || thread.starts_with("routine:");
+                    let mut replies = if task && !follow { on.replies(&target) } else { vec![] };
+                    let Some(h) = on.press(&s, &target, &q.point, q.legacy)? else {
+                        // Most steps of a task send nothing, which is no news.
+                        if q.point["local"] != true {
+                            log.lock().unwrap().push("No write response. Check the page before repeating this step.".into());
+                        }
+                        return Ok(Some(true));
+                    };
+                    if task && follow && h.extra.get("Upgrade-Insecure-Requests").is_none() {
+                        replies = on.replies(&target);
+                    }
+                    let bare = card.clone();
+                    let mut own = Own::default();
+                    let mut whole = request_card(&mut card, &h, &secrets, &mut own);
+                    if task && !whole {
+                        // Codes of this site for this site.
+                        let same = on.task_site(&target).as_deref() == session::origin(&h.url);
+                        own = if same { Own::of(&replies) } else { Own::default() };
+                        card = bare;
+                        whole = request_card(&mut card, &h, &secrets, &mut own);
+                    }
+                    // A plain link can still be held when the page is offline.
+                    // Label only the matching GET, never a form or a script's POST.
+                    if card.facts[0].1 == "GET" && q.point["link"] == h.url {
+                        card.title = format!("Open link: {}", card.title);
+                        card.choices[0].label = "Open link".into();
+                    }
+                    if task && !whole {
+                        on.finish(&h, None)?;
+                        return Err("Cannot show the whole request. Nothing was sent.".into());
+                    }
+                    let checked = receipts::check(&asks.ws.store.read(), &card.facts);
+                    if let Err(e) = checked {
+                        on.finish(&h, None)?;
+                        return Err(e.message);
+                    }
+                    let multipart = h.mime.starts_with("multipart/form-data");
+                    let offer = if multipart { None } else { offer(&card, &h, &thread) };
+                    let granted = offer.as_ref().and_then(|o| asks::permitted(&asks.ws, &o["fixed"]));
+                    // One field of the page has to hold the message, for his words to go in there.
+                    let flat = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+                    let message = asks::draft(&card.facts).map(|i| card.facts[i].1.clone()).unwrap_or_default();
+                    // What the page showed was kept short.
+                    let holds =
+                        |v: &str| !v.is_empty() && (flat(&message) == v || v.chars().count() > 290 && flat(&message).starts_with(v));
+                    card.editable = !q.legacy
+                        // Pressed again it can only be with a button.
+                        && !follow
+                        && !multipart
+                        && q.facts.iter().skip(2).filter(|(_, v)| holds(&flat(v))).count() == 1
+                        && asks::edit(card.facts.clone(), "x").is_ok();
+                    let form = task && h.method == "POST" && h.mime.starts_with("application/x-www-form-urlencoded");
+                    // Pressed again, the page makes its request anew, and what was left out here can't be compared.
+                    card.editable &= form || own.left_out.is_empty();
+                    card.grant = offer;
+                    let facts = card.facts.clone();
+                    let gone = || over() || h.gone.load(Relaxed);
+                    let answer = if gone() {
+                        None
+                    } else if let Some(id) = &granted {
+                        Some((id.clone(), asks::Answer { choice: "yes".into(), text: None, automatic: false }))
+                    } else {
+                        asks.question(&thread, &job, card, picture, gone)
+                    };
+                    let said = answer.as_ref().map(|(_, a)| a.choice == "yes");
+                    if let Some((id, a)) = answer
+                        && said == Some(true)
+                        && !gone()
+                    {
+                        let (h, facts) = if form && let Some(text) = &a.text {
+                            // A form navigation can't be re-pressed. Change only the reviewed message bytes in place.
+                            let facts = asks::edit(facts, text).map_err(|e| e.message)?;
+                            let mut h = h;
+                            h.edited_form = Some(own.back(&facts.iter().find(|(k, _)| k == "Body").ok_or("Missing body.")?.1));
+                            (h, facts)
+                        } else if let Some(text) = a.text {
+                            on.finish(&h, None)?;
+                            let facts = asks::edit(facts, &text).map_err(|e| e.message)?;
+                            let url = &q.facts.iter().find(|(key, _)| key == "Page").ok_or("No page to edit.")?.1;
+                            let draft = json!({"text":text,"was":message,"point":q.point,"url":url});
+                            let updated = on.revise(&s, &target, draft)?;
+                            if updated.method != h.method
+                                || updated.url != h.url
+                                || updated.mime != h.mime
+                                || updated.headers != h.headers
+                                || updated.context != h.context
+                                || over()
+                                || !facts.iter().any(|(k, v)| k == "Body" && Some(v) == updated.body.as_ref())
+                            {
+                                on.finish(&updated, None)?;
+                                return Err("The request did not match the edit. Nothing was sent.".into());
+                            }
+                            (updated, facts)
+                        } else {
+                            (h, facts)
+                        };
+                        let checked = check::web(said, || over() || h.gone.load(Relaxed)).map_err(crate::workspace::Fault::from);
+                        match checked.and_then(|_| receipts::named(&asks.ws, &id, &facts, granted.is_some())) {
+                            Ok((receipt, tx)) => {
+                                // The durable receipt keeps listening even when the script stops waiting.
+                                let (report, status) = mpsc::channel();
+                                let released = on.finish(&h, Some((tx, report)));
+                                let note = match status.recv_timeout(Duration::from_secs(2)) {
+                                    Ok((n, headers)) => {
+                                        if released.is_ok() && (200..300).contains(&n) && h.method == "POST" && granted.is_none() {
+                                            probe.after(&asks.ws, &h, &headers, &receipt, &secrets, &facts);
+                                        }
+                                        format!("{} reply: HTTP {n}. Check the page for the result.", h.method)
+                                    }
+                                    Err(_) => "Outcome unknown. Check the receipt and the site before trying again.".into(),
+                                };
+                                log.lock().unwrap().push(note);
+                                released?;
+                            }
+                            Err(e) => {
+                                on.finish(&h, None)?;
+                                return Err(e.message);
+                            }
+                        }
+                    } else {
+                        on.finish(&h, None)?;
+                        if said == Some(true) {
+                            return Err("The request ended before it could be sent.".into());
+                        }
+                    }
+                    Ok(said)
+                })
+            } else {
+                Box::new(move || check::web(asks.ask(&thread, &job, card, picture, &over), over))
+            }
+        } else if ask.op == "guest" {
+            let slot = self.guest.clone();
+            let url = ask.a.clone();
+            let site = session::origin(&url).ok_or("Choose a sign-in site.")?.to_string();
+            if slot.lock().unwrap().is_some() || asks::blocked(&url) {
+                return Err("Cannot open this temporary window.".into());
+            }
+            Box::new(move || {
+                let q = ask::card(
+                    Kind::SignIn,
+                    "Open a temporary Chrome window?",
+                    &format!("Sign in to {site}. The window closes after this run."),
+                    "Open window",
+                );
+                if asks.ask(&thread, &job, q, None, &over) != Some(true) || over() {
+                    return Ok(Some(false));
+                }
+                let guest = session::Guest::open(&url)?;
+                let q = ask::card(
+                    Kind::SignIn,
+                    "Let the agent read the temporary account?",
+                    "Check the account and leave only that page open. Nothing joins the shared login.",
+                    "Allow",
+                );
+                if asks.ask(&thread, &job, q, None, || over() || !guest.browser.alive()) != Some(true) || over() {
+                    return Ok(Some(false));
+                }
+                *slot.lock().unwrap() = Some(guest);
+                Ok(Some(true))
+            })
+        } else if ask.op == "attach" {
+            let tab = self.tab.borrow().clone();
+            if !chrome || self.session.lock().unwrap().read_only() || on.has_socket(&tab.target) {
+                return Err("Use a writable Chrome tab without open sockets.".into());
+            }
+            let (object, words) = (ask.a.clone(), redact(&secrets, &ask.b));
+            Box::new(move || {
+                let field = |args: Value| -> Result<Value> {
+                    let f = r#"function(before,name,data){
+                        if(!this.isConnected || !this.matches('input[type=file]:enabled'))return false;
+                        const now=[location.href,(this.form&&Object.getOwnPropertyDescriptor(HTMLFormElement.prototype,'action').get.call(this.form))||location.href,this.name,this.accept];
+                        if(!before)return now;
+                        if(JSON.stringify(now)!==JSON.stringify(before))return false;
+                        const files=new DataTransfer();
+                        files.items.add(new File([Uint8Array.fromBase64(data)],name));
+                        this.files=files.files;
+                        this.dispatchEvent(new Event('input',{bubbles:true}));
+                        this.dispatchEvent(new Event('change',{bubbles:true}));
+                        return true;
+                    }"#;
+                    let call = json!({"objectId":object,"functionDeclaration":f,"arguments":args,"returnByValue":true});
+                    Ok(on.call(Some(&tab.session), "Runtime.callFunctionOn", call, session::SOON)?["result"]["value"].take())
+                };
+                let before = field(json!([]))?;
+                let url = before[0].as_str().ok_or("Choose a file input.")?;
+                let site = session::origin(url).ok_or("No page origin.")?;
+                let until = Instant::now() + ask::LONGEST;
+                let host = site.split("://").nth(1).unwrap_or(site);
+                let Some(path) =
+                    asks::file::choose(&asks.ws, &thread, host, || over() || Instant::now() >= until).map_err(|e| e.message)?
+                else {
+                    return Ok(Some(false));
+                };
+                let name = path.file_name().and_then(|v| v.to_str()).ok_or("Choose a file.")?;
+                let meta = path.symlink_metadata().map_err(|e| e.to_string())?;
+                if !meta.is_file() || meta.len() > 16 << 20 {
+                    return Err("Choose one regular file up to 16 MB.".into());
+                }
+                let data = std::fs::read(&path).map_err(|e| e.to_string())?;
+                let mut card = ask::card(Kind::Act, "Let the page read this file now?", &words, "Attach");
+                card.facts = vec![
+                    ("Page".into(), site.into()),
+                    ("Destination".into(), before[1].as_str().unwrap_or("").split(['?', '#']).next().unwrap_or("").into()),
+                    ("File".into(), name.into()),
+                    ("Bytes".into(), data.len().to_string()),
+                ];
+                if asks.ask(&thread, &job, card, None, &over) != Some(true) || over() || asks::blocked(url) {
+                    return Ok(Some(false));
+                }
+                on.draft(&tab.target)?;
+                if thread.starts_with("task-") || thread.starts_with("routine:") {
+                    on.upload(&tab.target, session::upload::File::new(&before, name, &data))?;
+                }
+                let args = json!([{"value":before},{"value":name},{"value":crate::workspace::parts::blobs::encode(&data)}]);
+                if field(args)? != true {
+                    return Err("The field changed or attachment failed. Check the page.".into());
+                }
+                Ok(Some(true))
+            })
+        } else if ask.op == "takeOver" {
+            let tab = self.tab.borrow().clone();
+            if self.session.lock().unwrap().engine() != "chrome" {
+                return Err("Takeover needs a Chrome session.".into());
+            }
+            let url = session::url_of(&on, &tab.target);
+            let mut q = ask::card(Kind::Takeover, "Take over this page?", &redact(&secrets, &ask.a), "Open the page");
+            q.facts = vec![
+                ("Site".into(), session::origin(&url).ok_or("Open the site first.")?.into()),
+                ("Access".into(), "The agent can read what stays on the page. Do not type secrets.".into()),
+            ];
+            Box::new(move || {
+                if asks.ask(&thread, &job, q, None, &over) != Some(true) || over() {
+                    return Ok(Some(false));
+                }
+                asks.ws.hub.live("asks", json!({"takeover":job}));
+                let result = on.take_over(&tab, over);
+                asks.ws.hub.live("asks", json!({"takeover":null}));
+                result.map(Some)
+            })
         } else {
             let (name, url) = (ask.a.clone(), ask.b.clone());
             paths::safe_name(&name)?;
+            let share: Vec<String> = serde_json::from_str(&ask.c).map_err(|_| "Give a list of thread names.")?;
+            if share.len() > 20 || share.iter().any(|t| t.is_empty() || t.len() > 256) {
+                return Err("Choose up to 20 threads.".into());
+            }
+            let repair = share.is_empty() && self.session.lock().unwrap().saved.login.as_ref().is_some_and(|l| l.name == name);
             Box::new(move || {
-                let card =
-                    |title: String, text: String, yes: &str| Card { title, text, yes: yes.into(), no: "Not now".into(), picture: None };
+                if repair {
+                    return lost::again(&asks.ws, &name, &format!("thread:{thread}"), None, over).map(|s| Some(s.is_some()));
+                }
+                let card = |title: String, text: String, yes: &str| ask::card(Kind::SignIn, &title, &text, yes);
                 let site = session::origin(&url).unwrap_or(&url).to_string();
                 let text = format!("An agent needs you to sign in to {site}. A window opens for it, and the login is saved as \"{name}\".");
-                let first = card(format!("Sign in to {name}?"), text, "Open the window");
-                if asks.ask(&job, first, None, || cancelled.load(Relaxed)) != Some(true) {
+                let mut first = card(format!("Sign in to {name}?"), text, "Open the window");
+                first.facts = share.iter().map(|t| ("Replace login in thread".into(), t.clone())).collect();
+                if !human::offer(&asks, &thread, &job, first, &url, &over)? {
                     return Ok(Some(false));
                 }
                 let window = login::Window::open(&name, &url)?;
                 let text = format!("Sign in to {site} in the new window and leave it open. Then choose this.");
                 let then = card(format!("Signed in to {name}?"), text, "I'm signed in");
-                let done = asks.ask(&job, then, None, || cancelled.load(Relaxed) || !window.browser.alive());
-                if done == Some(true) { window.save().map(|_| done) } else { Ok(Some(false)) }
+                let done = asks.ask(&thread, &job, then, None, || over() || !window.browser.alive());
+                if done != Some(true) || over() {
+                    return Ok(Some(false));
+                }
+                window.save()?;
+                for key in share.iter().filter(|t| **t != thread) {
+                    asks.ws
+                        .daemon()?
+                        .tool("session", json!({"login":name,"engine":"chrome"}), key, None)
+                        .map_err(|e| format!("Login saved. Sharing stopped at thread {key}: {e}"))?;
+                }
+                Ok(done)
             })
         };
         std::thread::spawn(move || {
@@ -422,6 +857,72 @@ impl Work<'_> {
     fn op(&self, ask: &Ask) -> Result<String> {
         let (a, b, c) = (&ask.a, &ask.b, &ask.c);
         match ask.op.as_str() {
+            "frame" => {
+                let info = self.browser.call(None, "Target.getTargetInfo", json!({"targetId":a}), session::SOON)?;
+                let page = self.browser.call(None, "Target.getTargetInfo", json!({"targetId":self.tab.borrow().target}), session::SOON)?;
+                if info["targetInfo"]["type"] != "iframe"
+                    || info["targetInfo"]["browserContextId"] != page["targetInfo"]["browserContextId"]
+                {
+                    return Err("Not an embedded frame in this session.".into());
+                }
+                let attached = self.browser.call(None, "Target.attachToTarget", json!({"targetId":a,"flatten":true}), session::SOON)?;
+                Ok(attached["sessionId"].as_str().ok_or("Could not open the frame.")?.into())
+            }
+            "unframe" => {
+                let _ = self.browser.call(None, "Target.detachFromTarget", json!({"sessionId":a}), session::SOON);
+                Ok(String::new())
+            }
+            "fresh" => {
+                if self.fresh.borrow().len() >= 4 || asks::paused() || asks::blocked(b) {
+                    return Err("This read is blocked.".into());
+                }
+                let key = format!("read-{}", paths::random());
+                let mut s = Session::load(&key);
+                s.saved.engine = a.clone();
+                s.saved.read_only = true;
+                let tab = s.new_tab(self.engines).inspect_err(|_| s.close())?;
+                if let Some(browser) = s.browser() {
+                    browser.sources.lock().unwrap().insert(tab.session.clone(), b.clone());
+                }
+                let info = json!({"session":key,"target":tab.target});
+                self.fresh.borrow_mut().insert(key, (s, tab));
+                Ok(info.to_string())
+            }
+            "dispose" => {
+                if let Some((mut s, _)) = self.fresh.borrow_mut().remove(a) {
+                    s.close()
+                }
+                Ok(String::new())
+            }
+            "guestTab" => {
+                let tab = self.guest.lock().unwrap().as_ref().ok_or("No temporary window.")?.tab()?;
+                let reply = json!({"target":tab.target,"session":"guest"});
+                *self.guest_tab.borrow_mut() = Some(tab);
+                Ok(reply.to_string())
+            }
+            "download" => {
+                let tab = self.tab.borrow();
+                if a != &tab.target || b != &tab.session {
+                    return Err("Open the download in this job’s tab.".into());
+                }
+                self.browser.download(&tab, c, || self.script.over()).map(|v| v.to_string())
+            }
+            "draft" => {
+                if self.session.lock().unwrap().read_only() || self.browser.has_socket(a) {
+                    return Err("Cannot isolate this draft. Check for an open socket or read-only session.".into());
+                }
+                self.browser.draft(a).map(|_| String::new())
+            }
+            "taskPage" => {
+                let mut s = self.session.lock().unwrap();
+                s.sealed |= a.is_empty();
+                self.browser.page_access(&self.tab.borrow().target, a, s.read_only(), s.temporary || s.saved.login.is_some())
+            }
+            "socket" => Ok(self.browser.has_socket(a).to_string()),
+            "leave" => {
+                self.browser.leave(a);
+                Ok(String::new())
+            }
             "outline" => self.outline(serde_json::from_str(a).map_err(|e| e.to_string())?, b, c),
             "markdown" => {
                 let script = self.script;
@@ -447,7 +948,10 @@ impl Work<'_> {
                 }
                 Ok((images.len() - 1).to_string())
             }
-            "signedIn" => self.session.lock().unwrap().sign_in(a).map(|_| String::new()),
+            "signedIn" => {
+                self.browser.strict(&self.tab.borrow().target);
+                self.session.lock().unwrap().sign_in(a).map(|_| String::new())
+            }
             "newTab" => {
                 let mut s = self.session.lock().unwrap();
                 let tab = s.new_tab(self.engines)?;
@@ -481,6 +985,10 @@ impl Work<'_> {
         let mut lines = Vec::new();
         let page = look.frames.first().map(|f| f.1.clone()).unwrap_or_default();
         for (i, (frame, url)) in look.frames.iter().enumerate() {
+            if i > 0 && (session::origin(&page).is_none() || session::origin(&page) != session::origin(url)) {
+                lines.push(format!("frame {} (use snap({{frame:'iframe'}}) to review)", session::origin(url).unwrap_or("unknown")));
+                continue;
+            }
             let raw = match look.root {
                 Some(node) => self.ask("Accessibility.queryAXTree", json!({ "backendNodeId": node }), session, 15),
                 None => self.ask("Accessibility.getFullAXTree", json!({ "frameId": frame }), session, 15),
@@ -495,7 +1003,7 @@ impl Work<'_> {
             if i == 0 {
                 lines = part
             } else if !part.is_empty() {
-                lines.push(format!("frame {url}"));
+                lines.push(format!("frame {}", url.split(['?', '#']).next().unwrap_or("")));
                 lines.extend(part.into_iter().map(|l| format!(" {l}")));
             }
         }
@@ -542,7 +1050,10 @@ impl Work<'_> {
         if value.is_empty() {
             return Err(format!("The secret \"{name}\" is empty."));
         }
-        self.session.lock().unwrap().secrets.lock().unwrap().push((value.clone(), name.into()));
+        // Whoever types a password is signed in as him from then on.
+        let mut s = self.session.lock().unwrap();
+        s.now_his(&self.tab.borrow())?;
+        s.secrets.lock().unwrap().extend(forms(&value).into_iter().map(|v| (v, name.into())));
         Ok(value)
     }
 }
@@ -570,4 +1081,315 @@ pub fn decode(base64: &str) -> Result<Vec<u8>> {
         }
     }
     Ok(out)
+}
+
+fn unquote(text: &str) -> String {
+    let mut bytes = text.bytes();
+    let mut v = vec![];
+    while let Some(b) = bytes.next() {
+        v.push(match b {
+            b'+' => b' ',
+            b'%' => {
+                let mut digit = || bytes.next().and_then(|x| (x as char).to_digit(16));
+                let (Some(a), Some(b)) = (digit(), digit()) else { return text.into() };
+                (16 * a + b) as u8
+            }
+            _ => b,
+        })
+    }
+    String::from_utf8(v).unwrap_or_else(|_| text.into())
+}
+fn sensitive(key: &str) -> bool {
+    let k = key.to_ascii_lowercase().replace(['_', '-', ' '], "");
+    // What a token is called, and what it may do, is no secret. Whole names only: "csrf_test_name" holds a code.
+    let last = k.rsplit('.').next().unwrap_or_default();
+    let what = ["token", "apitoken", "accesstoken", "apikey", "accesskey", "secret"].iter().find_map(|x| last.strip_prefix(x));
+    if what.is_some_and(|w| matches!(w, "name" | "type" | "scope" | "scopes" | "label" | "description" | "expiry" | "expires")) {
+        return false;
+    }
+    [
+        "password",
+        "passwd",
+        "secret",
+        "token",
+        "cookie",
+        "authorization",
+        "cardnumber",
+        "cvv",
+        "csrf",
+        "apikey",
+        "passcode",
+        "securitycode",
+        "accesskey",
+        "bearer",
+        "sessionid",
+        "onetimecode",
+        "cardno",
+    ]
+    .iter()
+    .any(|x| k.contains(x))
+}
+fn fields(key: &str, value: &Value, out: &mut Vec<(String, String)>, own: &mut Own) {
+    if out.len() > 256 || key.len() > 1024 {
+        if out.len() <= 257 {
+            out.push(("Body".into(), "Too many fields to display.".into()));
+        }
+        return;
+    }
+    if sensitive(key) {
+        let known = value.as_str().is_some_and(|v| own.has(v, v).is_some());
+        out.push((key.into(), if known { OWN } else { "(hidden)" }.into()));
+        return;
+    }
+    match value {
+        Value::Object(o) => {
+            for (k, v) in o {
+                fields(&format!("{key}.{k}"), v, out, own)
+            }
+        }
+        Value::Array(a) => {
+            for (i, v) in a.iter().enumerate() {
+                fields(&format!("{key}[{i}]"), v, out, own)
+            }
+        }
+        _ => out.push((key.into(), value.as_str().map(String::from).unwrap_or_else(|| value.to_string()))),
+    }
+}
+/// How many names a JSON text gives. Read into a map, two that are the same become one.
+fn names(json: &str) -> usize {
+    let (mut quoted, mut escaped) = (false, false);
+    let mut name = |b: u8| {
+        quoted ^= b == b'"' && !escaped;
+        escaped = b == b'\\' && !escaped;
+        b == b':' && !quoted
+    };
+    json.bytes().filter(|b| name(*b)).count()
+}
+/// What a card says for a code that came with the page. It is no surprise and nobody can check it by eye.
+pub(crate) const OWN: &str = "The site’s own code, unchanged";
+/// Nearly every form carries a code against forgery, and its name makes it hidden. A task sends nothing that the card can't show whole,
+/// so the code has to be known for what it is: it stands in what the server sent, and the server knows only what he let it. A page that
+/// puts words of his into such a field is still refused.
+#[derive(Default)]
+pub(crate) struct Own {
+    values: std::collections::HashSet<String>,
+    /// What stands for a code in the body on the card, and the code.
+    left_out: Vec<(String, String)>,
+}
+impl Own {
+    /// More would let a page say a lot by which of its codes it sends.
+    const MOST: usize = 256;
+    fn of(replies: &[String]) -> Self {
+        fn walk(v: &Value, all: &mut std::collections::HashSet<String>) {
+            match v {
+                Value::Object(o) => o.iter().for_each(|(k, v)| match v {
+                    Value::String(code) if sensitive(k) => drop(all.insert(code.clone())),
+                    _ => walk(v, all),
+                }),
+                Value::Array(a) => a.iter().for_each(|v| walk(v, all)),
+                _ => (),
+            }
+        }
+        // Where sites keep their codes: fields, page heads, attributes and scripts. Always under a name that says so.
+        let all = scraper::Selector::parse("*").expect("a fixed selector");
+        static SCRIPT: std::sync::LazyLock<regex::Regex> =
+            std::sync::LazyLock::new(|| regex::Regex::new(r#"([\w-]{3,40})["']?\]?\s*[:=]\s*["']([^"'\\\s<>]{8,512})["']"#).unwrap());
+        let mut values = std::collections::HashSet::new();
+        for text in replies {
+            if let Ok(v) = serde_json::from_str(text) {
+                walk(&v, &mut values);
+                continue;
+            }
+            for e in scraper::Html::parse_document(text).select(&all) {
+                let tag = e.value().name();
+                if matches!(tag, "input" | "meta") && ["name", "id"].iter().any(|k| e.attr(k).is_some_and(sensitive))
+                    // A hidden field without a name is there for the page's script, which gives it one.
+                    || tag == "input" && e.attr("type") == Some("hidden") && e.attr("name").is_none()
+                {
+                    values.extend(e.attr("value").or(e.attr("content")).map(String::from))
+                }
+                if tag == "script" {
+                    let code: String = e.text().collect();
+                    values.extend(SCRIPT.captures_iter(&code).filter(|c| sensitive(&c[1])).map(|c| c[2].to_string()))
+                }
+                values.extend(e.value().attrs().filter(|(k, _)| k.starts_with("data-") && sensitive(k)).map(|(_, v)| v.to_string()))
+            }
+            values.remove("");
+        }
+        if values.len() > Self::MOST {
+            values.clear()
+        }
+        Self { values, left_out: vec![] }
+    }
+    fn has(&mut self, value: &str, raw: &str) -> Option<String> {
+        self.values.contains(value).then(|| {
+            let name = format!("site-code-{}", self.left_out.len() + 1);
+            self.left_out.push((name.clone(), raw.into()));
+            name
+        })
+    }
+    /// A body from the card as it has to go out.
+    fn back(&self, body: &str) -> String {
+        let one = |pair: &str| {
+            let (k, v) = pair.split_once('=')?;
+            let (_, raw) = self.left_out.iter().find(|(name, _)| name == v).filter(|_| sensitive(&unquote(k)))?;
+            Some(format!("{k}={raw}"))
+        };
+        body.split('&').map(|pair| one(pair).unwrap_or_else(|| pair.into())).collect::<Vec<_>>().join("&")
+    }
+}
+/// Puts the request on the card and says whether all of it can be seen there.
+pub(crate) fn request_card(card: &mut asks::Ask, h: &crate::browser::Held, secrets: &Secrets, own: &mut Own) -> bool {
+    // Some servers do what this header says and not what the method is.
+    let instead = h
+        .extra
+        .as_object()
+        .into_iter()
+        .flatten()
+        .find(|(k, _)| k.to_ascii_lowercase().starts_with("x-") && k.to_ascii_lowercase().contains("method"));
+    let method = instead.and_then(|(_, v)| v.as_str()).map_or(h.method.clone(), |m| format!("{m} by {}", h.method));
+    let mut facts = vec![("Method".into(), method), ("Address".into(), h.url.split('?').next().unwrap_or("").into())];
+    let private = card.facts.iter().any(|(_, v)| v == "(hidden)");
+    let mut pairs = |prefix: &str, s: &str| {
+        let mut shown = Vec::new();
+        for pair in s.split('&') {
+            if facts.len() > 256 {
+                facts.push(("Body".into(), "Too many fields to display.".into()));
+                break;
+            }
+            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+            let key = unquote(k);
+            let code = if sensitive(&key) { own.has(&unquote(v), v) } else { None };
+            shown.push(code.as_ref().map_or(pair.into(), |code| format!("{k}={code}")));
+            let value = match code {
+                Some(_) => OWN.into(),
+                None if sensitive(&key) => "(hidden)".into(),
+                None => unquote(v),
+            };
+            facts.push((format!("{prefix}.{key}"), value));
+        }
+        shown.join("&")
+    };
+    if let Some((_, query)) = h.url.split_once('?').filter(|(_, q)| !q.is_empty()) {
+        pairs("Query", query);
+    }
+    let mut body = h.body.clone();
+    let mut twice = false;
+    match h.body.as_deref() {
+        Some("") => {}
+        Some(b) if h.mime.starts_with("application/x-www-form-urlencoded") => body = Some(pairs("Request", b)),
+        Some(b) if let Ok(v) = serde_json::from_str::<Value>(b) => {
+            fields("Request", &v, &mut facts, own);
+            let mut shown = b.to_string();
+            for (name, raw) in &own.left_out {
+                shown = shown.replace(&json!(raw).to_string(), &json!(name).to_string())
+            }
+            body = Some(shown);
+            twice = names(b) != names(&v.to_string());
+        }
+        Some(b) if h.mime.starts_with("text/plain") => facts.push(("Request".into(), b.into())),
+        _ => facts.push(("Body".into(), "Could not read it. Check the page before sending.".into())),
+    }
+    if private {
+        // A password can be in there in another form. So only what the page itself shows is told, and the names of the rest.
+        let open: Vec<_> = card.facts.iter().map(|(_, v)| v).collect();
+        for (k, v) in facts.iter_mut().skip(2).filter(|(k, _)| k != "Body") {
+            if !v.is_empty() && !open.iter().any(|o| *o == v) {
+                *v = if k == "Request" { "Hidden because the page contains private fields." } else { "(hidden)" }.into()
+            }
+        }
+    }
+    if let Some(b) = &body
+        && !private
+        && !b.is_empty()
+        && facts.iter().all(|(k, v)| k != "Body" && v != "(hidden)" && redact(secrets, v) == *v)
+    {
+        facts.push(("Body".into(), b.clone()));
+    } else if twice {
+        facts.push(("Body".into(), "It names a field twice, so more goes out than you see here.".into()));
+    }
+    for (name, value) in h.extra.as_object().into_iter().flatten() {
+        let header = name.to_ascii_lowercase();
+        if (header == "accept"
+            && (value == "*/*"
+                || value
+                    == "text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7"))
+            || (header == "upgrade-insecure-requests" && value == "1")
+            || (header == "content-type"
+                && matches!(value.as_str(), Some("application/x-www-form-urlencoded" | "application/json" | "text/plain;charset=UTF-8")))
+        {
+            continue;
+        }
+        if !header.starts_with("sec-")
+            && !matches!(
+                header.as_str(),
+                "user-agent" | "origin" | "referer" | "accept-encoding" | "connection" | "host" | "content-length"
+            )
+        {
+            facts.push((
+                format!("Header.{name}"),
+                if private || sensitive(name) { "(hidden)".into() } else { value.as_str().unwrap_or("").into() },
+            ));
+        }
+    }
+    // The button as the page names it: the act, in words he knows.
+    let button = card.facts.iter().find(|(k, _)| k == "Button").map_or("Send", |(_, v)| v).chars().take(60).collect::<String>();
+    let site = crate::session::origin(&h.url).and_then(|o| o.split("://").nth(1)).unwrap_or("this site");
+    card.title = format!("{button} on {site}?");
+    card.choices[0].label = button;
+    for (k, v) in &mut facts {
+        *k = redact(secrets, k);
+        *v = redact(secrets, v);
+    }
+    let whole = h.body.as_deref() == Some("") || body.is_some() && facts.iter().any(|(k, v)| k == "Body" && Some(v) == body.as_ref());
+    facts.append(&mut card.facts);
+    card.facts = facts;
+    whole
+}
+
+// An allowlist, not a search for dangerous words. Unknown fields, including
+// duplicate keys, files and Bcc, mean the user must see a fresh question.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Message {
+    to: Value,
+    text: String,
+    thread: Option<Value>,
+}
+fn offer(q: &asks::Ask, h: &crate::browser::Held, thread: &str) -> Option<Value> {
+    let origin = session::origin(&h.url)?;
+    if h.method != "POST" || !matches!(h.url.strip_prefix(origin)?, "/send" | "/api/send" | "/reply" | "/api/reply") {
+        return None;
+    }
+    let body = h.body.as_ref()?;
+    let m: Message = serde_json::from_str(body).ok()?;
+    let to = m.to.as_str().or_else(|| m.to.as_array().filter(|a| a.len() == 1)?[0].as_str())?;
+    let page = q.facts.iter().position(|(k, _)| k == "Button")?;
+    if to.is_empty()
+        || m.text.len() > 4000
+        || m.thread.as_ref().is_some_and(|v| !v.is_number() && !v.is_string())
+        || !q.facts[..page].iter().any(|(k, v)| k == "Body" && v == body)
+        || !matches!(q.facts[page].1.as_str(), "Send" | "Reply")
+        || q.facts.iter().any(|(k, v)| k == "Amounts shown" || v == "(hidden)" && !k.starts_with("Header."))
+    {
+        return None;
+    }
+    // Not the agent's reason: it is never sent, and a model words it anew each time.
+    // A visible draft may track the request text, or stay fixed. In the
+    // former case both the original and the new draft must match their body.
+    let key = |mirror: bool| {
+        let fixed: Vec<_> = q
+            .facts
+            .iter()
+            .enumerate()
+            .map(|(i, (k, v))| {
+                let message = i < page && matches!(k.as_str(), "Request.text" | "Body")
+                    || mirror && i > page && k.eq_ignore_ascii_case("text") && *v == m.text;
+                (k, (!message).then_some(v))
+            })
+            .collect();
+        // Each page of a task gets a Chrome session of its own. Which sign-in it uses is the "Account" fact.
+        paths::key(&json!([crate::workspace::parts::owner(thread), h.headers, h.mime, fixed, m.to, m.thread]).to_string())
+    };
+    Some(json!({"fixed":[key(false),key(true)],"to":to,"max":10,"except":"text"}))
 }

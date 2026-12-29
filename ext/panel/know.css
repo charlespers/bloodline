@@ -1,0 +1,80 @@
+/* The pages for memory, history, skills and permissions: one column of text. */
+#talk > .know { width: min(100%, 660px); max-width: none; margin: 0 auto; }
+.know .sum { font-size: 17px; font-weight: 650; line-height: 1.35; margin: 2px 0 4px; }
+.know p { margin: 0 0 8px; }
+.know .dim, .know .hint, .know .from { color: var(--dim); font-size: 13px; }
+.know .bad { color: var(--bad); }
+.know h2 { padding: 24px 0 5px; }
+.know h2 span { font-weight: 400; }
+.know section:empty, .know .acts:empty { display: none; }
+
+.know .it { padding: 8px 0 7px; border-top: 1px solid var(--line); content-visibility: auto; contain-intrinsic-size: auto 60px; scroll-margin: 40px; }
+.know .it:focus { outline: 0; background: var(--pick); box-shadow: -8px 0 var(--pick), 8px 0 var(--pick); }
+.know .text { margin: 0 0 2px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.know .text.cut { max-height: 9em; overflow: hidden; mask-image: linear-gradient(#000 70%, transparent); }
+.know .name { font-weight: 600; overflow-wrap: anywhere; }
+.know .from { display: flex; flex-wrap: wrap; gap: 0 14px; margin: 0; overflow-wrap: anywhere; }
+.know .from > :first-child { flex: 1 1 14ch; min-width: 0; }
+
+.quiet { color: var(--accent); font-size: 13px; }
+.quiet:hover:not([aria-disabled='true']) { text-decoration: underline; }
+.know [aria-disabled='true'] { opacity: 0.55; }
+.know .acts { margin: 8px 0; }
+.know .btn { font-size: 13px; flex: none; }
+.know .own { min-width: 0; min-height: 0; font-size: 14px; }
+.know textarea.own { border: 1px solid var(--edge); max-height: 60vh; }
+.know .own:focus { border-color: var(--accent); outline: 1px solid var(--accent) !important; outline-offset: 0; }
+.know .line { display: flex; gap: 8px; margin: 6px 0; }
+.know .line .own { flex: 1; }
+.know select { font: inherit; font-size: 13px; color: inherit; background: var(--bg); border: 1px solid var(--edge); padding: 5px 6px; max-width: 100%; }
+.know label { display: flex; gap: 7px; align-items: baseline; margin: 6px 0; font-size: 13px; }
+.know .where { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0; }
+.know .where .own { flex: 1 1 16ch; }
+
+.know summary { cursor: pointer; overflow-wrap: anywhere; }
+.know summary::marker { color: var(--dim); }
+.know summary .right { float: inline-end; color: var(--dim); font-size: 13px; margin-inline-start: 12px; font-variant-numeric: tabular-nums; }
+.know details[open] > summary { margin-bottom: 6px; }
+.know details dl { margin: 6px 0; font-size: 13px; }
+.know ul { margin: 4px 0 8px; padding-inline-start: 18px; }
+.know li { margin: 2px 0; overflow-wrap: anywhere; }
+
+.diff, .know pre { font: 12.5px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0; padding: 8px 10px; border: 1px solid var(--line); max-height: 50vh; overflow-y: auto; }
+.diff span { display: block; color: var(--dim); }
+.diff b { display: inline-block; width: 2ch; font-weight: 700; user-select: none; }
+.diff .plus { color: var(--fg); background: color-mix(in oklab, var(--accent) 13%, var(--bg)); }
+.diff .minus { color: var(--fg); background: color-mix(in oklab, var(--bad) 13%, var(--bg)); }
+
+.know .row { margin-inline: calc(-1 * var(--side)); width: calc(100% + 2 * var(--side)); }
+.know .kinds { display: flex; gap: 4px 16px; flex-wrap: wrap; margin: 6px 0 8px; }
+.know .kinds button { color: var(--dim); padding: 2px 0; border-bottom: 2px solid transparent; }
+.know .kinds [aria-pressed='true'] { color: var(--fg); border-color: var(--accent); }
+.know progress { width: 100%; accent-color: var(--accent); }
+@media (min-width: 820px) { #talk:has(> .know) { padding-top: 24px; } }
+.know textarea.raw { font: 13px/1.5 var(--mono); min-height: 40vh; }
+
+/* Set up: rows that open. */
+.setup > details { border-top: 1px solid var(--line); }
+.setup > details:last-child { border-bottom: 1px solid var(--line); }
+.setup > details > summary { display: flex; align-items: baseline; gap: 12px; padding: 9px 0; list-style: none; }
+.setup > details > summary::before { content: '›'; font: 700 13px/1 var(--mono); color: var(--dim); flex: none; }
+.setup > details[open] > summary::before { content: '⌄'; }
+.setup > details > summary .name { flex: 0 1 auto; }
+.setup > details > summary:focus-visible { outline-offset: 4px; }
+.setup > details > summary .right { float: none; margin: 0 0 0 auto; text-align: end; flex: 0 1 auto; overflow-wrap: normal; }
+.setup > details > summary .right.bad { color: var(--bad); }
+.setup > details[open] > summary { margin: 0; }
+.setup .inside { padding: 0 0 14px 20px; }
+.setup .inside .row { padding-inline: 0; margin-inline: 0; width: 100%; }
+.setup .inside input.own { width: 100%; margin: 0 0 6px; }
+.setup .inside .line input.own { width: auto; margin: 0; }
+.setup .inside .where { margin: 0; }
+.setup .inside .where input.own { flex: 1 1 26ch; margin: 0; }
+.setup .inside > .from, .setup .inside div > .from { margin-bottom: 8px; }
+.setup .from .name { color: var(--fg); }
+.setup canvas { display: block; width: min(100%, 220px); image-rendering: pixelated; margin: 8px 0; }
+.setup .code-to-type { font: 700 24px/1.3 var(--mono); }
+.know .may { display: flex; flex-wrap: wrap; gap: 0 18px; }
+.know .may label { margin: 3px 0; }
+.know div.setup { margin: 26px 0 12px; }
+.know .asked { margin-top: 10px; }

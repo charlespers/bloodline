@@ -1,0 +1,58 @@
+// The worker's half of the small window for outside links: Ctrl+Enter keeps the page as a tab, Escape closes it. The worker imports
+// this, and hands `front` a way to ask the daemon to bring a window forward, which Chrome may not do by itself on Wayland.
+let front = () => {};
+export const onKeep = (work) => (front = work);
+
+const all = async () => (await chrome.storage.session.get("little")).little ?? [];
+const without = async (id) => chrome.storage.session.set({ little: (await all()).filter((tab) => tab !== id) });
+
+/** Runs in the page. It only listens, and what it says is one of two words. */
+function keys() {
+  if (window.littleKeys) return;
+  window.littleKeys = true;
+  const say = (little) => chrome.runtime.sendMessage({ little });
+  addEventListener("keydown", (event) => {
+    if (!event.isTrusted || event.repeat) return;
+    if (event.key === "Enter" && event.ctrlKey && !event.shiftKey && !event.altKey) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      say("keep");
+    }
+  }, true);
+  // The page comes first: a dialog of its own, or a field he types in, has its own use for Escape.
+  addEventListener("keydown", (event) => {
+    const at = document.activeElement;
+    const typing = at && (at.isContentEditable || /^(INPUT|TEXTAREA|SELECT|IFRAME)$/.test(at.tagName));
+    if (event.isTrusted && event.key === "Escape" && !event.defaultPrevented && !typing && !document.fullscreenElement) say("close");
+  });
+}
+chrome.tabs.onUpdated.addListener(async (tabId, change) => {
+  if (change.status && (await all()).includes(tabId)) {
+    chrome.scripting.executeScript({ target: { tabId }, func: keys }).catch(() => {}); // Chrome's own pages allow none
+  }
+});
+chrome.tabs.onRemoved.addListener(without);
+
+async function keep(tab) {
+  await without(tab.id);
+  const windows = (await chrome.windows.getAll({ windowTypes: ["normal"] })).filter((w) => w.incognito === tab.incognito);
+  const last = await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null);
+  const to = windows.find((w) => w.id === last?.id) ?? windows[0];
+  if (to) await chrome.tabs.move(tab.id, { windowId: to.id, index: -1 });
+  else await chrome.windows.create({ tabId: tab.id });
+  const { windowId } = await chrome.tabs.update(tab.id, { active: true });
+  await chrome.windows.update(windowId, { focused: true });
+  front(tab.title);
+}
+chrome.runtime.onMessage.addListener((message, { tab }, answer) => {
+  if (!message?.little || !tab) return;
+  (async () => {
+    const known = await all();
+    // Only our own page adds a tab here, and only a tab that is here is closed or moved.
+    if (message.little === "opened") await chrome.storage.session.set({ little: [...known, tab.id] });
+    else if (!known.includes(tab.id)) return;
+    else if (message.little === "keep") await keep(tab);
+    else if (message.little === "close") await chrome.tabs.remove(tab.id);
+  })().finally(() => answer(true));
+  return true;
+});

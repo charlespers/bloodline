@@ -24,7 +24,8 @@ pub fn connect(thread: Option<String>, start: bool) -> Result<BufReader<UnixStre
 }
 fn connect_as(thread: Option<String>, start: bool, asks: bool) -> Result<BufReader<UnixStream>> {
     let fixed = thread.is_some() || env::var_os("BLOODLINE_THREAD").is_some();
-    let hello = Hello { version: env!("CARGO_PKG_VERSION").into(), thread: thread.unwrap_or_else(paths::thread), fixed, asks };
+    let folder = env::current_dir().ok().and_then(|p| p.to_str().map(String::from)).unwrap_or_default();
+    let hello = Hello { version: env!("CARGO_PKG_VERSION").into(), thread: thread.unwrap_or_else(paths::thread), fixed, asks, folder };
     let hello = serde_json::to_string(&hello).unwrap() + "\n";
     if let Some(link) = dial(&hello) {
         return Ok(link);
@@ -59,12 +60,15 @@ fn launch(attempt: usize) -> Result<()> {
         "TZ",
         "TMPDIR",
         "DISPLAY",
+        "XAUTHORITY",
         "WAYLAND_DISPLAY",
         "DBUS_SESSION_BUS_ADDRESS",
         "HTTP_PROXY",
         "HTTPS_PROXY",
         "NO_PROXY",
         "BLOODLINE_HOME",
+        "BLOODLINE_ROOT",
+        "BLOODLINE_SYSTEMD",
         "FONTCONFIG_FILE",
     ];
     let mut set: Vec<(String, String)> = env::vars()

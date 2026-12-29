@@ -1,16 +1,98 @@
 //! What belongs to one thread: a browser context, its tabs, and what is kept of them on disk.
+mod undo;
+pub mod upload;
 use crate::browser::Browser;
 use crate::login::{self, Storage, Taken};
 use crate::paths::{self, Result, TempDir};
+use crate::script::{self, Events, Outcome, Script};
+use crate::workspace::parts::logins::vault;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Condvar;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant};
+pub use undo::review;
 
 pub const SOON: Duration = Duration::from_secs(10);
+
+#[cfg(target_os = "linux")]
+fn profiles() -> PathBuf {
+    PathBuf::from("/dev/shm").join(format!("bloodline-{}-{}", unsafe { libc::getuid() }, paths::key(&paths::state().to_string_lossy())))
+}
+pub fn clean_profiles() {
+    // Only the daemon with the home lock can launch a browser here.
+    #[cfg(target_os = "linux")]
+    if paths::private_dir(&profiles()).is_ok() {
+        let _ = fs::remove_dir_all(profiles());
+    }
+}
+// A file lock around merge alone is too late: both pages have already
+// sent the same single-use cookie. Hold the turn through the final save.
+// Quarantined jobs must still be able to join a shared reconnect.
+struct Turn(String);
+static ACTIVE: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+static NEXT: Condvar = Condvar::new();
+pub fn wake() {
+    let _guard = ACTIVE.lock().unwrap();
+    NEXT.notify_all();
+}
+impl Drop for Turn {
+    fn drop(&mut self) {
+        ACTIVE.lock().unwrap().remove(&self.0);
+        NEXT.notify_all();
+    }
+}
+pub fn run(script: &Script, session: &Mutex<Session>, engines: &Engines, events: Events) -> Outcome {
+    let take = || -> Result<Option<Turn>> {
+        let name = {
+            let mut s = session.lock().unwrap();
+            s.ready()?;
+            s.saved.login.as_ref().filter(|l| !l.out).map(|l| l.name.clone())
+        };
+        let Some(name) = name else { return Ok(None) };
+        let mut running = ACTIVE.lock().unwrap();
+        loop {
+            let left = script.end.lock().unwrap().saturating_duration_since(Instant::now());
+            if script.cancelled.load(std::sync::atomic::Ordering::Relaxed) || left.is_zero() {
+                return Err("Stopped while another job used this sign-in.".into());
+            }
+            if !running.contains(&name) {
+                break;
+            }
+            running = NEXT.wait_timeout(running, left).unwrap().0;
+        }
+        running.insert(name.clone());
+        Ok(Some(Turn(name)))
+    };
+    let _turn = match take() {
+        Ok(turn) => turn,
+        Err(e) => return Outcome { error: Some(e), ..Default::default() },
+    };
+    let mut out = script::run(script, session, engines, events);
+    let mut s = session.lock().unwrap();
+    if s.saved.login.is_some()
+        && let Err(e) = s.save()
+    {
+        out.notes.push(format!("Could not save this sign-in: {e}"));
+    }
+    out
+}
+
+/// Chrome can leave cookies and local storage in a profile on a crash.
+pub fn profile() -> Result<TempDir> {
+    #[cfg(target_os = "linux")]
+    {
+        paths::private_dir(&profiles())?;
+        let dir = profiles().join(paths::random());
+        paths::private_dir(&dir)?;
+        Ok(TempDir(dir))
+    }
+    #[cfg(not(target_os = "linux"))]
+    TempDir::new()
+}
 
 /// The browsers, started when first needed.
 #[derive(Default)]
@@ -23,8 +105,8 @@ impl Engines {
         if name == "chrome" {
             let mut slot = self.chrome.lock().unwrap();
             if slot.as_ref().is_none_or(|(b, _)| !b.alive()) {
-                let profile = TempDir::new()?;
-                *slot = Some((Browser::chrome(&profile.0, None)?, profile));
+                let profile = profile()?;
+                *slot = Some((Browser::chrome(&profile.0, None, "")?, profile));
             }
             return Ok(slot.as_ref().unwrap().0.clone());
         }
@@ -61,7 +143,8 @@ impl Engines {
 #[derive(Serialize, Deserialize, Default, Clone)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Saved {
-    key: String,
+    pub key: String,
+    pub used: Option<f64>,
     pub engine: String,
     pub read_only: bool,
     cookies: Vec<Value>,
@@ -71,6 +154,15 @@ pub struct Saved {
     pub state: Map<String, Value>,
     /// The last known address of each named tab.
     pub tabs: BTreeMap<String, String>,
+    /// One of his secrets was typed here, so it may be signed in as him.
+    pub his: bool,
+}
+impl Saved {
+    fn plain(&self) -> bool {
+        !vault::enrolled()
+            && self.cookies.iter().all(|c| c["domain"] == "127.0.0.1" && self.tabs.values().any(|u| vault::local(u)))
+            && self.storage.keys().all(|u| vault::local(u))
+    }
 }
 #[derive(Clone)]
 pub struct Tab {
@@ -85,6 +177,7 @@ struct Context {
 pub type Secrets = Arc<Mutex<Vec<(String, String)>>>;
 pub struct Session {
     file: PathBuf,
+    unavailable: Option<String>,
     pub saved: Saved,
     context: Option<Context>,
     pub tabs: HashMap<String, Tab>,
@@ -93,19 +186,45 @@ pub struct Session {
     pub outlines: HashMap<String, (String, Vec<String>)>,
     pub secrets: Secrets,
     /// When the file of its login last changed, as far as it knows.
-    met: Option<SystemTime>,
+    met: Option<login::Stamp>,
+    revision: Option<String>,
+    pub sealed: bool,
+    pub temporary: bool,
+    pub approved: Option<String>,
+    /// Its cookies are only here: without a key they don't go to disk.
+    pub unsealed: bool,
 }
 
 impl Session {
     pub fn load(key: &str) -> Session {
         let file = paths::state().join("threads").join(paths::key(key) + ".json");
-        let mut saved: Saved = fs::read(&file).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
+        let read = || -> Result<Saved> {
+            if !file.try_exists().map_err(|e| e.to_string())? {
+                return Ok(Saved::default());
+            }
+            let saved: Saved = serde_json::from_slice(&vault::read(&file)?).map_err(|_| "This thread file could not be read.")?;
+            if !vault::unlocked() && !saved.plain() {
+                return Err("Unlock sign-ins before using this thread.".into());
+            }
+            Ok(saved)
+        };
+        let (mut saved, unavailable) = match read() {
+            Ok(s) => (s, None),
+            Err(e) => (Saved::default(), Some(e)),
+        };
         saved.key = key.into();
         if saved.engine.is_empty() {
             saved.engine = "blood".into()
         }
+        // Older thread files contained both a cookie jar and Taken.seen.
+        // Never revive either copy in preference to the reviewed snapshot.
+        if saved.login.is_some() {
+            saved.cookies.clear();
+            saved.storage.clear();
+        }
         Session {
             file,
+            unavailable,
             saved,
             context: None,
             tabs: HashMap::new(),
@@ -113,7 +232,29 @@ impl Session {
             outlines: HashMap::new(),
             secrets: Arc::default(),
             met: None,
+            revision: None,
+            sealed: false,
+            temporary: false,
+            approved: None,
+            unsealed: false,
         }
+    }
+    fn ready(&mut self) -> Result<()> {
+        if self.unavailable.is_some() {
+            *self = Self::load(&self.saved.key);
+            if let Some(e) = &self.unavailable {
+                return Err(e.clone());
+            }
+        }
+        Ok(())
+    }
+    // A task owns a throwaway browser. Its public pages never need vault storage.
+    fn disposable(&self) -> bool {
+        let key = &self.saved.key;
+        (key.starts_with("task-") || key.starts_with("routine:")) && key.contains('~')
+    }
+    pub fn private(&self) -> bool {
+        self.temporary || self.saved.login.is_some() || self.approved.is_some() || self.file.try_exists().unwrap_or(true)
     }
     pub fn is_open(&self) -> bool {
         self.context.is_some()
@@ -129,17 +270,57 @@ impl Session {
         self.saved.read_only || paths::config().is_ok_and(|c| c.access == "read")
     }
 
+    /// An agent's own session that acts in nobody's name: no sign-in, and not a task or routine of the workspace.
+    pub fn free(&self) -> bool {
+        let key = &self.saved.key;
+        !(self.read_only()
+            || self.temporary
+            || self.saved.login.is_some()
+            || self.approved.is_some()
+            || self.saved.his
+            || key.starts_with("task-")
+            || key.starts_with("routine:"))
+    }
+
+    /// Something of his was typed into `tab`. From here on no page of this session sends anything without a yes.
+    pub fn now_his(&mut self, tab: &Tab) -> Result<()> {
+        self.saved.his = true;
+        let Some(c) = &self.context else { return Ok(()) };
+        c.browser.strict(&tab.target);
+        for tab in self.tabs.values().chain([tab]).filter(|_| self.engine() == "blood") {
+            c.browser.call(Some(&tab.session), "Fetch.enable", json!({ "patterns": [{ "urlPattern": "*" }] }), SOON)?;
+            c.browser.call(Some(&tab.session), "Network.setBypassServiceWorker", json!({ "bypass": true }), SOON)?;
+        }
+        Ok(())
+    }
+
     /// The browser and context, and whether an earlier browser was lost.
     pub fn open(&mut self, engines: &Engines) -> Result<(Arc<Browser>, String, bool)> {
+        self.ready()?;
+        if vault::enrolled() && !vault::unlocked() && self.private() {
+            return Err("Sign-ins are locked. Run bloodline ws login.unlock.".into());
+        }
+        if let Some(l) = &self.saved.login {
+            crate::workspace::parts::logins::available(&l.name)?
+        }
+        self.saved.used = Some(crate::jobs::now());
         let lost = self.context.as_ref().is_some_and(|c| !c.browser.alive());
         if lost {
             self.drop_pages()
         }
         if self.context.is_none() {
+            self.meet_login()?;
             let browser = engines.get(self.engine())?;
             let made = browser.call(None, "Target.createBrowserContext", json!({}), SOON)?;
             let id = made["browserContextId"].as_str().ok_or("The browser made no context.")?.to_string();
-            self.meet_login()?;
+            if self.engine() == "chrome" {
+                browser.call(
+                    None,
+                    "Browser.setDownloadBehavior",
+                    json!({"browserContextId":id,"behavior":"deny","eventsEnabled":true}),
+                    SOON,
+                )?;
+            }
             if !self.saved.cookies.is_empty() {
                 browser.call(None, "Storage.setCookies", json!({ "browserContextId": id, "cookies": self.saved.cookies }), SOON)?;
             }
@@ -153,12 +334,18 @@ impl Session {
     }
     pub fn new_tab(&mut self, engines: &Engines) -> Result<Tab> {
         let (browser, id, _) = self.open(engines)?;
-        let made = browser.call(None, "Target.createTarget", json!({ "url": "about:blank", "browserContextId": id }), SOON)?;
+        // Chrome throttles input to hidden tabs. Separate headless windows stay visible to the renderer.
+        let mut options = json!({ "url": "about:blank", "browserContextId": id });
+        if self.engine() == "chrome" {
+            options["newWindow"] = true.into()
+        }
+        let made = browser.call(None, "Target.createTarget", options, SOON)?;
         let tab = attach(&browser, made["targetId"].as_str().unwrap_or_default())?;
         let on = Some(tab.session.as_str());
-        if self.read_only() {
+        if self.read_only() || self.engine() == "blood" && !self.free() {
             browser.call(on, "Fetch.enable", json!({ "patterns": [{ "urlPattern": "*" }] }), SOON)?;
             browser.call(on, "Network.setBypassServiceWorker", json!({ "bypass": true }), SOON)?;
+            browser.strict(&tab.target);
         }
         Ok(tab)
     }
@@ -167,26 +354,7 @@ impl Session {
         let chrome = self.engine() == "chrome";
         let made = c.browser.call(None, "Target.createTarget", json!({ "url": "about:blank", "browserContextId": c.id }), SOON)?;
         let tab = attach(&c.browser, made["targetId"].as_str().unwrap_or_default())?;
-        let on = Some(tab.session.as_str());
-        if chrome {
-            // Chrome only writes the storage of a page that is open, so each site gets an empty one that never leaves this machine.
-            c.browser.blank.lock().unwrap().insert(tab.session.clone());
-            c.browser.call(on, "Fetch.enable", json!({ "patterns": [{ "urlPattern": "*" }] }), SOON)?;
-        }
-        for (origin, items) in storage {
-            if chrome {
-                c.browser.call(on, "Page.navigate", json!({ "url": origin }), SOON)?;
-            }
-            for (key, value) in items {
-                let id = json!({ "securityOrigin": origin, "isLocalStorage": true });
-                let item = json!({ "storageId": id, "key": key, "value": value });
-                if let Err(e) = c.browser.call(on, "DOMStorage.setDOMStorageItem", item, SOON) {
-                    eprintln!("The storage of {origin} was not restored: {e}");
-                    break;
-                }
-            }
-        }
-        c.browser.blank.lock().unwrap().remove(&tab.session);
+        restore(&c.browser, &tab, storage, chrome)?;
         c.browser.call(None, "Target.closeTarget", json!({ "targetId": tab.target }), SOON).map(drop)
     }
     /// A named tab, and the address to bring it back to when it is a saved one.
@@ -229,6 +397,12 @@ impl Session {
     }
 
     pub fn save(&mut self) -> Result<()> {
+        // Do not carry a sealed task's choices to the next page via a
+        // shared cookie or local storage, even on idle or shutdown.
+        if self.sealed || self.temporary {
+            return Ok(());
+        }
+        self.ready()?;
         if self.browser().is_some() {
             self.saved.tabs = self.addresses();
             self.origins.extend(self.saved.tabs.values().filter_map(|url| origin(url)).map(String::from));
@@ -247,9 +421,36 @@ impl Session {
     fn meet_login(&mut self) -> Result<()> {
         let live = self.browser().is_some();
         let Some(login) = &mut self.saved.login else { return Ok(()) };
-        if login::changed(&login.name).is_none() {
-            self.saved.login = None; // the user deleted it
-            return Ok(());
+        let _lock = login::lock()?;
+        let changed = login::changed(&login.name);
+        if changed.is_none() {
+            self.close();
+            self.saved.cookies.clear();
+            self.saved.storage.clear();
+            self.saved.login = None;
+            self.revision = None;
+            return Err("The saved login was removed. Open a new session.".into());
+        }
+        if changed != self.met || self.revision.is_none() {
+            let signed = login::load(&login.name)?.signed;
+            if self.approved.as_ref().is_some_and(|expected| *expected != signed) {
+                return Err("The sign-in changed. Review it again.".into());
+            }
+            if self.revision.as_ref().is_some_and(|old| *old != signed) {
+                // A replacement is not a patch. Credentials absent from the new snapshot must go too.
+                if let Some(c) = &self.context {
+                    c.browser.call(None, "Storage.clearCookies", json!({"browserContextId":c.id}), SOON)?;
+                    for tab in self.tabs.values() {
+                        for origin in self.saved.storage.keys() {
+                            let key = json!({"storageId":{"securityOrigin":origin,"isLocalStorage":true}});
+                            let _ = c.browser.call(Some(&tab.session), "DOMStorage.clear", key, SOON);
+                        }
+                    }
+                }
+                self.saved.cookies.clear();
+                self.saved.storage.clear();
+            }
+            self.revision = Some(signed);
         }
         let news = login.share(&self.saved.cookies, &self.saved.storage, live)?;
         self.met = news.at;
@@ -268,8 +469,22 @@ impl Session {
         }
         Ok(())
     }
+    /// Whoever has the cookies of a sign-in is signed in. Their values are no more for an agent to see than a password.
+    pub fn hide_cookies(&self) {
+        let Some(c) = self.context.as_ref().filter(|c| (self.temporary || self.saved.login.is_some()) && c.browser.alive()) else { return };
+        let got = c.browser.call(None, "Storage.getCookies", json!({ "browserContextId": c.id }), SOON).unwrap_or_default();
+        let mut secrets = self.secrets.lock().unwrap();
+        for c in got["cookies"].as_array().into_iter().flatten() {
+            let value = c["value"].as_str().unwrap_or_default();
+            if value.len() >= 16 && !secrets.iter().any(|(v, _)| v == value) {
+                secrets.push((value.into(), format!("cookie {}", c["name"].as_str().unwrap_or_default())))
+            }
+        }
+    }
     /// Signs this session in as it is, with its pages open.
     pub fn sign_in(&mut self, name: &str) -> Result<()> {
+        self.met = None;
+        self.revision = Some(String::new());
         self.saved.login = Some(Taken::new(name));
         self.save()
     }
@@ -290,12 +505,36 @@ impl Session {
             }
         }
     }
-    fn write(&self) -> Result<()> {
-        paths::write_private(&self.file, &serde_json::to_vec(&self.saved).map_err(|e| e.to_string())?)
+    fn write(&mut self) -> Result<()> {
+        // Never replace an encrypted thread or fall back to plaintext. A
+        // new public context can stay in memory while the vault is locked.
+        if (self.disposable() || vault::enrolled() && !vault::unlocked()) && !self.private() {
+            return Ok(());
+        }
+        let _lock = login::lock()?;
+        let s = &mut self.saved;
+        if let Some(l) = &s.login {
+            crate::workspace::parts::logins::available(&l.name)?
+        }
+        // Before login.protect there is no key. The rest is saved, and the cookies last as long as this daemon.
+        self.unsealed = s.login.is_none() && !vault::enrolled() && !s.plain();
+        let bytes = if s.login.is_some() || self.unsealed {
+            let jar = std::mem::take(&mut s.cookies);
+            let storage = std::mem::take(&mut s.storage);
+            let data = serde_json::to_vec(s);
+            s.cookies = jar;
+            s.storage = storage;
+            data
+        } else {
+            serde_json::to_vec(s)
+        };
+        let plain = if s.login.is_some() || self.unsealed { !vault::enrolled() } else { s.plain() };
+        vault::write(&self.file, bytes.map_err(|e| e.to_string())?, plain)
     }
     /// Closes the pages. What `save` wrote brings them back.
     pub fn close(&mut self) {
         if let Some(c) = self.context.take() {
+            c.browser.begin(&c.id, false);
             let _ = c.browser.call(None, "Target.disposeBrowserContext", json!({ "browserContextId": c.id }), SOON);
         }
         self.drop_pages();
@@ -311,41 +550,139 @@ impl Session {
         *self = Session::load(&self.saved.key);
     }
 
+    // Only the reviewed origin, in a fresh task context. Never serialized,
+    // even if the user sets up storage while this task is running.
+    pub fn once(&mut self, window: &Guest, url: &str) -> Result<()> {
+        if self.is_open() || self.private() || !self.disposable() || !window.browser.alive() {
+            return Err("The task or sign-in window changed.".into());
+        }
+        let (cookies, storage) = capture(&window.browser, url)?;
+        if cookies.is_empty() && storage.values().all(|m| m.is_empty()) {
+            return Err("No sign-in was found.".into());
+        }
+        self.temporary = true;
+        self.saved.cookies = cookies;
+        self.saved.storage = storage;
+        Ok(())
+    }
     /// Starts over, signed in.
     pub fn use_login(&mut self, name: &str) -> Result<()> {
         login::load(name)?;
-        self.saved =
-            Saved { cookies: vec![], storage: Storage::new(), tabs: BTreeMap::new(), login: Some(Taken::new(name)), ..self.saved.clone() };
+        self.met = None;
+        self.revision = None;
+        self.saved = Saved {
+            used: None,
+            cookies: vec![],
+            storage: Storage::new(),
+            tabs: BTreeMap::new(),
+            login: Some(Taken::new(name)),
+            ..self.saved.clone()
+        };
         self.save()
     }
 }
 
-/// All that a browser someone signed in to holds.
-pub fn capture(browser: &Browser) -> Result<(Vec<Value>, Storage)> {
-    let got = browser.call(None, "Storage.getCookies", json!({}), SOON)?;
-    let cookies = got["cookies"].as_array().into_iter().flatten().map(cookie).collect();
-    let mut storage = Storage::new();
-    let list = browser.call(None, "Target.getTargets", json!({}), SOON)?;
-    for t in list["targetInfos"].as_array().into_iter().flatten().filter(|t| t["type"] == "page") {
-        let (Some(origin), Ok(tab)) =
-            (origin(t["url"].as_str().unwrap_or_default()), attach(browser, t["targetId"].as_str().unwrap_or_default()))
-        else {
-            continue;
-        };
-        let found = browser.call(
-            Some(&tab.session),
-            "Runtime.evaluate",
-            json!({ "expression": "JSON.stringify(localStorage)", "returnByValue": true }),
-            SOON,
-        )?;
-        if let Some(items) = found["result"]["value"].as_str().and_then(|s| serde_json::from_str(s).ok()) {
-            storage.insert(origin.to_string(), items);
+pub fn restore(browser: &Browser, tab: &Tab, storage: &Storage, chrome: bool) -> Result<()> {
+    let on = Some(tab.session.as_str());
+    if chrome {
+        // Chrome only writes the storage of a page that is open, so each site gets an empty one that never leaves this machine.
+        browser.blank.lock().unwrap().insert(tab.session.clone());
+        browser.call(on, "Fetch.enable", json!({ "patterns": [{ "urlPattern": "*" }] }), SOON)?;
+    }
+    for (origin, items) in storage {
+        if chrome {
+            browser.call(on, "Page.navigate", json!({ "url": origin }), SOON)?;
+        }
+        for (key, value) in items {
+            let id = json!({ "securityOrigin": origin, "isLocalStorage": true });
+            let item = json!({ "storageId": id, "key": key, "value": value });
+            if let Err(e) = browser.call(on, "DOMStorage.setDOMStorageItem", item, SOON) {
+                eprintln!("The storage of {origin} was not restored: {e}");
+                break;
+            }
         }
     }
-    Ok((cookies, storage))
+    if chrome {
+        browser.blank.lock().unwrap().remove(&tab.session);
+        browser.call(on, "Fetch.disable", json!({}), SOON)?;
+    }
+    Ok(())
 }
 
-fn attach(browser: &Browser, target: &str) -> Result<Tab> {
+/// Keep the reviewed site only. A popup for a different account or
+/// identity provider must never turn into a second sign-in for the agent.
+pub fn capture(browser: &Browser, url: &str) -> Result<(Vec<Value>, Storage)> {
+    let url = login::sign_in_address(url)?;
+    let site = url.origin().ascii_serialization();
+    let host = url.host_str().ok_or("Missing sign-in site.")?;
+    // He may press Save while the page after the sign-in is still landing.
+    let end = Instant::now() + Duration::from_secs(3);
+    let page = loop {
+        let list = browser.call(None, "Target.getTargets", json!({}), SOON)?;
+        let mut open = list["targetInfos"].as_array().into_iter().flatten();
+        if let Some(page) = open.find(|t| t["type"] == "page" && t["url"].as_str().and_then(origin) == Some(&site)) {
+            break page.clone();
+        }
+        if Instant::now() > end {
+            return Err("Return to the requested site before saving. Nothing was changed.".into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let tab = attach(browser, page["targetId"].as_str().ok_or("The window closed.")?)?;
+    let found = browser.call(
+        Some(&tab.session),
+        "DOMStorage.getDOMStorageItems",
+        json!({"storageId":{"securityOrigin":site,"isLocalStorage":true}}),
+        SOON,
+    )?;
+    let items = BTreeMap::<String, String>::from_iter(
+        serde_json::from_value::<Vec<(String, String)>>(found["entries"].clone()).map_err(|_| "Could not read site storage.")?,
+    );
+    let got = browser.call(None, "Storage.getCookies", json!({}), SOON)?;
+    let cookies = got["cookies"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| {
+            c["partitionKey"].is_null()
+                && c["domain"].as_str().is_some_and(|d| d == host || d.starts_with('.') && (host.ends_with(d) || host == &d[1..]))
+        })
+        .map(cookie)
+        .collect();
+    Ok((cookies, Storage::from([(site, items)])))
+}
+
+/// The temporary account stays inside its own window. No capture, merge or save.
+pub struct Guest {
+    pub browser: Arc<Browser>,
+    _profile: TempDir,
+}
+impl Guest {
+    pub fn open(url: &str) -> Result<Self> {
+        let profile = profile()?;
+        let browser = Browser::chrome(&profile.0, Some(url), "")?;
+        Ok(Self { browser, _profile: profile })
+    }
+    pub fn tab(&self) -> Result<Tab> {
+        let targets = self.browser.call(None, "Target.getTargets", json!({}), SOON)?;
+        let pages: Vec<_> = targets["targetInfos"].as_array().into_iter().flatten().filter(|t| t["type"] == "page").collect();
+        let [page] = pages.as_slice() else { return Err("Leave only the signed-in page open.".into()) };
+        // From here on the agent is in it, and it may only read.
+        self.browser.guard()?;
+        let tab = attach(&self.browser, page["targetId"].as_str().ok_or("Window closed.")?)?;
+        self.browser.call(Some(&tab.session), "Network.setBypassServiceWorker", json!({"bypass":true}), SOON)?;
+        self.browser.call(Some(&tab.session), "Fetch.enable", json!({}), SOON)?;
+        self.browser.draft(&tab.target)?;
+        Ok(tab)
+    }
+}
+impl Drop for Guest {
+    fn drop(&mut self) {
+        let _ = self.browser.call(None, "Browser.close", json!({}), Duration::from_secs(2));
+        self.browser.stop();
+    }
+}
+pub fn attach(browser: &Browser, target: &str) -> Result<Tab> {
     let on = browser.call(None, "Target.attachToTarget", json!({ "targetId": target, "flatten": true }), SOON)?;
     let session = on["sessionId"].as_str().ok_or("The browser opened no page.")?.to_string();
     browser.call(Some(&session), "Page.enable", json!({}), SOON)?; // so that dialogs are answered
@@ -372,8 +709,17 @@ pub fn opened_by(browser: &Browser, targets: &[Tab]) -> Vec<String> {
 }
 /// Empty when the tab or its browser is gone.
 pub fn url_of(browser: &Browser, target: &str) -> String {
-    let info = browser.call(None, "Target.getTargetInfo", json!({ "targetId": target }), SOON).unwrap_or_default();
-    info["targetInfo"]["url"].as_str().unwrap_or_default().into()
+    let mut url = String::new();
+    // Between two pages Chrome gives an empty address for a moment. A page that closed has none at all.
+    for _ in 0..40 {
+        let info = browser.call(None, "Target.getTargetInfo", json!({ "targetId": target }), SOON).unwrap_or_default();
+        url = info["targetInfo"]["url"].as_str().unwrap_or_default().into();
+        if !url.is_empty() || info["targetInfo"].is_null() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    url
 }
 pub fn origin(url: &str) -> Option<&str> {
     let start = url.starts_with("http").then(|| url.find("://"))?? + 3;

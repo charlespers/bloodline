@@ -1,0 +1,78 @@
+//! Tells front ends what changed.
+use serde_json::{Value, json};
+use std::io::Write;
+use std::net::Shutdown;
+use std::os::unix::net::UnixStream;
+use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+/// One that is this far behind is cut off. It connects again and asks for what is there now, which is less than what it missed.
+const BEHIND: usize = 2000;
+
+/// The way back to one front end. Sending never waits.
+pub struct Line {
+    queue: SyncSender<String>,
+    link: UnixStream,
+}
+impl Line {
+    pub fn new(mut link: UnixStream) -> Arc<Line> {
+        let (queue, lines) = sync_channel::<String>(BEHIND);
+        let own = link.try_clone().expect("a socket can be cloned");
+        thread::spawn(move || {
+            for line in lines {
+                if link.write_all(line.as_bytes()).is_err() {
+                    break;
+                }
+            }
+            let _ = link.shutdown(Shutdown::Both);
+        });
+        Arc::new(Line { queue, link: own })
+    }
+    pub fn send(&self, message: Value) {
+        self.put(message.to_string() + "\n")
+    }
+    /// Ends it from here. A front end connects again.
+    pub fn cut(&self) {
+        let _ = self.link.shutdown(Shutdown::Both);
+    }
+    fn put(&self, line: String) {
+        if let Err(TrySendError::Full(_)) = self.queue.try_send(line) {
+            let _ = self.link.shutdown(Shutdown::Both);
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Hub(Mutex<Vec<(Arc<Line>, Vec<String>)>>);
+impl Hub {
+    pub fn watch(&self, line: &Arc<Line>, scopes: Vec<String>) {
+        let mut all = self.0.lock().unwrap();
+        all.retain(|(l, _)| !Arc::ptr_eq(l, line));
+        all.push((line.clone(), scopes));
+    }
+    pub fn forget(&self, line: &Arc<Line>) {
+        self.0.lock().unwrap().retain(|(l, _)| !Arc::ptr_eq(l, line))
+    }
+    /// Whether someone asked for exactly this.
+    pub fn watched(&self, scope: &str) -> bool {
+        self.0.lock().unwrap().iter().any(|(_, scopes)| scopes.iter().any(|s| s == scope))
+    }
+    /// "*" sees every scope, "task:*" every task's.
+    fn tell(&self, scope: &str, message: Value) {
+        let line = message.to_string() + "\n";
+        let wants = |s: &String| s == scope || s.strip_suffix('*').is_some_and(|start| scope.starts_with(start));
+        for (to, _) in self.0.lock().unwrap().iter().filter(|(_, scopes)| scopes.iter().any(wants)) {
+            to.put(line.clone())
+        }
+    }
+    /// A change that is in the store.
+    pub fn changed(&self, seq: i64, scope: &str, kind: &str, id: &str, now: &Value) {
+        self.tell(scope, json!({ "seq": seq, "scope": scope, "kind": kind, "id": id, "now": now }))
+    }
+    /// Something passing that isn't kept, such as text as a model writes it. Whoever comes late gets it from the store instead, so
+    /// what is sent here must end up there. Send at most about 30 a second for one scope.
+    pub fn live(&self, scope: &str, what: Value) {
+        self.tell(scope, json!({ "live": what, "scope": scope }))
+    }
+}

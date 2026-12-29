@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Name=Browser
+Comment=Opens links in a small window. Omarchy's own entry has the same name, and this one goes before it.
+Exec=PROGRAM open %u
+Icon=omarchy-browser
+Terminal=false
+NoDisplay=true
+Type=Application
+Categories=Network;WebBrowser;
+MimeType=x-scheme-handler/http;x-scheme-handler/https;

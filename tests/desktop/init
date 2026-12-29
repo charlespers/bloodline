@@ -1,0 +1,41 @@
+#!/bin/bash
+# Only as init inside the disposable VM. Never on the build host.
+[[ $$ == 1 && -e /session && -e /usr/share/omarchy/shell/shell.qml ]] || exit 1
+export PATH=/usr/local/bin:/usr/bin
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mountpoint -q /dev || mount -t devtmpfs dev /dev
+mkdir -p /dev/{pts,shm}
+mount -t devpts devpts /dev/pts
+ln -s /proc/self/fd /dev/fd
+for fd in stdin stdout stderr; do ln -s /proc/self/$fd /dev/$fd; done
+mount -t 9p -o trans=virtio,version=9p2000.L share /mnt
+mount -t tmpfs none /dev/shm
+mount -t tmpfs none /run
+mount -t tmpfs none /tmp
+chown -Rh root:root /etc /usr /opt
+chmod 4755 /usr/bin/sudo /usr/bin/unix_chkpwd /opt/google/chrome/chrome-sandbox
+echo 'test ALL=(root) NOPASSWD: ALL' >/etc/sudoers.d/test
+echo 'test:!:20000:0:99999:7:::' >>/etc/shadow
+echo 'test:x:1000:' >>/etc/group
+systemd-sysusers
+echo test:desk | chpasswd
+export OMARCHY_PATH=/usr/share/omarchy
+omarchy=/usr/share/omarchy
+"$omarchy/bin/omarchy-apply-lock"
+source "$omarchy/install/helpers/browser-policy.sh"
+browser_policy_setup_dir /etc/opt/chrome/policies/managed
+ldconfig
+glib-compile-schemas /usr/share/glib-2.0/schemas
+dbus-uuidgen --ensure=/etc/machine-id
+/usr/lib/systemd/systemd-udevd --daemon
+udevadm trigger
+modprobe virtio_gpu
+modprobe psmouse
+udevadm settle
+ip link set lo up
+ls /dev/dri
+chown test /dev/dri/* /dev/ttyS0 /home/test
+seatd -u test >/tmp/seat.log 2>&1 &
+export USER=test HOME=/home/test LANG=C.UTF-8
+exec setpriv --reuid=1000 --regid=1000 --clear-groups dbus-run-session -- bash /session </dev/ttyS0 >/dev/ttyS0 2>/tmp/dbus.log

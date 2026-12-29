@@ -2,31 +2,54 @@ mod ask;
 mod browser;
 mod client;
 mod daemon;
+mod doctor;
+mod hooks;
 mod jobs;
 mod login;
 mod markdown;
 mod mcp;
+#[path = "workspace/parts/engines/offline.rs"]
+mod offline;
 mod outline;
 mod paths;
 mod script;
 mod session;
+mod setup;
+#[path = "workspace/parts/engines/proxy.rs"]
+mod task_mcp;
+mod workspace;
 
 use paths::Result;
 use serde_json::{Map, Value, json};
-use std::io::{Read, Write};
-use std::sync::mpsc;
-use std::time::Duration;
+use std::io::Read;
 use std::{env, fs, io, process};
 
 const HELP: &str = "bloodline: background browser sessions for coding agents, one per thread
 
   bloodline read URL...  [--selector CSS] [--main] [--offset N] [--max N]
-  bloodline run CODE | --file FILE | -   [--background] [--tab NAME] [--wait S] [--limit S] [-o IMAGE]
+  bloodline run|exec CODE | --file FILE | -   [--background] [--tab NAME] [--wait S] [--limit S] [-o IMAGE]
   bloodline job list|wait|cancel [ID]    [--wait S] [--all]
-  bloodline session [--engine blood|chrome] [--login NAME] [--read-only | --no-read-only] [--close]
+  bloodline memory search WORDS | memory get ID | memory propose TEXT | history search WORDS
+  bloodline steer TASK TEXT [--now]
+  bloodline session [list|stop|resume] [--engine blood|chrome] [--login NAME] [--read-only | --no-read-only] [--close]
+  bloodline private MODEL     one offline question from standard input, no saved task
   bloodline login NAME URL    sign in yourself, in a window of its own, and save it for agents
-  bloodline approve           see what agents want to do, and say yes or no
-  bloodline status | stop [--force] | doctor
+  bloodline approve           review questions and answer them
+  bloodline status | stop [--force]
+  bloodline setup [--plan | --remove]   the panel in Chrome, its key and the bar, with one password; or take all of it back
+  bloodline setup --import FOLDER [--yes]   preview bookmarks, notes and password files; --yes imports
+  bloodline doctor [--fix]    what is wrong, and what repairs it
+  bloodline open [questions | task:ID | URL]   the small window, the questions or a task in it, or a page in a window of its own
+  bloodline screen           draw a box and keep the picture in a task
+  bloodline pages off | on    keep every page of your Chrome from the workspace, at once
+  bloodline profiles [allow | stop] [ID]   which of your Chrome profiles show your tasks
+  bloodline backup FILE | restore FILE    tasks, questions, memory and settings, without sign-ins and secrets
+  bloodline ws reach.hook JSON   sign a routine trigger, setup in reach/README.md
+  bloodline phone [pair | off]    send questions to your phone when the screen is locked
+  bloodline pause | resume | receipts
+  bloodline hooks add|remove [--yes]   preview or apply Claude Code and Codex hooks
+  bloodline ws t3.connect JSON | ws t3.status    local T3 Code, setup in src/workspace/parts/agents/t3.rs
+  bloodline ws OP [JSON]      one request to the workspace; ws watch SCOPE... follows it
   bloodline mcp               the same tools as an MCP server on standard I/O
 
 The thread comes from the agent (Codex, T3 Code, Claude Code), or --thread NAME.
@@ -36,8 +59,24 @@ fn main() {
     let mut args = env::args().skip(1);
     let command = args.next().unwrap_or_default();
     let done = match command.as_str() {
+        "--version" | "-V" => {
+            println!("bloodline {}", env!("CARGO_PKG_VERSION"));
+            Ok(true)
+        }
+        "hook" => hooks::run(args.next().as_deref(), args.next().as_deref() == Some("rest")),
+        "hooks" => hooks::settings(args.collect()),
+        "task-mcp" => task_mcp::serve().map(|_| true),
+        "local-chat" => offline::serve().map(|_| true).map_err(|e| e.to_string()),
         "mcp" => client::pipe().map(|_| true),
         "daemon" => daemon::serve().map(|_| true),
+        "native-host" => workspace::bridge::native_host().map(|_| true),
+        "far" => workspace::parts::far::pipe().map(|_| true),
+        // Chrome starts it with the extension's address, and nothing else.
+        c if c.starts_with("chrome-extension://") => workspace::bridge::native_host().map(|_| true),
+        "screen" => workspace::parts::screen::capture(),
+        "bar" => workspace::parts::desk::bar::run().map(|_| true),
+        "phone" => workspace::parts::reach::command(args.collect()),
+        "setup" => setup::command(&args.collect::<Vec<_>>()),
         "" | "help" | "--help" | "-h" => {
             println!("{HELP}");
             Ok(true)
@@ -47,7 +86,7 @@ fn main() {
     process::exit(match done {
         Ok(fine) => !fine as i32,
         Err(e) => {
-            eprintln!("Error: {e}");
+            eprintln!("Error: {}", workspace::parts::desk::explain(e));
             1
         }
     });
@@ -64,7 +103,7 @@ fn run(command: &str, given: Vec<String>) -> Result<bool> {
         };
         let mut value = || inline.clone().or_else(|| given.next()).ok_or_else(|| format!("{name} needs a value."));
         let (key, value) = match name.as_str() {
-            "--main" | "--background" | "--all" | "--close" | "--force" => (&name[2..], json!(true)),
+            "--now" | "--main" | "--background" | "--all" | "--close" | "--force" | "--fix" => (&name[2..], json!(true)),
             "--read-only" => ("readOnly", json!(true)),
             "--no-read-only" => ("readOnly", json!(false)),
             "--selector" | "--tab" | "--engine" | "--login" | "--file" | "--thread" => (&name[2..], json!(value()?)),
@@ -88,7 +127,7 @@ fn run(command: &str, given: Vec<String>) -> Result<bool> {
         "read" => {
             options.insert("urls".into(), words.collect());
         }
-        "run" => {
+        "run" | "exec" => {
             let word = words.next();
             let code = match (file, word.as_deref()) {
                 (Some(file), _) => fs::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?,
@@ -111,7 +150,7 @@ fn run(command: &str, given: Vec<String>) -> Result<bool> {
                 options.insert("id".into(), id.into());
             }
         }
-        "session" => {}
+        "session" | "steer" | "history" | "memory" => mcp::arguments(command, words.collect(), &mut options)?,
         "status" => {
             match client::connect(thread, false) {
                 Ok(link) => println!("{}", serde_json::to_string_pretty(&client::call(link, "bloodline/status", json!({}))?).unwrap()),
@@ -126,12 +165,39 @@ fn run(command: &str, given: Vec<String>) -> Result<bool> {
             println!("Stopped. Sessions are saved.");
             return Ok(true);
         }
+        "private" => return workspace::parts::logins::private::terminal(words.next()),
         "login" => {
             let (Some(name), Some(url)) = (words.next(), words.next()) else { return Err("Usage: bloodline login NAME URL".into()) };
-            return login(&name, &url).map(|_| true);
+            return login::terminal(&name, &url).map(|_| true);
         }
         "approve" => return approve().map(|_| true),
-        "doctor" => return Ok(doctor()),
+        "pause" => return workspace::bridge::command(vec!["agents.pause".into()]),
+        "resume" => return workspace::bridge::command(vec!["agents.go".into()]),
+        "receipts" => return workspace::bridge::command(vec!["receipt.list".into()]),
+        "doctor" => return doctor::command(options.contains_key("fix")),
+        "open" => return workspace::parts::desk::open::open(words.next().as_deref()).map(|_| true),
+        "backup" | "restore" => {
+            let file = words.next().ok_or(format!("Usage: bloodline {command} FILE"))?;
+            let work = if command == "backup" { workspace::parts::desk::backup::backup } else { workspace::parts::desk::backup::restore };
+            work(file.as_ref())?;
+            println!(
+                "{}",
+                if command == "backup" { "Written. Sign-ins and secrets are not in it." } else { "Restored. Sign in to your sites again." }
+            );
+            return Ok(true);
+        }
+        "pages" => {
+            let off = match words.next().as_deref() {
+                Some("off") => true,
+                Some("on") => false,
+                _ => return Err("Usage: bloodline pages off | on".into()),
+            };
+            workspace::bridge::once("desk.pages", json!({ "off": off }))?;
+            println!("{}", if off { "No page of your Chrome reaches the workspace now." } else { "You can attach pages again." });
+            return Ok(true);
+        }
+        "profiles" => return workspace::parts::desk::profiles::command(words.collect()),
+        "ws" => return workspace::bridge::command(words.collect()),
         _ => return Err(format!("Unknown command: {command}\n\n{HELP}")),
     }
     let answer = client::call(client::connect(thread, true)?, "tools/call", json!({ "name": command, "arguments": options }))?;
@@ -151,23 +217,6 @@ fn run(command: &str, given: Vec<String>) -> Result<bool> {
     Ok(answer["isError"] != true)
 }
 
-/// Opens an ordinary window with an empty profile for a person to sign in to, and keeps what it then holds.
-fn login(name: &str, url: &str) -> Result<()> {
-    let window = login::Window::open(name, url)?;
-    print!("Sign in in the new window. Keep it open, then press Enter here to save it as \"{name}\". ");
-    let _ = io::stdout().flush();
-    let (enter, pressed) = mpsc::channel();
-    std::thread::spawn(move || enter.send(io::stdin().read_line(&mut String::new())));
-    while pressed.recv_timeout(Duration::from_millis(200)).is_err() {
-        if !window.browser.alive() {
-            return Err("The window was closed before you pressed Enter, so nothing was saved.".into());
-        }
-    }
-    let count = window.save()?;
-    println!("Saved {count} cookies. Agents can use it with session({{login:\"{name}\"}}), and keep it fresh.");
-    Ok(())
-}
-
 /// Puts each open question to the person at the terminal.
 fn approve() -> Result<()> {
     if unsafe { libc::isatty(0) } == 0 {
@@ -183,45 +232,9 @@ fn approve() -> Result<()> {
         if !card["picture"].is_null() {
             println!("Picture: {}\n", text("picture"))
         }
-        print!("{}? [y/n, Enter to leave it open] ", text("yes"));
-        let _ = io::stdout().flush();
-        let mut line = String::new();
-        io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
-        let yes = match line.trim().to_lowercase().as_str() {
-            "y" | "yes" => true,
-            "n" | "no" => false,
-            _ => continue,
-        };
-        client::call(client::connect(None, false)?, "bloodline/answer", json!({ "id": ask["id"], "yes": yes }))?;
+        let Some(choice) = ask::pick(ask)? else { continue };
+        let arg = json!({"id":ask["id"],"hash":ask["hash"],"choice":choice});
+        workspace::bridge::command(vec!["ask.answer".into(), arg.to_string()])?;
     }
     Ok(())
-}
-
-fn doctor() -> bool {
-    let version = |blood: std::path::PathBuf| {
-        process::Command::new(&blood)
-            .arg("version")
-            .output()
-            .map(|o| format!("{} {}", blood.display(), String::from_utf8_lossy(&o.stdout).trim()))
-            .map_err(|e| e.to_string())
-    };
-    let checks = [
-        ("blood-browser", paths::blood().and_then(version)),
-        ("chrome", paths::chrome().map(|p| p.display().to_string())),
-        (
-            "config",
-            paths::config().map(|_| {
-                paths::config_file().display().to_string() + if paths::config_file().exists() { "" } else { " (optional, using defaults)" }
-            }),
-        ),
-        ("state", Ok(paths::state().display().to_string())),
-        ("this thread", Ok(paths::thread())),
-    ];
-    for (name, result) in &checks {
-        match result {
-            Ok(text) => println!("ok   {name}: {text}"),
-            Err(e) => println!("FAIL {name}: {e}"),
-        }
-    }
-    checks.iter().all(|(_, r)| r.is_ok())
 }

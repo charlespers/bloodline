@@ -10,8 +10,8 @@ use std::time::Instant;
 fn user(h: &Home, says: Option<&str>) {
     let seen = h.dir.join("card");
     let script = match says {
-        Some(says) => format!("printf %s \"$1\" > {}; sleep 0.3; echo {says}", seen.display()),
-        None => format!("trap 'echo taken back > {0}; exit' INT; printf %s \"$1\" > {0}; while :; do sleep 0.05; done", seen.display()),
+        Some(says) => format!("cat > {}; sleep 0.3; echo {says}", seen.display()),
+        None => format!("trap 'echo taken back > {0}; exit' INT; cat > {0}; while :; do sleep 0.05; done", seen.display()),
     };
     h.configure(json!({ "ask": ["sh", "-c", script, "ask"] }));
 }
@@ -173,12 +173,12 @@ fn signing_in_needs_the_user() {
 #[test]
 fn a_result_nobody_waited_for_is_given_to_the_next_who_waits() {
     let h = Home::new(json!({}));
-    h.run_with("a", "return 'early'", &["--background"]);
+    h.run_with("a", "await new Promise(r => setTimeout(r, 100)); return 'early'", &["--background"]); // longer than "run" waits
     pause(1000);
     has!(h.cli("a", &["job", "wait"]), "done", "early");
     has!(h.cli("a", &["job", "wait"]), "every result was given out");
     has!(h.cli("a", &["job", "list"]), "early");
-    h.run_with("a", "return 'later'", &["--background"]);
+    h.run_with("a", "await new Promise(r => setTimeout(r, 100)); return 'later'", &["--background"]); // longer than "run" waits
     pause(500);
     h.cli("a", &["stop"]);
     has!(h.cli("a", &["job", "wait"]), "later");
@@ -192,8 +192,7 @@ fn the_user_signs_in_once_and_the_session_goes_on_signed_in() {
     let window = h.dir.join("window");
     fs::write(&window, format!("#!/bin/sh\nexec '{chrome}' --headless=new \"$@\"\n")).unwrap();
     fs::set_permissions(&window, fs::Permissions::from_mode(0o755)).unwrap();
-    let says =
-        format!("echo x >> {0}; printf %s \"$1\" > {0}-$(wc -l < {0} | tr -d ' '); sleep 2; echo yes", h.dir.join("cards").display());
+    let says = format!("echo x >> {0}; cat > {0}-$(wc -l < {0} | tr -d ' '); sleep 2; echo yes", h.dir.join("cards").display());
     h.configure(json!({ "chrome": window, "ask": ["sh", "-c", says, "ask"] }));
     let out = h.run(
         "a",

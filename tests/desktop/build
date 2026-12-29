@@ -1,0 +1,43 @@
+#!/bin/bash
+# Ubuntu 24.04 x86_64 with Chrome stable, KVM and the matching generic kernel modules:
+# sudo apt install pacman-package-manager libarchive-tools qemu-system-x86 zstd socat
+# cargo build; tests/desktop/build /path/to/empty-dir
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+mkdir -m700 "$1"
+cd "$1"
+mkdir -p db/sync pkgs root
+cat >pac.conf <<'PAC'
+[options]
+Architecture = x86_64
+[core]
+Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch
+[extra]
+Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch
+PAC
+# No package scripts on the host. Pin the package bytes to the databases fetched over HTTPS.
+for repo in core extra; do
+  curl -fsSL "https://geo.mirror.pkgbuild.com/$repo/os/x86_64/$repo.db" -o "db/sync/$repo.db"
+done
+pacman --config "$PWD/pac.conf" --dbpath "$PWD/db" --root "$PWD/root" -Sp --print-format "%l" --noconfirm iproute2 hyprland quickshell dbus jq socat grim slurp wtype mesa qt6-svg qt6-5compat ttf-dejavu ttf-jetbrains-mono-nerd pipewire wireplumber xdg-desktop-portal-hyprland libnotify openssl bash coreutils grep sed findutils gawk procps-ng diffutils util-linux gtk3 nss alsa-lib xdg-utils xdg-user-dirs libxss libcups xorg-xwayland xkeyboard-config wayland-utils sudo python curl upower dbus-broker fontconfig qt6-multimedia qt6-imageformats qt6-declarative >list
+for db in db/sync/*.db; do bsdtar -xOf "$db" '*/desc'; done | awk '/^%FILENAME%$/{getline; f=$0} /^%SHA256SUM%$/{getline; print f,$0}' >sha
+awk 'NR==FNR{hash[$1]=$2;next}{n=split($1,f,"/");print $1,hash[f[n]]}' sha list >downloads
+cd pkgs
+xargs -P 12 -n2 bash -ec 'file=${1##*/}; [ -s "$file" ] || curl --retry 3 -fsSL "$1" -o "$file"; echo "$2  $file"|sha256sum --check --quiet' _ <../downloads
+while read -r url _; do
+  bsdtar -xf "${url##*/}" -C ../root --exclude '.*' --no-same-owner --no-xattrs
+done <../downloads
+cd ..
+curl -fsSL https://codeload.github.com/basecamp/omarchy/tar.gz/refs/tags/v4.6.3 | tar -xz
+mv omarchy-4.6.3 root/usr/share/omarchy
+mkdir -p root/{opt/google,home/test,usr/lib/modules,usr/local/bin}
+cp -a /lib/modules/"$(uname -r)" root/usr/lib/modules/
+cp -a /opt/google/chrome root/opt/google/
+ln -s /opt/google/chrome/google-chrome root/usr/bin/google-chrome-stable
+cp /usr/share/applications/google-chrome.desktop root/usr/share/applications/
+echo 'test:x:1000:1000::/home/test:/usr/bin/bash' >>root/etc/passwd
+cp "$here"/{init,session} root/
+cp "$here"/../../target/debug/bloodline root/usr/local/bin/
+sudo cat /boot/vmlinuz-"$(uname -r)" >vmlinuz
+truncate -s 7G disk
+mkfs.ext4 -Fq -d root disk

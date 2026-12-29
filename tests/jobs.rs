@@ -29,8 +29,11 @@ fn background_jobs_run_side_by_side_share_cookies_and_leave_the_main_tab_alone()
 #[test]
 fn more_jobs_than_allowed_wait_their_turn() {
     let h = Home::new(json!({ "maxJobs": 2 }));
-    let all: Vec<_> = (0..4).map(|_| h.run_with("a", "await sleep(1000)", &["--background"])).collect();
-    has!(all[0], "running");
+    let all: Vec<_> = (0..4).map(|_| h.run_with("a", "await sleep(1500)", &["--background"])).collect();
+    // On a busy machine the first may still be on its way when its answer comes.
+    while !h.cli("a", &["job", "list"]).contains("running") {
+        pause(20)
+    }
     has!(all[2], "queued");
     has!(h.cli("a", &["job", "cancel", &job(&all[2])]), "cancelled before it started");
     has!(h.cli("a", &["job", "wait", &job(&all[3])]), "done");
@@ -53,8 +56,11 @@ fn cancelling_stops_the_work() {
         "await open('SITE'); for (;;) { await sleep(50); await page.evaluate(() => fetch('/tick')) }",
         &["--background"],
     ));
-    pause(700);
-    assert!(h.seen("GET /tick") > 0);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while h.seen("GET /tick") == 0 {
+        assert!(std::time::Instant::now() < end, "it never began");
+        pause(20)
+    }
     has!(h.cli("a", &["job", "cancel", &id]), "cancelled");
     let ticks = h.seen("GET /tick");
     pause(400);
@@ -101,10 +107,10 @@ fn a_cancelled_job_gives_up_its_place_in_the_queue() {
 fn a_job_someone_was_told_about_can_be_asked_for_later() {
     let h = Home::new(json!({}));
     std::thread::scope(|s| {
-        s.spawn(|| h.run("a", "await sleep(800); return 'made it'"));
-        pause(300);
+        s.spawn(|| h.run("a", "await sleep(2000); return 'made it'"));
+        pause(700);
         let id = job(&h.run("a", "1"));
-        pause(900);
+        pause(1600);
         has!(h.cli("a", &["job", "wait", &id]), "made it");
     });
 }

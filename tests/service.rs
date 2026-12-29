@@ -132,9 +132,18 @@ fn a_call_is_answered_once_when_the_daemon_is_replaced() {
     let mut c = h.mcp();
     let run = |code: &str| json!({ "name": "run", "arguments": { "code": code, "max": 900000 } });
     c.send("tools/call", run("'a'.repeat(800000)")); // more than a pipe holds, so its reader is stuck
+    while !h.cli("", &["status"]).starts_with('{') {
+        pause(20);
+    }
     pause(500);
+    let pid = h.status()["pid"].to_string();
     h.cli("a", &["stop", "--force"]);
-    pause(200); // until it is gone, or it takes the call and drops it
+    // Until it is gone, or it takes the call and drops it.
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while Command::new("kill").args(["-0", &pid]).stderr(std::process::Stdio::null()).status().unwrap().success() {
+        assert!(std::time::Instant::now() < end, "it never ended");
+        pause(10)
+    }
     let second = c.send("tools/call", run("await sleep(700); return 'second'"));
     pause(300);
     c.next();
@@ -151,7 +160,10 @@ fn only_a_newer_version_takes_over_and_only_when_nothing_is_under_way() {
     assert!(hello(&h, "0.0.9"));
     thread::scope(|s| {
         let read = s.spawn(|| h.cli("a", &["read", &format!("{}/slow", h.url)]));
-        pause(150);
+        // The page takes 400 ms. Its request says that the reading is under way.
+        while h.seen("GET /slow") == 0 {
+            pause(10);
+        }
         assert!(hello(&h, "99.0.0"));
         has!(read.join().unwrap(), "Here");
     });

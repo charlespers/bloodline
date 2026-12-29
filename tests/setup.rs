@@ -1,0 +1,1047 @@
+//! Setup, doctor and the desktop, on a machine made up for the test: nothing here touches the real one.
+#![cfg(target_os = "linux")]
+#[macro_use]
+mod common;
+use common::{Home, pause};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::{env, fs};
+
+struct Desk {
+    h: Home,
+    root: PathBuf,
+}
+const HYPRLAND: &str = "-- mine\nrequire(\"hypr.bindings\")";
+impl Desk {
+    fn new() -> Desk {
+        let h = Home::new(json!({}));
+        let root = h.dir.join("machine");
+        let d = Desk { h, root };
+        for dir in ["home/.config/hypr", "home/.config/omarchy", "bin", "run"] {
+            fs::create_dir_all(d.root.join(dir)).unwrap()
+        }
+        fs::write(d.config("hypr/hyprland.lua"), HYPRLAND).unwrap();
+        fs::write(
+            d.config("omarchy/shell.json"),
+            json!({ "version": 1, "bar": { "layout": { "right": [{ "id": "omarchy.audio" }] } } }).to_string(),
+        )
+        .unwrap();
+        // They stand in for Omarchy's own, which put the plugin into the bar's file and take it out.
+        d.program("hyprctl", "echo \"$@\" >> \"$BLOODLINE_ROOT/hyprctl\"; case \"$*\" in '-j binds') cat \"$BLOODLINE_ROOT/binds\" 2>/dev/null || echo '[]';; esac");
+        d.program("omarchy-shell", "exit 0");
+        d.program("omarchy-cmd-default-browser", "echo google-chrome.desktop");
+        d.program("omarchy-launch-browser", "echo \"$@\" > \"$BLOODLINE_ROOT/browser\"");
+        let edit = |what: &str| {
+            format!("f=\"$XDG_CONFIG_HOME/omarchy/shell.json\"; new=$(jq -c --arg id \"$1\" '{what}' \"$f\") && echo \"$new\" > \"$f\"")
+        };
+        d.program("omarchy-plugin-enable", &edit(".bar.layout.right += [{id: $id}]"));
+        d.program("omarchy-plugin-disable", &edit(".bar.layout.right |= map(select(.id != $id))"));
+        d
+    }
+    fn program(&self, name: &str, script: &str) {
+        let path = self.root.join("bin").join(name);
+        fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fn config(&self, name: &str) -> PathBuf {
+        self.root.join("home/.config").join(name)
+    }
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = self.h.command(args);
+        command
+            .env("BLOODLINE_ROOT", &self.root)
+            .env("HOME", self.root.join("home"))
+            .env("XDG_CONFIG_HOME", self.root.join("home/.config"))
+            .env("XDG_RUNTIME_DIR", self.root.join("run"))
+            .env(
+                "PATH",
+                format!("{}:{}:{}/.local/bin", self.root.join("bin").display(), env::var("PATH").unwrap(), env::var("HOME").unwrap()),
+            );
+        command
+    }
+    /// What it said, and whether it went well.
+    fn run(&self, args: &[&str]) -> (String, bool) {
+        let out = self.command(args).stdin(Stdio::null()).output().unwrap();
+        (String::from_utf8([out.stdout, out.stderr].concat()).unwrap(), out.status.success())
+    }
+    fn good(&self, args: &[&str]) -> String {
+        let (said, good) = self.run(args);
+        assert!(good, "{args:?}: {said}");
+        said
+    }
+    /// Every file of the machine and what is in it, without what the stand-ins and the daemon write.
+    fn files(&self) -> BTreeMap<String, Vec<u8>> {
+        fn walk(dir: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
+            for path in fs::read_dir(dir).unwrap().map(|f| f.unwrap().path()) {
+                if path.is_dir() {
+                    walk(&path, out)
+                } else {
+                    drop(out.insert(path.display().to_string(), fs::read(&path).unwrap_or_default()))
+                }
+            }
+        }
+        let mut all = BTreeMap::new();
+        walk(&self.root, &mut all);
+        all.retain(|name, _| !name.ends_with("/hyprctl"));
+        all
+    }
+    fn id(&self) -> String {
+        fs::read_to_string(self.root.join("usr/share/bloodline/id")).unwrap()
+    }
+}
+
+#[test]
+fn setup_twice_changes_nothing_and_remove_gives_the_machine_back_as_it_was() {
+    let d = Desk::new();
+    let before = d.files();
+    has!(d.good(&["setup", "--plan"]), "to do   panel", "Nothing was changed");
+    assert_eq!(d.files(), before, "a plan changes nothing");
+    d.good(&["setup", "--yes"]);
+    let after = d.files();
+    let main = fs::read_to_string(d.config("hypr/hyprland.lua")).unwrap();
+    assert_eq!(main, format!("{HYPRLAND}\npcall(require, \"hypr.bloodline\") -- bloodline setup"));
+    assert_eq!(fs::read_to_string(d.h.dir.join("copies/hyprland.lua")).unwrap(), HYPRLAND, "his is kept first");
+    has!(fs::read_to_string(d.config("hypr/bloodline.lua")).unwrap(), "SUPER + B", d.id());
+    has!(d.good(&["setup", "--yes"]), "Everything is in place");
+    assert_eq!(d.files(), after);
+    d.good(&["setup", "--remove"]);
+    let left = d.files();
+    assert_eq!(left.keys().collect::<Vec<_>>(), before.keys().collect::<Vec<_>>());
+    for (name, was) in before {
+        let json = |data: &[u8]| serde_json::from_slice::<Value>(data).ok();
+        assert!(left[&name] == was || json(&was).is_some() && json(&left[&name]) == json(&was), "{name}")
+    }
+}
+#[test]
+fn chrome_gets_a_signed_panel_and_only_our_policy() {
+    let d = Desk::new();
+    let strict = format!("umask 077; exec {} setup --yes", env!("CARGO_BIN_EXE_bloodline"));
+    let mut shell = Command::new("sh");
+    shell.args(["-c", &strict]).env_clear().envs(d.command(&[]).get_envs().filter_map(|(k, v)| Some((k, v?))));
+    assert!(shell.stdin(Stdio::null()).output().unwrap().status.success());
+    for path in ["usr/share/bloodline/panel", "etc/opt/chrome/policies/managed"] {
+        assert_eq!(d.root.join(path).metadata().unwrap().permissions().mode() & 0o777, 0o755, "Chrome can read {path}");
+    }
+    let policy: Value = serde_json::from_slice(&fs::read(d.root.join("etc/opt/chrome/policies/managed/bloodline.json")).unwrap()).unwrap();
+    let list = d.root.join("usr/share/bloodline/updates.xml");
+    assert_eq!(policy, json!({ "ExtensionInstallForcelist": [format!("{};file://{}", d.id(), list.display())] }));
+    let key = d.root.join("etc/bloodline/panel.pem");
+    assert_eq!(key.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    // What Chrome checks: the id is that of the key, and the package is signed with it.
+    let list = fs::read_to_string(list).unwrap();
+    let crx = fs::read(list.split("codebase='file://").nth(1).unwrap().split('\'').next().unwrap()).unwrap();
+    assert_eq!(&crx[..8], b"Cr24\x03\0\0\0");
+    let header = u32::from_le_bytes(crx[8..12].try_into().unwrap()) as usize;
+    assert_eq!(&crx[12 + header..16 + header], b"PK\x03\x04");
+    let zip = d.root.join("panel.zip");
+    fs::write(&zip, &crx[12 + header..]).unwrap();
+    let out = Command::new("python3")
+        .args([
+            "-c",
+            "import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None; print(z.read('manifest.json').decode())",
+        ])
+        .arg(&zip)
+        .output()
+        .unwrap();
+    let manifest: Value = serde_json::from_slice(&out.stdout).expect("the zip is whole");
+    assert!(manifest["update_url"].as_str().unwrap().ends_with("/updates.xml") && manifest.get("key").is_none());
+    assert_eq!(manifest["commands"]["_execute_action"]["suggested_key"]["default"], "Alt+B");
+    assert_eq!(manifest["commands"]["find"]["suggested_key"]["default"], "Alt+K");
+}
+#[test]
+fn a_changed_panel_gets_a_higher_version_and_keeps_its_id() {
+    let d = Desk::new();
+    d.good(&["setup", "--yes"]);
+    let id = d.id();
+    let version = || {
+        let manifest: Value = serde_json::from_slice(&fs::read(d.root.join("usr/share/bloodline/panel/manifest.json")).unwrap()).unwrap();
+        manifest["version"].as_str().unwrap().split('.').map(|n| n.parse().unwrap()).collect::<Vec<u32>>()
+    };
+    let first = version();
+    fs::write(d.root.join("usr/share/bloodline/panel/task.html"), "from an older bloodline").unwrap();
+    has!(d.run(&["doctor"]).0, "FAIL panel: The panel is from another version of bloodline. Repair it with: bloodline setup");
+    d.good(&["setup", "--yes"]);
+    assert!(version() > first, "Chrome takes only a higher one");
+    assert_eq!(d.id(), id);
+    let packages = fs::read_dir(d.root.join("usr/share/bloodline"))
+        .unwrap()
+        .filter(|f| f.as_ref().unwrap().path().extension().is_some_and(|e| e == "crx"));
+    assert_eq!(packages.count(), 1);
+}
+#[test]
+fn what_he_changed_is_left_alone() {
+    let d = Desk::new();
+    d.good(&["setup", "--yes"]);
+    let ours = d.config("hypr/bloodline.lua");
+    let his = fs::read_to_string(&ours).unwrap().replace("SUPER + B", "SUPER + Y");
+    fs::write(&ours, &his).unwrap();
+    d.good(&["setup", "--yes"]);
+    d.run(&["doctor", "--fix"]);
+    assert_eq!(fs::read_to_string(&ours).unwrap(), his);
+}
+#[test]
+fn one_step_that_fails_does_not_keep_the_others_from_being_done() {
+    let d = Desk::new();
+    d.program("omarchy-plugin-enable", "exit 1");
+    let (said, good) = d.run(&["setup", "--yes"]);
+    assert!(!good);
+    has!(
+        said,
+        "Did key",
+        "Could not do bar: Omarchy didn't take the plugin into the bar. Try: omarchy plugin enable bloodline.tasks",
+        "Did links"
+    );
+}
+#[test]
+fn a_key_that_is_taken_is_not_taken_from_him() {
+    let d = Desk::new();
+    fs::write(
+        d.root.join("binds"),
+        json!([{ "modmask": 64, "key": "b", "description": "Books" }, { "modmask": 65, "key": "Y" }]).to_string(),
+    )
+    .unwrap();
+    has!(d.good(&["setup", "--plan"]), "Super+Y");
+}
+#[test]
+fn a_linked_configuration_stays_a_link() {
+    let d = Desk::new();
+    let (main, real) = (d.config("hypr/hyprland.lua"), d.root.join("dotfiles.lua"));
+    fs::rename(&main, &real).unwrap();
+    std::os::unix::fs::symlink(&real, &main).unwrap();
+    d.good(&["setup", "--yes"]);
+    assert!(main.is_symlink());
+    has!(fs::read_to_string(real).unwrap(), "bloodline setup");
+}
+#[test]
+fn doctor_names_what_is_broken_and_repairs_it() {
+    let d = Desk::new();
+    let (said, good) = d.run(&["doctor"]);
+    assert!(good, "a machine without the panel isn't broken: {said}");
+    d.good(&["setup", "--yes"]);
+    fs::write(d.root.join("binds"), json!([{ "modmask": 64, "key": "B", "description": "Bloodline" }]).to_string()).unwrap();
+    has!(d.good(&["doctor"]), "ok   answer");
+    fs::remove_file(d.config("google-chrome/NativeMessagingHosts/io.bloodline.json")).unwrap();
+    fs::remove_file(d.config("hypr/bloodline.lua")).unwrap();
+    let (said, good) = d.run(&["doctor"]);
+    assert!(!good);
+    has!(said, "FAIL link: Chrome can't start bloodline for the panel. Repair it with: bloodline doctor --fix", "FAIL key", "FAIL answer");
+    has!(d.good(&["doctor", "--fix"]), "Repaired link", "Repaired key", "ok   answer");
+    // Two lists of extensions, of which Chrome would read one and say nothing.
+    fs::write(d.root.join("etc/opt/chrome/policies/managed/other.json"), r#"{"ExtensionInstallForcelist":["x;y"]}"#).unwrap();
+    has!(d.run(&["doctor"]).0, "other.json lists extensions too");
+}
+#[test]
+fn hyprland_can_read_our_file() {
+    let Some(lua) = ["lua", "lua5.4", "luajit"].iter().find(|l| Command::new(l).arg("-v").output().is_ok()) else { return };
+    let d = Desk::new();
+    d.good(&["setup", "--yes"]);
+    let script = r#"
+        local said, on = {}, nil
+        local special = function(name) return "toggle " .. name end
+        hl = { on = function(event, f) on = f end, exec_cmd = function(c, o) table.insert(said, c .. " @ " .. o.workspace) end, dsp = { workspace = { toggle_special = special } } }
+        o = { bind = function(k, d, a) print(k, d, a) end,
+              window = function(m, r) print(m, r.float, r.workspace) end }
+        local windows, next_frame = {}, nil
+        hl.timer = function(f) next_frame = f end
+        hl.get_workspace_windows = function() return windows end
+        dofile(arg[1])
+        on({ name = "special:other", is_empty = true })
+        assert(not next_frame)
+        on({ name = "special:bloodline", is_empty = true, visible = true })
+        next_frame()
+        on({ name = "special:bloodline", is_empty = true, visible = true })
+        windows = {{class = "chrome-" .. arg[2] .. "__task.html-Default", title = "Tasks"}}
+        next_frame()
+        print(#said, said[1])"#;
+    fs::write(d.root.join("try.lua"), script).unwrap();
+    let out = Command::new(lua).arg(d.root.join("try.lua")).arg(d.config("hypr/bloodline.lua")).arg(d.id()).output().unwrap();
+    let said = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+    let id = d.id();
+    has!(said, format!("^chrome-{id}__.*$\ttrue"), "SUPER + B\tBloodline\ttoggle bloodline");
+    has!(said, format!("1\t{} open @ special:bloodline silent", env!("CARGO_BIN_EXE_bloodline")));
+}
+
+struct Bar(std::process::Child, BufReader<std::process::ChildStdout>);
+impl Bar {
+    fn new(d: &Desk) -> Bar {
+        let mut child = d.command(&["bar"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let out = BufReader::new(child.stdout.take().unwrap());
+        Bar(child, out)
+    }
+    fn next(&mut self) -> Value {
+        let mut line = String::new();
+        self.1.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap_or_default()
+    }
+}
+impl Drop for Bar {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+#[test]
+fn the_bar_counts_and_comes_back_when_the_daemon_dies() {
+    let d = Desk::new();
+    let mut bar = Bar::new(&d);
+    assert_eq!(bar.next(), json!({ "working": 0, "waiting": 0, "quiet": false }));
+    d.good(&["ws", "desk.test"]);
+    assert_eq!(bar.next(), json!({ "working": 0, "waiting": 1, "quiet": false }));
+    writeln!(bar.0.stdin.as_mut().unwrap(), "{}", json!({ "locked": true })).unwrap();
+    assert_eq!(bar.next(), json!({ "working": 0, "waiting": 1, "quiet": true }));
+    let pid = d.h.status()["pid"].to_string();
+    Command::new("kill").args(["-9", &pid]).status().unwrap();
+    assert_eq!(bar.next(), json!({ "working": 0, "waiting": 2, "quiet": true }), "it is back, and asks about the crash");
+    assert_ne!(d.h.status()["pid"].to_string(), pid);
+    writeln!(bar.0.stdin.as_mut().unwrap(), "{}", json!({ "locked": false })).unwrap();
+    assert_eq!(bar.next(), json!({ "working": 0, "waiting": 2, "quiet": false }), "and knows what it knew");
+}
+
+/// Follows the scope "desk".
+struct Watch(BufReader<std::os::unix::net::UnixStream>);
+impl Watch {
+    fn new(d: &Desk) -> Watch {
+        d.good(&["ws", "desk.state"]);
+        let mut link = std::os::unix::net::UnixStream::connect(d.h.dir.join("bloodline.front")).unwrap();
+        link.set_read_timeout(Some(std::time::Duration::from_secs(8))).unwrap();
+        writeln!(link, "{}", json!({ "id": 1, "op": "watch", "arg": { "scopes": ["desk"] } })).unwrap();
+        let mut w = Watch(BufReader::new(link));
+        w.line();
+        w
+    }
+    fn line(&mut self) -> Value {
+        let mut line = String::new();
+        self.0.read_line(&mut line).expect("a change in time");
+        serde_json::from_str(&line).unwrap()
+    }
+    fn why(&mut self) -> Value {
+        self.line()["live"]["why"].take()
+    }
+}
+/// Omarchy builds the next theme beside the current one, removes that, and puts the next in its place.
+fn set_theme(d: &Desk, bg: &str, fg: &str) {
+    let dir = d.root.join("home/.local/state/omarchy/current");
+    fs::create_dir_all(dir.join("next-theme")).unwrap();
+    let text = format!("mode = \"dark\"\n\naccent = \"#7aa2f7\"\nbackground = \"{bg}\"\nforeground = \"{fg}\"\n");
+    fs::write(dir.join("next-theme/colors.toml"), text).unwrap();
+    let _ = fs::remove_dir_all(dir.join("theme"));
+    fs::rename(dir.join("next-theme"), dir.join("theme")).unwrap();
+}
+#[test]
+fn the_panel_gets_the_colours_of_a_new_theme_at_once() {
+    let d = Desk::new();
+    set_theme(&d, "#1a1b26", "#a9b1d6");
+    let mut watch = Watch::new(&d);
+    let state: Value = serde_json::from_str(&d.good(&["ws", "desk.state"])).unwrap();
+    assert_eq!((&state["theme"]["mode"], &state["theme"]["colors"]["bg"]), (&json!("dark"), &json!("#1a1b26")));
+    let at = std::time::Instant::now();
+    set_theme(&d, "#fafafa", "#212121");
+    let theme = watch.line()["live"]["theme"].take();
+    assert_eq!((&theme["mode"], &theme["colors"]["bg"]), (&json!("light"), &json!("#fafafa")));
+    assert!(at.elapsed().as_millis() < 500);
+}
+#[test]
+fn a_theme_that_comes_after_the_daemon_is_found() {
+    let d = Desk::new();
+    fs::create_dir_all(d.root.join("home/.local/state/omarchy")).unwrap();
+    let mut watch = Watch::new(&d);
+    set_theme(&d, "#1a1b26", "#a9b1d6");
+    set_theme(&d, "#1a1b27", "#a9b1d6");
+    while watch.line()["live"]["theme"]["colors"]["bg"] != "#1a1b27" {}
+}
+struct Hyprland(std::os::unix::net::UnixListener, PathBuf);
+impl Hyprland {
+    fn new(d: &Desk, name: &str) -> Hyprland {
+        let dir = d.root.join("run/hypr").join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("hyprland.lock"), "1\nwayland-1\n").unwrap();
+        fs::write(dir.join("window"), r#"{"fullscreen":0}"#).unwrap();
+        let (events, asked) =
+            [".socket2.sock", ".socket.sock"].map(|s| std::os::unix::net::UnixListener::bind(dir.join(s)).unwrap()).into();
+        let window = dir.join("window");
+        std::thread::spawn(move || {
+            for mut link in asked.incoming().flatten() {
+                let mut what = [0; 64];
+                let n = std::io::Read::read(&mut link, &mut what).unwrap();
+                match &what[..n] {
+                    b"j/activewindow" => link.write_all(&fs::read(&window).unwrap()).unwrap(),
+                    b"j/getoption decoration:rounding" => link.write_all(br#"{"option":"decoration:rounding","int":4}"#).unwrap(),
+                    other => panic!("{}", String::from_utf8_lossy(other)),
+                }
+            }
+        });
+        Hyprland(events, dir)
+    }
+    fn front(&self, fullscreen: u8) {
+        fs::write(self.1.join("window"), format!("{{\"fullscreen\":{fullscreen}}}")).unwrap()
+    }
+}
+#[test]
+fn questions_can_wait_for_the_right_moment() {
+    let d = Desk::new();
+    let quiet = |on: bool| {
+        let dir = d.root.join("home/.local/state/omarchy/notifications");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("next"), json!({ "dnd": on }).to_string()).unwrap();
+        fs::rename(dir.join("next"), dir.join("quiet.json")).unwrap();
+    };
+    quiet(false);
+    // One that ended left its folder, and an agent's own came later than his.
+    fs::create_dir_all(d.root.join("run/hypr/ended")).unwrap();
+    let his = Hyprland::new(&d, "z-his");
+    pause(20);
+    let _agents = Hyprland::new(&d, "a-agent");
+    d.program("pw-dump", "cat \"$BLOODLINE_ROOT/streams\" 2>/dev/null || echo '[]'; exit 0");
+    // The initial Hyprland query publishes a desk event too. Subscribe
+    // after the initial corners have arrived, not halfway through startup.
+    let start = std::time::Instant::now();
+    loop {
+        let state: Value = serde_json::from_str(&d.good(&["ws", "desk.state"])).unwrap();
+        if state["corners"] == 4 {
+            break;
+        }
+        assert!(start.elapsed().as_secs() < 8);
+        pause(10);
+    }
+    let mut watch = Watch::new(&d);
+    let (mut events, _) = his.0.accept().unwrap();
+    quiet(true);
+    assert_eq!(watch.why(), "silenced");
+    quiet(false);
+    assert_eq!(watch.why(), Value::Null);
+    his.front(1); // maximized, which Hyprland calls fullscreen too
+    writeln!(events, "fullscreen>>1").unwrap();
+    his.front(2);
+    writeln!(events, "activewindowv2>>55d0").unwrap();
+    assert_eq!(watch.why(), "fullscreen");
+    his.front(0);
+    writeln!(events, "workspacev2>>2,2").unwrap();
+    assert_eq!(watch.why(), Value::Null, "it is over when he goes elsewhere, too");
+    // The picture stands still, and Hyprland calls that the end.
+    fs::write(d.root.join("streams"), "node.name = xdph-streaming-ab12").unwrap();
+    writeln!(events, "screencast>>1,0").unwrap();
+    assert_eq!(watch.why(), "sharing");
+    writeln!(events, "screencast>>0,0").unwrap();
+    pause(2600);
+    let state: Value = serde_json::from_str(&d.good(&["ws", "desk.state"])).unwrap();
+    assert_eq!(state["why"], "sharing", "it goes on");
+    assert_eq!(state["corners"], 4);
+    fs::remove_file(d.root.join("streams")).unwrap();
+    assert_eq!(watch.why(), Value::Null, "the stream is gone");
+}
+#[test]
+fn a_new_version_takes_over_when_the_work_is_done_and_nothing_is_lost() {
+    let d = Desk::new();
+    // As short as the daemon looks after itself: every half second.
+    d.h.configure(json!({ "idleMinutes": 0.03 }));
+    let (program, next) = (d.root.join("bloodline"), d.root.join("next"));
+    fs::copy(d.command(&[]).get_program(), &program).unwrap();
+    fs::copy(&program, &next).unwrap();
+    let run = |args: &[&str]| {
+        let mut command = Command::new(&program);
+        command.args(args).env_clear().envs(d.command(&[]).get_envs().filter_map(|(k, v)| Some((k, v?))));
+        command
+    };
+    let say = |args: &[&str]| String::from_utf8(run(args).output().unwrap().stdout).unwrap();
+    let mut bar = run(&["bar"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut shown = BufReader::new(bar.stdout.take().unwrap()).lines();
+    shown.next();
+    say(&["ws", "desk.test"]);
+    has!(shown.next().unwrap().unwrap(), "\"waiting\":1");
+    say(&["ws", "draft.put", r#"{"place":"new","text":"half a thought"}"#]);
+    let pid = d.h.status()["pid"].clone();
+    let job = common::job(&say(&["run", "await sleep(3000); return 'it ' + 'ended'", "--background", "--thread", "a"]));
+    fs::rename(&next, &program).unwrap();
+    pause(1500);
+    assert_eq!(d.h.status()["pid"], pid, "not while something is under way");
+    has!(say(&["job", "wait", &job, "--thread", "a"]), "it ended");
+    // Between the two nobody answers for a moment.
+    let now = || serde_json::from_str::<Value>(&say(&["status"])).unwrap_or_default()["pid"].clone();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while [&Value::Null, &pid].contains(&&now()) {
+        assert!(std::time::Instant::now() < end, "the old one stays");
+        pause(100)
+    }
+    has!(say(&["ws", "draft.get", r#"{"place":"new"}"#]), "half a thought");
+    // The bar's own process is the new program too, and nobody had to do anything for it.
+    let exe = fs::read_link(format!("/proc/{}/exe", bar.id())).unwrap();
+    assert_eq!(exe, program.canonicalize().unwrap());
+    has!(shown.next().unwrap().unwrap(), "\"waiting\":1");
+    bar.kill().unwrap();
+    bar.wait().unwrap();
+}
+#[test]
+fn a_backup_brings_everything_back_but_no_secret() {
+    let d = Desk::new();
+    let ws = |op: &str, arg: Value| -> Value { serde_json::from_str(&d.good(&["ws", op, &arg.to_string()])).unwrap() };
+    d.h.configure(json!({ "keepDays": 5, "secrets": { "P": { "origin": "https://a.example", "command": ["echo", "hunter-two"] } } }));
+    let task = ws("task.new", json!({ "title": "Kept", "key": "k" }));
+    ws("draft.put", json!({ "place": "new", "text": "half a thought" }));
+    let blob = ws("blob.put", json!({ "type": "text/plain", "data": "aGk=", "last": true }));
+    let question = ws("desk.test", json!({}));
+    fs::write(d.h.dir.join("logins/shop.json"), r#"{"cookies":[{"value":"hunter-two"}]}"#).unwrap();
+    fs::create_dir_all(d.h.dir.join("memory/people")).unwrap();
+    fs::write(d.h.dir.join("memory/people/Ana Núñez.md"), "likes tea").unwrap();
+    // A secret he typed for an agent, and the request it came in, as another part may have left them.
+    let db = rusqlite::Connection::open(d.h.dir.join("workspace.db")).unwrap();
+    db.execute_batch(
+        r#"INSERT INTO ask (id, state, source, made, hash, body, choice, text) VALUES ('qs', 'answered', 'x', 1, 'h', '{"kind":"secret"}', 'ok', 'hunter-two');
+           INSERT INTO request VALUES ('r', 'w', 'hunter-two', unixepoch())"#,
+    )
+    .unwrap();
+    drop(db);
+    let file = d.root.join("mine.bloodline");
+    let name = file.to_str().unwrap();
+    d.good(&["backup", name]);
+    assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    let data = fs::read(&file).unwrap();
+    assert!(!data.windows(10).any(|w| w == b"hunter-two"), "no secret, also not in what SQLite threw away");
+    has!(d.run(&["backup", name]).0, "is there already");
+
+    // Another machine.
+    d.good(&["stop"]);
+    for entry in fs::read_dir(&d.h.dir).unwrap().map(|e| e.unwrap().path()).filter(|p| *p != d.root) {
+        if entry.is_dir() { fs::remove_dir_all(entry).unwrap() } else { fs::remove_file(entry).unwrap() }
+    }
+    d.good(&["restore", name]);
+    assert_eq!(ws("task.list", json!({}))[0]["id"], task["id"]);
+    assert_eq!(ws("draft.get", json!({ "place": "new" }))["text"], "half a thought");
+    assert_eq!(ws("ask.list", json!({}))[0]["id"], question["id"]);
+    assert_eq!(ws("blob.get", json!({ "id": blob["id"] }))["data"], "aGk=");
+    assert_eq!(fs::read_to_string(d.h.dir.join("memory/people/Ana Núñez.md")).unwrap(), "likes tea");
+    has!(fs::read_to_string(d.h.dir.join("config.json")).unwrap(), "keepDays");
+
+    // Over something that is there: that is kept.
+    ws("task.new", json!({ "title": "Newer" }));
+    let said = d.good(&["restore", name]);
+    assert_eq!(ws("task.list", json!({})).as_array().unwrap().len(), 1);
+    let kept = said.split("What was here before is in ").nth(1).unwrap().split(".\n").next().unwrap();
+    d.good(&["restore", kept]);
+    assert_eq!(ws("task.list", json!({})).as_array().unwrap().len(), 2);
+    fs::write(d.root.join("junk"), "junk").unwrap();
+    has!(d.run(&["restore", d.root.join("junk").to_str().unwrap()]).0, "is not a backup of bloodline");
+    assert_eq!(ws("task.list", json!({})).as_array().unwrap().len(), 2);
+}
+#[test]
+fn before_an_update_changes_the_store_a_copy_is_kept_and_the_old_version_can_use_it() {
+    let d = Desk::new();
+    d.good(&["ws", "task.new", r#"{"title":"Old"}"#]);
+    d.good(&["stop"]);
+    let db = rusqlite::Connection::open(d.h.dir.join("workspace.db")).unwrap();
+    // As a newer version would leave it. This one can't read that, and says what to do.
+    db.execute("INSERT INTO migration VALUES ('tasks', 99)", []).unwrap();
+    drop(db);
+    has!(d.run(&["ws", "task.list"]).0, "daemon did not start");
+    has!(fs::read_to_string(d.h.dir.join("daemon.log")).unwrap(), "was written by a newer bloodline", "bloodline restore");
+    // And as an older version would have left it.
+    let db = rusqlite::Connection::open(d.h.dir.join("workspace.db")).unwrap();
+    db.execute_batch("DELETE FROM migration WHERE number = 99; DELETE FROM migration WHERE module = 'blobs'; DROP TABLE blob").unwrap();
+    drop(db);
+    d.good(&["ws", "task.list"]);
+    assert!(!d.h.dir.join("backups").exists(), "a module that is new changes nothing of the others");
+}
+
+#[test]
+fn links_from_other_apps_go_to_the_running_chrome_in_a_small_window() {
+    let d = Desk::new();
+    d.good(&["setup", "--yes"]);
+    let entry = d.root.join("home/.local/share/applications/omarchy-browser.desktop");
+    has!(fs::read_to_string(&entry).unwrap(), "open %u", "x-scheme-handler/https");
+    // Chrome's own way: its second process says this to the first.
+    let chrome = std::os::unix::net::UnixListener::bind(d.config("google-chrome/SingletonSocket")).unwrap();
+    let heard = std::thread::spawn(move || {
+        (0..2)
+            .map(|_| {
+                let (mut link, _) = chrome.accept().unwrap();
+                let mut said = String::new();
+                std::io::Read::read_to_string(&mut link, &mut said).unwrap();
+                link.write_all(b"ACK").unwrap();
+                said.split('\0').map(String::from).collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    });
+    d.good(&["open", "https://a.example/?q=1&r=\u{e9}#x"]);
+    d.good(&["open", "task:t1&x"]);
+    let heard = heard.join().unwrap();
+    let id = d.id();
+    assert_eq!((heard[0][0].as_str(), heard[0].len()), ("START", 4));
+    assert_eq!(heard[0][3], format!("--app=chrome-extension://{id}/little.html?u=https%3A%2F%2Fa%2Eexample%2F%3Fq%3D1%26r%3D%C3%A9%23x"));
+    assert_eq!(heard[1][3], format!("--app=chrome-extension://{id}/task.html?id=t1%26x"));
+    // What isn't a web page is his browser's, and never the panel's.
+    d.good(&["open", "file:///etc/hosts"]);
+    assert_eq!(fs::read_to_string(d.root.join("browser")).unwrap().trim(), "file:///etc/hosts");
+    // One he has made himself stays.
+    fs::write(&entry, "[Desktop Entry]\nName=mine\n").unwrap();
+    d.good(&["setup", "--yes"]);
+    d.good(&["setup", "--remove"]);
+    has!(fs::read_to_string(&entry).unwrap(), "mine");
+}
+#[test]
+fn one_card_says_what_happened_while_he_was_away() {
+    let d = Desk::new();
+    d.program(
+        "omarchy-notification-send",
+        "for a in \"$@\"; do echo \"$a\"; done > \"$BLOODLINE_ROOT/card.part\"; mv \"$BLOODLINE_ROOT/card.part\" \"$BLOODLINE_ROOT/card\"",
+    );
+    let ws = |op: &str, arg: Value| -> Value { serde_json::from_str(&d.good(&["ws", op, &arg.to_string()])).unwrap() };
+    let locked = |is: bool| ws("desk.locked", json!({ "locked": is }));
+    let card = || {
+        pause(400);
+        let text = fs::read_to_string(d.root.join("card")).unwrap_or_default();
+        let _ = fs::remove_file(d.root.join("card"));
+        text
+    };
+    let before = ws("task.new", json!({ "title": "Before", "text": "x" })); // fails: no plan is connected
+    while ws("task.get", json!({ "id": before["id"] }))["task"]["state"] != "failed" {
+        pause(20);
+    }
+    locked(true);
+    let failed = ws("task.new", json!({ "title": "Compare <b>hotels</b>", "text": "x" }));
+    let done = ws("task.new", json!({ "title": "Tidy the notes" }));
+    let db = rusqlite::Connection::open(d.h.dir.join("workspace.db")).unwrap();
+    db.execute("UPDATE task SET state = 'done', changed = unixepoch('subsec') WHERE id = ?", [done["id"].as_str().unwrap()]).unwrap();
+    // The daemon may be another one when he comes back, and the bar says again that the screen is locked.
+    d.good(&["stop"]);
+    locked(true);
+    ws("desk.test", json!({}));
+    assert_eq!(card(), "");
+    locked(false);
+    let said = card();
+    has!(said, "While you were away", "Failed: Compare &lt;b&gt;hotels&lt;/b&gt;\nDone: Tidy the notes\n1 question waits for you.");
+    has!(said, format!("open\ntask:{}", failed["id"].as_str().unwrap()), format!("open\ntask:{}", done["id"].as_str().unwrap()));
+    assert!(!said.contains("Before"));
+    locked(false);
+    assert_eq!(card(), "", "once is enough");
+}
+#[test]
+fn a_crash_is_told_once_without_what_it_was_working_on() {
+    let d = Desk::new();
+    let ws = |op: &str, arg: Value| -> Value { serde_json::from_str(&d.good(&["ws", op, &arg.to_string()])).unwrap() };
+    ws("desk.test", json!({}));
+    let kill = || {
+        let pid = d.h.status()["pid"].to_string();
+        Command::new("kill").args(["-ABRT", &pid]).status().unwrap();
+        // It keeps its socket until the system has written the core down.
+        let ended = |stat: String| stat.rsplit_once(") ").is_none_or(|(_, rest)| rest.starts_with('Z'));
+        while !fs::read_to_string(Path::new("/proc").join(&pid).join("stat")).map_or(true, ended) {
+            pause(20)
+        }
+    };
+    let log = fs::OpenOptions::new().append(true).open(d.h.dir.join("daemon.log"));
+    write!(log.unwrap(), "thread 'main' (7) panicked at src/script.rs:12:5:\ncalled unwrap on \"card 4111 1111\"\n").unwrap();
+    let mut bar = Bar::new(&d);
+    bar.next();
+    kill();
+    let at = std::time::Instant::now();
+    assert_eq!(bar.next()["waiting"], 2, "it is back, with the question that was open and one about the crash");
+    assert!(at.elapsed().as_millis() < 2000);
+    let asks = ws("ask.list", json!({}));
+    let crash = asks.as_array().unwrap().iter().find(|a| a["source"] == "crash").unwrap().clone();
+    has!(crash, "src/script.rs:12:5", "all tasks, and 1 open question");
+    assert!(!crash.to_string().contains("card 4111"), "{crash}");
+    kill();
+    let asks = ws("ask.list", json!({}));
+    let again: Vec<_> = asks.as_array().unwrap().iter().filter(|a| a["source"] == "crash").collect();
+    assert_eq!(again.len(), 1);
+    has!(again[0], "broke again", "It left no word");
+    // The daemon that asked may have ended since. His answer still does what it says.
+    d.good(&["stop"]);
+    ws("ask.answer", json!({ "id": again[0]["id"], "hash": again[0]["hash"], "choice": "look" }));
+    pause(300);
+    let task = ws("task.list", json!({}))[0].clone();
+    assert_eq!((&task["title"], &task["access"]), (&json!("Find out why bloodline broke, and say how to repair it."), &json!("read")));
+    // Ending as it should is no crash.
+    assert_eq!(ws("ask.list", json!({})).as_array().unwrap().len(), 1);
+}
+
+/// What Chrome starts for one page of the panel.
+struct Panel(std::process::Child, std::process::ChildStdout);
+impl Panel {
+    fn new(d: &Desk) -> Panel {
+        let origin = format!("chrome-extension://{}/", d.id());
+        let mut child = d.command(&[&origin]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let out = child.stdout.take().unwrap();
+        Panel(child, out)
+    }
+    fn send(&mut self, op: &str, arg: Value) {
+        let text = json!({ "id": 1, "op": op, "arg": arg }).to_string();
+        let to = self.0.stdin.as_mut().unwrap();
+        to.write_all(&(text.len() as u32).to_ne_bytes()).and_then(|_| to.write_all(text.as_bytes())).unwrap();
+    }
+    /// Null when it was ended.
+    fn next(&mut self) -> Value {
+        use std::io::Read;
+        let mut size = [0; 4];
+        if self.1.read_exact(&mut size).is_err() {
+            return Value::Null;
+        }
+        let mut text = vec![0; u32::from_ne_bytes(size) as usize];
+        self.1.read_exact(&mut text).unwrap();
+        serde_json::from_slice(&text).unwrap()
+    }
+    fn ask(&mut self, op: &str, arg: Value) -> Value {
+        self.send(op, arg);
+        loop {
+            let got = self.next();
+            if got["id"] == 1 || got.is_null() {
+                return got;
+            }
+        }
+    }
+}
+impl Drop for Panel {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+#[test]
+fn only_the_profile_he_chose_sees_the_workspace() {
+    let d = Desk::new();
+    d.good(&["setup", "--yes"]);
+    // A panel that doesn't know of profiles works, as long as there is none to tell it from.
+    assert!(Panel::new(&d).ask("task.list", json!({}))["ok"].is_array());
+    let hello = |name: &str| {
+        let mut panel = Panel::new(&d);
+        let said = panel.ask("hello", json!({ "profile": name }));
+        (panel, said)
+    };
+    let (mut his, said) = hello("aaaa-his");
+    assert_eq!(said["ok"]["protocol"], 1);
+    assert!(his.ask("watch", json!({ "scopes": ["tasks"] }))["ok"].is_object());
+    let (mut work, said) = hello("bbbb-work");
+    has!(said["error"], "unpaired", "bloodline profiles allow");
+    for op in ["task.list", "watch", "ask.list", "desk.profile"] {
+        assert_eq!(work.ask(op, json!({ "scopes": ["*"], "id": "bbbb-work", "allowed": true }))["error"]["code"], "unpaired", "{op}");
+    }
+    assert_eq!(Panel::new(&d).ask("task.list", json!({}))["error"]["code"], "unpaired", "one that keeps silent about it");
+    has!(d.run(&["doctor"]).0, "ok   answer", "ok   profile");
+    // Taken back, what is open ends.
+    d.good(&["profiles", "stop", "aaaa"]);
+    assert_eq!(his.next(), Value::Null);
+    has!(hello("aaaa-his").1["error"], "unpaired");
+    d.good(&["profiles", "allow", "bbbb"]);
+    assert_eq!(work.next(), Value::Null, "it connects again");
+    assert!(hello("bbbb-work").1["ok"].is_object());
+    has!(d.good(&["profiles"]), "bbbb-wor shows your tasks", "aaaa-his sees nothing");
+    // Installed anew, the panel has other names for the same profiles.
+    d.good(&["setup", "--remove"]);
+    d.good(&["setup", "--yes"]);
+    assert!(hello("cccc-his").1["ok"].is_object());
+}
+#[test]
+fn a_page_that_was_being_read_when_he_disconnected_them_brings_nothing() {
+    let d = Desk::new();
+    let Ok(_) = Command::new("node").arg("--version").output() else { return };
+    // The panel's own module, with a storage of the test's, and a daemon that is real.
+    let script = r#"
+        navigator.locks ??= { request: async (name, how, f = how) => f() }; // Node has them from 24 on
+        let kept = {}; globalThis.chrome = { storage: { local: { get: async () => structuredClone(kept), set: async (v) => void Object.assign(kept, v) } } };
+        const { reading, turn, follow } = await import(process.argv[2]);
+        const { createConnection } = await import("node:net");
+        const { createInterface } = await import("node:readline");
+        const open = () => {
+          const link = createConnection(process.argv[3]), lines = createInterface(link)[Symbol.asyncIterator]();
+          return async (op, arg, pages) => { link.write(JSON.stringify({ id: 1, op, arg, pages }) + "\n"); return JSON.parse((await lines.next()).value); };
+        };
+        const call = open();
+        const put = { type: "text/plain", data: "aGk=", last: true };
+        const said = (e) => console.log(e.message ?? e);
+        // Attached, read and sent.
+        const first = await reading(async () => "text");
+        said("sent " + !!(await call("blob.put", put, first.pages)).ok);
+        // Pressed while the read waits, with no daemon to tell. The read is then let go.
+        let release; const slow = reading(() => new Promise((r) => (release = () => r("late")))); await 0;
+        await new Promise((r) => setTimeout(r, 20));
+        await turn(true); release(); await slow.catch(said);
+        await reading(async () => said("never read")).catch(said);
+        // The daemon hears of it later, and refuses what was read before.
+        await follow((await call("desk.state", {})).ok.pages, call);
+        said((await call("blob.put", put, first.pages)).error.code);
+        // Allowed again somewhere else. What is old stays refused, and new reads work.
+        await call("desk.pages", { off: false });
+        await follow((await call("desk.state", {})).ok.pages, call);
+        said((await call("blob.put", put, first.pages)).error.code);
+        const again = await reading(async () => "text");
+        said("sent " + !!(await call("blob.put", put, again.pages)).ok);
+        process.exit(0)"#;
+    let file = d.root.join("try.mjs");
+    fs::write(&file, script).unwrap();
+    let job = common::job(&d.good(&["run", "await sleep(1500); return 'went on'", "--background", "--thread", "a"]));
+    let module = Path::new(env!("CARGO_MANIFEST_DIR")).join("ext/pages.js");
+    let module_copy = d.root.join("pages.mjs");
+    fs::copy(module, &module_copy).unwrap();
+    let out = Command::new("node").arg(&file).arg(&module_copy).arg(d.h.dir.join("bloodline.front")).output().unwrap();
+    let off = "You disconnected your pages, so nothing was taken from this one.";
+    let said = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+    assert_eq!(said.trim(), format!("sent true\n{off}\n{off}\ndetached\ndetached\nsent true"));
+    has!(d.good(&["job", "wait", &job, "--thread", "a"]), "went on");
+    d.good(&["pages", "off"]);
+    has!(d.good(&["ws", "desk.state"]), "\"off\": true");
+}
+#[test]
+fn a_local_port_is_traced_to_its_folder_branch_and_agent() {
+    let d = Desk::new();
+    let (main, tree) = (d.root.join("shop"), d.root.join("shop-fix"));
+    fs::create_dir_all(&main).unwrap();
+    let git = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(&main).args(args).output().unwrap().status.success(), "{args:?}");
+    git(&["init", "-q"]);
+    git(&["-c", "user.name=a", "-c", "user.email=a@a.example", "commit", "-q", "--allow-empty", "-m", "a"]);
+    git(&["worktree", "add", "-q", "-b", "fix-cart", tree.to_str().unwrap()]);
+    let serve = "import http.server as h; s = h.HTTPServer(('127.0.0.1', 0), h.BaseHTTPRequestHandler); print(s.server_port, flush=True); s.serve_forever()";
+    let mut server = Command::new("python3")
+        .args(["-c", serve])
+        .current_dir(&tree)
+        .env("T3CODE_THREAD_ID", "th-7")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut port = String::new();
+    BufReader::new(server.stdout.take().unwrap()).read_line(&mut port).unwrap();
+    let all: Value = serde_json::from_str(&d.good(&["ws", "port.list"])).unwrap();
+    server.kill().unwrap();
+    server.wait().unwrap();
+    let one = all.as_array().unwrap().iter().find(|p| p["port"] == port.trim().parse::<u16>().unwrap()).expect("the port");
+    assert_eq!((&one["branch"], &one["agent"]), (&json!("fix-cart"), &json!("t3:th-7")));
+    assert_eq!(one["folder"], json!(tree.canonicalize().unwrap()));
+}
+
+#[test]
+fn the_stock_omarchy_launcher_and_bar_come_back_byte_for_byte() {
+    let d = Desk::new();
+    let stock = d.root.join("omarchy/applications/omarchy-browser.desktop");
+    let entry = d.root.join("home/.local/share/applications/omarchy-browser.desktop");
+    let shell = d.config("omarchy/shell.json");
+    let original = fs::read(&shell).unwrap();
+    let text = "[Desktop Entry]\nExec=omarchy-launch-browser %U\n";
+    for path in [&stock, &entry] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    let setup = |what: &str| {
+        let out = d.command(&["setup", what]).env("OMARCHY_PATH", d.root.join("omarchy")).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    setup("--yes");
+    has!(fs::read_to_string(&entry).unwrap(), "bloodline open");
+    // Enabling any widget adds an empty tray to 4.6.3's stock layout.
+    let mut now: Value = serde_json::from_slice(&fs::read(&shell).unwrap()).unwrap();
+    now["bar"]["layout"]["tray"] = json!([]);
+    fs::write(&shell, now.to_string()).unwrap();
+    setup("--remove");
+    assert_eq!(fs::read_to_string(entry).unwrap(), text);
+    assert_eq!(fs::read(shell).unwrap(), original);
+}
+
+#[test]
+fn removal_keeps_his_edits_and_files_beside_ours() {
+    let d = Desk::new();
+    d.good(&["setup", "--yes"]);
+    let files = [
+        d.config("hypr/bloodline.lua"),
+        d.config("omarchy/plugins/bloodline.tasks/Service.qml"),
+        d.config("omarchy/plugins/bloodline.tasks/mine"),
+        d.root.join("home/.local/share/applications/omarchy-browser.desktop"),
+    ];
+    for file in &files {
+        writeln!(fs::OpenOptions::new().append(true).create(true).open(file).unwrap(), "mine").unwrap();
+    }
+    d.good(&["setup", "--remove"]);
+    for file in files {
+        has!(fs::read_to_string(file).unwrap(), "mine")
+    }
+}
+
+#[test]
+fn interrupted_update_never_goes_backwards_or_points_at_an_old_package() {
+    let d = Desk::new();
+    d.good(&["setup", "--yes"]);
+    let dir = d.root.join("usr/share/bloodline");
+    let old = fs::read(dir.join("updates.xml")).unwrap();
+    fs::remove_dir_all(dir.join("panel")).unwrap();
+    d.good(&["setup", "--yes"]);
+    assert_ne!(fs::read(dir.join("updates.xml")).unwrap(), old);
+    fs::write(dir.join("updates.xml"), &old).unwrap();
+    d.good(&["setup", "--yes"]);
+    assert_ne!(fs::read(dir.join("updates.xml")).unwrap(), old);
+}
+
+#[test]
+fn setup_never_writes_a_competing_policy_or_removes_unrelated_settings() {
+    let d = Desk::new();
+    let dir = d.root.join("etc/opt/chrome/policies/managed");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("company.json"), r#"{"ExtensionInstallForcelist":["x;y"]}"#).unwrap();
+    assert!(!d.run(&["setup", "--yes"]).1);
+    assert!(!dir.join("bloodline.json").exists());
+    fs::remove_file(dir.join("company.json")).unwrap();
+    d.good(&["setup", "--yes"]);
+    let mine = d.root.join("etc/bloodline/other.json");
+    fs::write(&mine, "mine").unwrap();
+    d.good(&["setup", "--remove"]);
+    assert_eq!(fs::read_to_string(mine).unwrap(), "mine");
+}
+
+#[test]
+fn export_is_a_preview_then_read_only_notes_bookmarks_and_a_chrome_handoff() {
+    let d = Desk::new();
+    let dir = d.root.join("export");
+    fs::create_dir_all(dir.join("Memory/Work")).unwrap();
+    fs::write(dir.join("Memory/Work/Tea.md"), "# Tea\nCardamom").unwrap();
+    fs::write(
+        dir.join("Bookmarks.html"),
+        r#"<!DOCTYPE NETSCAPE-Bookmark-file-1>
+      <DL><p><DT><H3>Work</H3><DL><p>
+      <DT><A HREF="https://shop.example/tea">Tea &amp; coffee</A>
+      <DT><A HREF="javascript:alert(1)">No</A>
+      </DL><p></DL>"#,
+    )
+    .unwrap();
+    fs::write(dir.join("Bookmarks.json"), r#"[{"title":"Post","url":"https://post.example/"}]"#).unwrap();
+    let csv = dir.join("Passwords.csv");
+    fs::write(&csv, "").unwrap();
+    fs::set_permissions(&csv, fs::Permissions::from_mode(0o000)).unwrap();
+    std::os::unix::fs::symlink(&csv, dir.join("Bookmarks-2.html")).unwrap();
+    let path = dir.to_str().unwrap();
+    has!(d.good(&["setup", "--import", path]), "Bookmarks: 3. Note files: 1. Password files: 1.", "Nothing changed");
+    assert!(!d.h.dir.join("workspace.db").exists());
+    d.good(&["setup", "--yes"]);
+    let chrome = std::os::unix::net::UnixListener::bind(d.config("google-chrome/SingletonSocket")).unwrap();
+    let got = std::thread::spawn(move || {
+        let (mut link, _) = chrome.accept().unwrap();
+        let mut line = String::new();
+        std::io::Read::read_to_string(&mut link, &mut line).unwrap();
+        link.write_all(b"ACK").unwrap();
+        line
+    });
+    let text = d.good(&["setup", "--import", path, "--yes"]);
+    has!(text, "Bookmarks imported: 2", "Skipped 1 private", "Notes: 1 added");
+    let line = got.join().unwrap();
+    assert_eq!(line.split('\0').skip(3).collect::<Vec<_>>(), [format!("--app=chrome-extension://{}/passwords.html", d.id())]);
+    has!(d.good(&["ws", "history.get", r#"{"url":"https://shop.example/tea"}"#]), "Tea & coffee", "Imported/Work");
+    has!(d.good(&["ws", "memory.search", r#"{"query":"cardamom"}"#]), "Tea.md");
+    assert_eq!(fs::read_to_string(dir.join("Memory/Work/Tea.md")).unwrap(), "# Tea\nCardamom");
+    fs::remove_file(csv).unwrap();
+    has!(d.good(&["setup", "--import", path, "--yes"]), "1 already there");
+    has!(d.good(&["ws", "history.stats"]), "\"bookmarks\": 2");
+}
+
+#[test]
+fn backup_keeps_project_memory_and_privacy_but_never_follows_a_link() {
+    let d = Desk::new();
+    d.good(&["ws", "task.new", r#"{"title":"Local"}"#]);
+    for file in ["privacy.toml", "projects/tea/MEMORY.md", "routine-notes/r/MEMORY.md"] {
+        let path = d.h.dir.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "# local").unwrap();
+    }
+    let outside = d.root.join("elsewhere");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("private"), "do not copy").unwrap();
+    std::os::unix::fs::symlink(&outside, d.h.dir.join("skills")).unwrap();
+    let file = d.root.join("saved");
+    d.good(&["backup", file.to_str().unwrap()]);
+    let db = rusqlite::Connection::open(&file).unwrap();
+    let mut ask = db.prepare("SELECT name FROM file ORDER BY name").unwrap();
+    let entries = ask.query_map([], |r| r.get::<_, String>(0)).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+    assert_eq!(entries, ["config.json", "privacy.toml", "projects/tea/MEMORY.md", "routine-notes/r/MEMORY.md"]);
+    fs::remove_dir_all(d.h.dir.join("projects")).unwrap();
+    std::os::unix::fs::symlink(&outside, d.h.dir.join("projects")).unwrap();
+    let (msg, ok) = d.run(&["restore", file.to_str().unwrap()]);
+    assert!(!ok && msg.contains("is a link"), "{msg}");
+    assert!(!outside.join("tea").exists());
+}
+
+#[test]
+fn a_restart_waits_for_the_bar_before_treating_the_screen_as_unlocked() {
+    let d = Desk::new();
+    d.good(&["ws", "desk.locked", r#"{"locked":true}"#]);
+    d.good(&["stop"]);
+    let mut bar = Bar::new(&d);
+    assert_eq!(bar.next()["quiet"], true);
+    writeln!(bar.0.stdin.as_mut().unwrap(), "{}", json!({"locked":false})).unwrap();
+    assert_eq!(bar.next()["quiet"], false);
+}
+
+#[test]
+fn no_notification_on_recovery_until_unlock() {
+    let d = Desk::new();
+    // The separate welcome-back summary goes through Omarchy, not the
+    // fallback notify-send. Count and check both.
+    d.program("omarchy-notification-send", "echo summary >> \"$BLOODLINE_ROOT/summary\"");
+    d.program("notify-send", "echo shown >> \"$BLOODLINE_ROOT/notices\"; echo 17; exec sleep 30");
+    d.good(&["ws", "desk.locked", r#"{"locked":true}"#]);
+    d.good(&["ws", "desk.test"]);
+    d.good(&["stop"]);
+    has!(d.good(&["ws", "desk.state"]), "\"away\"");
+    assert!(!d.root.join("notices").exists());
+    assert!(!d.root.join("summary").exists());
+    d.good(&["ws", "desk.locked", r#"{"locked":false}"#]);
+    let start = std::time::Instant::now();
+    while ["notices", "summary"].iter().any(|name| fs::read(d.root.join(name)).unwrap_or_default().is_empty()) {
+        assert!(start.elapsed().as_secs() < 5);
+        pause(20)
+    }
+    assert_eq!(fs::read_to_string(d.root.join("notices")).unwrap(), "shown\n");
+    assert_eq!(fs::read_to_string(d.root.join("summary")).unwrap(), "summary\n");
+}
+
+#[test]
+fn setup_reports_the_live_binding_not_the_text_it_wrote() {
+    let d = Desk::new();
+    let first = d.good(&["setup", "--yes"]);
+    has!(first, "did not confirm the key", "Alt+B", "Alt+K", "bloodline open");
+    assert!(!first.contains("Press Super+B"));
+    fs::write(d.root.join("binds"), json!([{"description":"Bloodline","key":"Y","modmask":64}]).to_string()).unwrap();
+    has!(d.good(&["setup", "--yes"]), "Press Super+Y");
+}
+
+#[test]
+fn routine_alert_survives_quiet_restart_and_a_failed_delivery() {
+    let d = Desk::new();
+    d.program(
+        "omarchy-notification-send",
+        r#"
+        case "$*" in *"Routine failed"*) ;; *) exit 0;; esac
+        mark=$BLOODLINE_ROOT
+        if [ ! -e "$mark/tried" ]; then touch "$mark/tried"; exit 1; fi
+        printf '%s\n' "$@" >"$mark/notice.part"
+        mv "$mark/notice.part" "$mark/notice"
+    "#,
+    );
+    let ws = |op: &str, arg: Value| -> Value { serde_json::from_str(&d.good(&["ws", op, &arg.to_string()])).unwrap() };
+    ws("desk.locked", json!({"locked":true}));
+    let r = ws("routine.put", json!({"name":"Check <b> & --exec","instructions":"test","schedule":"every hour","engine":"none"}));
+    ws("routine.run", json!({"id":r["id"]}));
+    let start = std::time::Instant::now();
+    while ws("routine.alerts", json!({}))[0]["kind"] != "failure" {
+        assert!(start.elapsed().as_secs() < 8);
+        pause(20)
+    }
+    // Lose the daemon while the desktop is quiet, as on a crash.
+    let pid = d.h.status()["pid"].as_i64().unwrap();
+    assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGKILL) }, 0);
+    // Its program is gone from /proc a moment before its socket is.
+    while Path::new(&format!("/proc/{pid}")).exists() {
+        assert!(start.elapsed().as_secs() < 10);
+        pause(20);
+    }
+    assert!(!d.root.join("tried").exists());
+    ws("desk.locked", json!({"locked":false}));
+    while !d.root.join("notice").exists() {
+        assert!(start.elapsed().as_secs() < 15);
+        pause(20)
+    }
+    let note = fs::read_to_string(d.root.join("notice")).unwrap();
+    has!(note, "Routine failed", "Check &lt;b&gt; &amp; --exec");
+    assert!(!note.lines().any(|s| s == "--exec"));
+    let db = rusqlite::Connection::open(d.h.dir.join("workspace.db")).unwrap();
+    while !db.query_row("SELECT EXISTS(SELECT 1 FROM desk WHERE name='alert-seq')", [], |r| r.get::<_, bool>(0)).unwrap() {
+        assert!(start.elapsed().as_secs() < 15);
+        pause(20)
+    }
+}

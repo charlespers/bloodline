@@ -1,6 +1,6 @@
 # bloodline
 
-Background browser sessions for coding agents, one per thread, on [Blood Browser](https://bloodbrowser.context.dev/). One small Rust program: a daemon that owns the browsers, and an MCP server and command line that talk to it. It never touches your own browser, screen or mouse.
+Background browser sessions for coding agents, one per thread, on [Blood Browser](https://bloodbrowser.context.dev/). One small Rust program: a daemon that owns the browsers, and an MCP server and command line that talk to it. The command-line browser runs separately. The optional panel works in your own Chrome.
 
 An agent's MCP server takes 0.9 MB and starts in a millisecond. Twenty threads can each open a local page, read it and click in 0.13 seconds together.
 
@@ -41,9 +41,23 @@ return snap({ find: "comments" })   // an outline with refs; after a plain snap(
 - **Idle threads cost nothing.** After 15 minutes, or sooner when memory is tight, a thread's cookies, storage, addresses and `state` go to disk and its pages close. The next call brings them back. `localStorage` is kept for sites a run ended on. Unsent form input and `sessionStorage` are lost.
 - **Runaway code hurts only itself.** Each run has a JavaScript engine of its own, with limits on time, memory and output. The time limit starts when a job does, not while it waits for a free place.
 
+## The panel
+
+`bloodline setup` adds a side panel to your own Chrome on Linux. It is made for [Omarchy](https://omarchy.org), where it also adds a key and an item in the bar. `bloodline setup --plan` shows every file first, and `bloodline setup --remove` takes all of it back.
+
+- **Tasks on plans you already pay for.** Claude Code, Codex, Grok and Antigravity, each through its own signed-in program. Several accounts of one tool are separate plans. bloodline never reads or copies their tokens. A task that hits a plan's limit waits for the reset or moves to another plan when you say so.
+- **The page beside it.** Ask about the open page, a selection, a table or several tabs. Hand it over, or let a task fill in a form that you then check.
+- **Questions in one place.** What tasks, routines and agents in your terminal want to know, answered from the panel, a notification, the terminal or a paired phone.
+- **Routines.** On a schedule, when a page changes, or from a webhook. They ask before they act.
+- **Memory you can read.** Notes and history on your disk, searched locally. You see and approve what is kept.
+
+Alt+B opens the panel, Alt+K searches everything. How it works, and every operation: [docs/WORKSPACE.md](docs/WORKSPACE.md).
+
 ## Your yes
 
 `await approve(button, "Publishes the campaign")` is for steps that act in your name. The agent fills everything in first. You then see its words, and apart from them what the page itself shows: the button, the address, what the fields hold, the amounts, and a picture with the button outlined. Bloodline presses the button if you say yes and the button, address, fields and amounts are still the same. The page waits for up to 12 hours.
+
+In Chrome it usually goes further: bloodline presses the button, stops the request before it leaves, and shows you that request. Yes sends it as it is, once. No drops it, and nothing else leaves that page until the agent opens another. The page itself has already seen the press, so it may look as if something was sent. Links, searches and pages with an open live connection are asked about before the press instead.
 
 You can answer in three places, and the first answer counts:
 
@@ -51,7 +65,9 @@ You can answer in three places, and the first answer counts:
 - **In the chat**, for Claude Code, also inside T3 Code, where it is an approval card. Not for Codex: with full access, T3 Code says yes for it without asking you.
 - **In a terminal**, with `bloodline approve`, for example over SSH.
 
-`"ask": ["my-command"]` in the config replaces the notification, for example to reach your phone. It gets the question as JSON in its last argument, and prints `yes` or `no`.
+`"ask": ["my-command"]` in the config replaces the notification, for example to reach your phone. It gets the question as JSON on its standard input, and prints `yes` or `no`.
+
+A session that acts in nobody's name works like any browser: its pages may search, filter and send. That ends for good once a saved login, one of your secrets or a no from you is in it, and it never applies to the panel's tasks and routines. From then on what a page sends by itself is refused, and the agent is told to use `approve`.
 
 In a session with a saved login, buttons called Post, Send, Pay, Delete and the like work only this way. It goes by their English names, so it catches a hasty agent and not a determined one. `"guard": false` turns it off.
 
@@ -61,7 +77,9 @@ When a page wants you to sign in, the agent calls `await signIn("github")`. You 
 
 Sites renew their cookies as they are used. What one thread is given goes back to the saved login, and the others take it over on their next run, so it lasts as long as the site allows. A thread that ends up on a sign-in page keeps that to itself and tells the agent to ask you.
 
-The cookies are kept in a file only your user can read. They are not encrypted, and any agent running as you can use them.
+Before the first one, run `bloodline ws login.protect`. It makes a key in your keyring, and sign-ins are encrypted with it from then on. Without it, the cookies of ordinary sessions stay in memory and last as long as the daemon. After a restart or a screen lock, `bloodline ws login.unlock` opens them. Any agent of yours can use a saved sign-in, on its own site. The values of its long cookies are taken out of what the agent gets back.
+
+A site can look signed out and prompt a renewal after you let a task use the account. Check the site and who is waiting. Only the names on the final card can continue from that answer. Replacing the account elsewhere does not answer it. This does not restrict separate agents that can already use your saved logins.
 
 Secrets are filled in on one exact site and removed from output. Configure them in `~/.config/bloodline/config.json`:
 
@@ -84,6 +102,16 @@ The other settings, with their defaults, are at the top of [src/paths.rs](src/pa
 
 ## Limits
 
+- **What can't be promised.** Any other program that runs as you can read your files, answer a question in your place with `bloodline ws`, and use the sign-ins while they are unlocked. So can an agent with a shell. The questions guard against mistakes and against pages, not against a program you started.
+- **Use Run it there only between machines you trust.** Update both ends together. Earlier versions of `bloodline far` gave the whole front socket. The pipe now accepts only receiver operations, including staging files, using your plan, scheduling work and answering questions on received jobs. It is not an account boundary. Normal SSH also gives a shell. Check the SSH host key. A remote machine can lie about its identity, results, pictures, requests and whether it stopped. Verify important work separately. Restoring a backup disconnects old jobs. A live database copy can duplicate a machine and its schedules.
+- **A site decides what a request does.** You see the request as it leaves. A page can still say something to its own server by loading a script, or by a GET before any press. For a link you see where it leads, not where the site sends you on from there. A session that isn't signed in may send without a question.
+- A page can learn something from which of its controls a task uses. So only the first four choices per message (a click, a value filled in, an option picked from a list, a page read again) may cause traffic, and the first twenty scrolls down a list. After that the page works offline, and only a lone link or button still leads on. A hostile page you named could still learn a few letters of what the task knows. Typing words that aren't in your message closes the page at once, and so does any step under a saved sign-in. Live pickers may stop then. Finish those in Chrome. Sites can tell which pages load, when and in what order. Site access allows other addresses there. Full access allows other sites too. Keep private work separate.
+- Find searches open tabs locally after three characters. Disconnect pages to stop text scans. Tab names, Chrome history and saved pages are separate. To start work from a search miss, choose New task explicitly.
+- Forget cancels pending panel retries and clears copies when Chrome reconnects. Unsaved drafts stay. It cannot recall a message already delivered, erase other programs’ files, or guarantee deletion from browser sessions, disk remnants or backups.
+- When you take a page over, what it sends in the five seconds after your click or key goes out without a question.
+- Headless Chrome has no WebRTC, WebTransport or background fetch, because nothing could hold what they send. Calls don't work in it.
+- While a notification is up, other users of the computer can read its one line in the list of programs.
+- When you hand a page to an idle Codex in a terminal, your sentence passes through `codex queue`, so for a moment other users of the computer can read it in the list of programs. The page isn’t in it. The text of a long page is a file for up to a day.
 - **This is not a sandbox.** It keeps honest agents out of each other's way. An agent with a shell can read these files, and page code could be hostile: Blood Browser is pre-alpha, unaudited, and says its processes are not a security boundary. Use Chrome for accounts that matter.
 - `page` has the common part of Playwright, not all of it. A missing method says what there is instead. There is no `route`, download or frame API.
 - An outline gives refs to links, buttons and fields. Click plain text that acts as a button with `page.getByText()`.
@@ -96,7 +124,7 @@ The other settings, with their defaults, are at the top of [src/paths.rs](src/pa
 
 ## Development
 
-`cargo test` takes about five seconds and uses its own daemons, not yours. `cargo bench` measures what an agent waits for and what the machine pays. After installing a new build of the same version, run `bloodline stop`; the next call starts it.
+`cargo test` takes a few minutes and uses its own daemons, not yours. On Linux with `bwrap` it can't reach your desktop, so it raises no notifications. `cargo bench` measures what an agent waits for and what the machine pays. After installing a new build of the same version, run `bloodline stop`; the next call starts it.
 
 | File | Holds |
 | --- | --- |

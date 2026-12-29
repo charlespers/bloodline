@@ -1,237 +1,469 @@
-//! Questions only the user can answer. An agent can't answer them with a tool: they show on the desktop, in the chat of an app that
-//! puts such questions to its user, and in `bloodline approve`. The first answer counts.
-use crate::jobs::now;
+//! Desktop, terminal and chat views of the same questions. Only delivery handles live here.
 use crate::paths::{self, Result};
-use serde::Serialize;
+use crate::workspace::{
+    Caller, Workspace,
+    parts::{
+        asks::{self, Ask, Choice, Kind},
+        blobs,
+    },
+};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use std::{fs, thread};
 
-/// Then nobody is coming.
 pub const LONGEST: Duration = Duration::from_secs(12 * 3600);
-
-#[derive(Serialize, Clone)]
-pub struct Card {
-    pub title: String,
-    pub text: String,
-    pub yes: String,
-    pub no: String,
-    pub picture: Option<PathBuf>,
-}
-struct Open {
-    id: String,
-    job: String,
-    since: f64,
-    card: Card,
-    answer: mpsc::Sender<bool>,
-    /// The request in each chat that shows it.
-    shown: Vec<(u64, String)>,
-}
 pub type Out = Arc<Mutex<UnixStream>>;
+
+pub fn card(kind: Kind, title: &str, words: &str, yes: &str) -> Ask {
+    let choices = [("yes", yes), ("no", "No")].map(|(key, label)| Choice { key: key.into(), label: label.into(), danger: false }).into();
+    Ask { kind, title: title.into(), words: words.into(), choices, ..Default::default() }
+}
+
+fn plain(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        // The same as the panel and the phone point out.
+        if c.is_control()
+            || matches!(c, '\u{ad}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}' | '\u{e0000}'..='\u{e007f}')
+        {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c)
+        }
+    }
+    out
+}
+fn view(q: &Value) -> Value {
+    let mut text = plain(q["words"].as_str().unwrap_or_default());
+    if q["kind"] == "act" {
+        text.insert_str(0, "The agent says: ");
+    }
+    for (i, pair) in q["facts"].as_array().into_iter().flatten().enumerate() {
+        text += &format!("\n{}: {}", plain(pair[0].as_str().unwrap_or_default()), plain(pair[1].as_str().unwrap_or_default()));
+        for mark in q["marks"].as_array().into_iter().flatten().filter(|m| m["fact"] == i) {
+            text += &format!("  [{}]", plain(mark["why"].as_str().unwrap_or_default()));
+        }
+    }
+    let picture = q["picture"].as_str().and_then(|id| blobs::path(id).ok()).map(|file| {
+        if q["job"].is_null() {
+            return file;
+        }
+        let dir = paths::state().join("asks");
+        let path = dir.join(q["id"].as_str().unwrap()).with_extension("png");
+        let _ = paths::private_dir(&dir);
+        let _ = fs::hard_link(file, &path);
+        path
+    });
+    let label = |k: &str| q["choices"].as_array()?.iter().find(|c| c["key"] == k)?["label"].as_str().map(plain);
+    json!({"id":q["id"],"hash":q["hash"],"job":q["job"],"choices":q["choices"],"default":q["default"],"card":{"title":plain(q["title"].as_str().unwrap_or_default()),"text":text,
+        "yes":label("yes"),"no":label("no"),"picture":picture}})
+}
+/// What it asks, in one line, as the panel puts it: a command by its words, a message with whom it goes to.
+fn headline(q: &Value) -> String {
+    let fact = |name: &str| q["facts"].as_array()?.iter().find(|f| f[0] == name)?[1].as_str().map(plain);
+    let title = plain(q["title"].as_str().unwrap_or_default());
+    let short = |s: String| if s.chars().count() > 120 { s.chars().take(119).chain(['…']).collect() } else { s };
+    match (fact("Command"), fact("Request.to")) {
+        (Some(command), _) if q["kind"] == "act" => format!("Run {}", short(command)),
+        (_, Some(to)) => format!("{title} To {}", short(to)),
+        _ => title,
+    }
+}
+fn open(ws: &Arc<Workspace>) -> Vec<Value> {
+    ws.call(Caller::Front, "ask.list", json!({})).ok().and_then(|q| q.as_array().cloned()).unwrap_or_default()
+}
 struct Chat {
-    number: u64,
     jobs: Vec<String>,
     out: Out,
+    // Job, question and request ids. Never re-elicit after a chat declines to show it.
+    shown: Vec<(String, String, String)>,
 }
-#[derive(Default)]
-struct All {
-    open: Vec<Open>,
-    chats: Vec<Chat>,
-    last: u64,
-}
-#[derive(Default)]
-pub struct Asks(Mutex<All>);
-
 fn send(out: &Out, message: Value) {
     let _ = out.lock().unwrap().write_all((message.to_string() + "\n").as_bytes());
 }
-fn show(open: &mut Open, chat: &Chat) {
-    let request = format!("ask-{}", paths::random());
-    let c = &open.card;
-    let picture = c.picture.as_ref().map(|p| format!("\n\nPicture: {}", p.display())).unwrap_or_default();
-    // The number keeps "always allow" in a chat from answering another question with the same words.
-    let message = format!("{}\n\n{}{picture}\n\nApprove means \"{}\". Request {}", c.title, c.text, c.yes, open.id);
-    let schema = json!({ "type": "object", "properties": {} });
-    let params = json!({ "message": message, "requestedSchema": schema });
-    send(&chat.out, json!({ "jsonrpc": "2.0", "id": request, "method": "elicitation/create", "params": params }));
-    open.shown.push((chat.number, request));
-}
-fn withdraw(chats: &[Chat], number: u64, request: &str) {
-    if let Some(chat) = chats.iter().find(|c| c.number == number) {
-        let params = json!({ "requestId": request, "reason": "It was answered elsewhere, or is no longer needed." });
-        send(&chat.out, json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": params }));
+impl Chat {
+    fn show(&mut self, q: &Value) {
+        let Some(job) = q["job"].as_str() else { return };
+        let id = q["id"].as_str().unwrap();
+        if !self.jobs.iter().any(|j| j == job) || self.shown.iter().any(|(_, i, _)| i == id) {
+            return;
+        }
+        let request = format!("ask-{}", paths::random());
+        let c = &view(q)["card"];
+        let picture = c["picture"].as_str().map(|p| format!("\n\nPicture: {p}")).unwrap_or_default();
+        let field = |k: &str| c[k].as_str().unwrap_or_default();
+        let message = format!("{}\n\n{}{picture}\n\nApprove means \"{}\". Request {id}", field("title"), field("text"), field("yes"));
+        let params = json!({"message":message,"requestedSchema":{"type":"object","properties":{}}});
+        send(&self.out, json!({"jsonrpc":"2.0","id":request,"method":"elicitation/create","params":params}));
+        self.shown.push((job.into(), id.into(), request));
     }
-}
-
-/// While it lives, questions of these jobs show in the chat behind this connection.
-pub struct InChat<'a>(&'a Asks, u64);
-impl Drop for InChat<'_> {
-    fn drop(&mut self) {
-        let mut all = self.0.0.lock().unwrap();
-        let All { open, chats, .. } = &mut *all;
-        for ask in open {
-            for (number, request) in ask.shown.extract_if(.., |(number, _)| *number == self.1) {
-                withdraw(chats, number, &request)
+    fn withdraw(&mut self, id: Option<&str>) {
+        for (_, _, request) in self.shown.extract_if(.., |(_, i, _)| id.is_none_or(|id| id == i)) {
+            if !request.is_empty() {
+                let params = json!({"requestId":request,"reason":"It was answered elsewhere, or is no longer needed."});
+                send(&self.out, json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":params}));
             }
         }
-        chats.retain(|c| c.number != self.1);
+    }
+}
+pub struct InChat<'a>(&'a Asks, Arc<Mutex<Chat>>);
+impl Drop for InChat<'_> {
+    fn drop(&mut self) {
+        self.0.chats.lock().unwrap().retain(|c| !Arc::ptr_eq(c, &self.1));
+        self.1.lock().unwrap().withdraw(None);
     }
 }
 
+pub struct Asks {
+    pub ws: Arc<Workspace>,
+    chats: Mutex<Vec<Arc<Mutex<Chat>>>>,
+    desk: mpsc::Sender<Signal>,
+}
 impl Asks {
+    pub fn new(ws: Arc<Workspace>) -> Self {
+        let (desk, rx) = mpsc::channel();
+        let (on, tx) = (ws.clone(), desk.clone());
+        thread::spawn(move || desktop(on, tx, rx));
+        Self { ws, chats: Mutex::default(), desk }
+    }
+    pub fn changed(&self) {
+        let _ = self.desk.send(Signal::Change);
+    }
     pub fn in_chat(&self, jobs: Vec<String>, out: &Out) -> InChat<'_> {
-        let mut all = self.0.lock().unwrap();
-        all.last += 1;
-        let chat = Chat { number: all.last, jobs, out: out.clone() };
-        all.open.iter_mut().filter(|a| chat.jobs.contains(&a.job)).for_each(|ask| show(ask, &chat));
-        let number = chat.number;
-        all.chats.push(chat);
-        InChat(self, number)
+        let chat = Arc::new(Mutex::new(Chat { jobs, out: out.clone(), shown: vec![] }));
+        self.chats.lock().unwrap().push(chat.clone());
+        let mut c = chat.lock().unwrap();
+        for q in open(&self.ws) {
+            c.show(&q)
+        }
+        drop(c);
+        InChat(self, chat)
     }
-    /// Whether a chat shows a question of this job right now.
     pub fn shows(&self, job: &str) -> bool {
-        self.0.lock().unwrap().open.iter().any(|a| a.job == job && !a.shown.is_empty())
+        self.chats.lock().unwrap().iter().any(|c| c.lock().unwrap().shown.iter().any(|(j, _, r)| j == job && !r.is_empty()))
     }
-    /// An answer from a chat. One that can't show questions says "cancel", which leaves the other ways open.
     pub fn heard(&self, request: &str, result: &Value) {
-        let mut all = self.0.lock().unwrap();
-        for ask in &mut all.open {
-            let had = ask.shown.len();
-            ask.shown.retain(|(_, r)| r != request);
-            if ask.shown.len() < had && ["accept", "decline"].iter().any(|a| result["action"] == *a) {
-                let _ = ask.answer.send(result["action"] == "accept");
+        if request.is_empty() {
+            return;
+        }
+        for chat in self.chats.lock().unwrap().clone() {
+            let mut chat = chat.lock().unwrap();
+            if let Some((_, id, r)) = chat.shown.iter_mut().find(|(_, _, r)| r == request) {
+                r.clear();
+                if matches!(result["action"].as_str(), Some("accept" | "decline")) {
+                    let _ = self.elicited(id, result["action"] == "accept");
+                }
+                return;
             }
         }
     }
     pub fn list(&self) -> Value {
-        let all = self.0.lock().unwrap();
-        all.open.iter().map(|a| json!({ "id": a.id, "job": a.job, "seconds": (now() - a.since) as u64, "card": a.card })).collect()
+        open(&self.ws).iter().filter(|q| q["job"].is_string() || q["kind"] == "question").map(view).collect()
     }
-    pub fn answer(&self, id: &str, yes: bool) -> Result<()> {
-        let all = self.0.lock().unwrap();
-        let ask = all.open.iter().find(|a| a.id == id).ok_or("That question is no longer open.")?;
-        ask.answer.send(yes).map_err(|_| "That question is no longer open.".into())
+    // The agent socket also carries arbitrary MCP methods. The terminal
+    // now answers on bloodline.front with the hash it actually displayed.
+    pub fn answer(&self, _id: &str, _yes: bool) -> Result<()> {
+        Err("Only the user can answer. Use bloodline approve.".into())
     }
-    /// None when `over` came true, or nobody answered.
-    pub fn ask(&self, job: &str, mut card: Card, picture: Option<Vec<u8>>, over: impl Fn() -> bool) -> Option<bool> {
-        let id = format!("q{}", &paths::random()[..8]);
-        let dir = paths::state().join("asks");
-        if let Some(data) = picture {
-            let file = dir.join(&id).with_extension("png");
-            card.picture = paths::private_dir(&dir).and_then(|_| paths::write_private(&file, &data)).ok().map(|_| file);
+    fn elicited(&self, id: &str, yes: bool) -> Result<()> {
+        let q = self.ws.call(Caller::Front, "ask.get", json!({"id":id})).map_err(|e| e.message)?;
+        if !q["job"].is_string() {
+            return Err("Review this question in the panel.".into());
         }
-        let (answer, answers) = mpsc::channel();
-        {
-            let mut all = self.0.lock().unwrap();
-            let All { open, chats, .. } = &mut *all;
-            let mut ask = Open { id: id.clone(), job: job.into(), since: now(), card: card.clone(), answer: answer.clone(), shown: vec![] };
-            chats.iter().filter(|c| c.jobs.iter().any(|j| j == job)).for_each(|chat| show(&mut ask, chat));
-            open.push(ask);
+        answer(&self.ws, &q, if yes { "yes" } else { "no" })
+    }
+    pub fn ask(&self, thread: &str, job: &str, q: Ask, picture: Option<Vec<u8>>, over: impl Fn() -> bool) -> Option<bool> {
+        self.question(thread, job, q, picture, over).map(|(_, a)| a.choice == "yes")
+    }
+    pub fn question(
+        &self,
+        thread: &str,
+        job: &str,
+        mut q: Ask,
+        picture: Option<Vec<u8>>,
+        over: impl Fn() -> bool,
+    ) -> Option<(String, asks::Answer)> {
+        if crate::workspace::parts::logins::refusals::muted(thread, q.kind) {
+            return None;
         }
-        let end = Instant::now() + LONGEST;
-        let said = thread::scope(|s| {
-            let (closed, close) = mpsc::channel::<()>();
-            let on = &card;
-            s.spawn(move || desktop(on, &answer, &close));
-            let mut said = None;
-            while said.is_none() && !over() && Instant::now() < end {
-                said = answers.recv_timeout(Duration::from_millis(100)).ok();
-            }
-            drop(closed);
-            said
+        q.source = format!("thread:{thread}");
+        q.job = Some(job.into());
+        if let Some(bytes) = picture {
+            q.picture = Some(blobs::keep(&self.ws, "image/png", "Before.png", &bytes, false).ok()?);
+        }
+        let id = asks::open(&self.ws, q).ok()?;
+        let q = self.ws.call(Caller::Front, "ask.get", json!({"id":id})).ok()?;
+        if q["state"] != "open" {
+            return asks::wait(&self.ws, &id, over).map(|a| (id, a));
+        }
+        let card = view(&q);
+        for chat in self.chats.lock().unwrap().clone() {
+            chat.lock().unwrap().show(&q)
+        }
+        let own = paths::config().map(|c| c.ask).unwrap_or_default();
+        let mut child = own.split_first().and_then(|(program, args)| {
+            let mut command = unblocked(program);
+            command.args(args);
+            let (ws, q) = (self.ws.clone(), q.clone());
+            // Not as an argument: those can be read by every user of the machine.
+            listen(command, Some(card["card"].to_string()), None, move |s| {
+                if matches!(s.as_str(), "yes" | "no") {
+                    let _ = answer(&ws, &q, &s);
+                }
+            })
         });
-        let mut all = self.0.lock().unwrap();
-        let All { open, chats, .. } = &mut *all;
-        for ask in open.extract_if(.., |a| a.id == id) {
-            ask.shown.iter().for_each(|(number, request)| withdraw(chats, *number, request))
+        let said = asks::wait(&self.ws, &id, over);
+        if let Some(child) = child.take() {
+            stop(child)
         }
-        drop(all);
-        if let Some(file) = &card.picture {
+        for chat in self.chats.lock().unwrap().clone() {
+            chat.lock().unwrap().withdraw(Some(&id))
+        }
+        if let Some(file) = card["card"]["picture"].as_str() {
             let _ = fs::remove_file(file);
         }
-        said
+        said.map(|a| (id, a))
+    }
+}
+fn answer(ws: &Arc<Workspace>, q: &Value, choice: &str) -> Result<()> {
+    ws.call(Caller::Front, "ask.answer", json!({"id":q["id"],"hash":q["hash"],"choice":choice})).map(drop).map_err(|e| e.message)
+}
+
+enum Signal {
+    Change,
+    Number(u64, u32),
+    Said(u64, String),
+}
+fn desktop(ws: Arc<Workspace>, tx: mpsc::Sender<Signal>, rx: mpsc::Receiver<Signal>) {
+    let mut generation = 0;
+    let mut number = None;
+    let mut shown = None;
+    let mut child = None;
+    let mut q = Value::Null;
+    let mut retry = None;
+    loop {
+        match retry.map_or_else(|| rx.recv().ok(), |after| rx.recv_timeout(after).ok()) {
+            Some(Signal::Number(n, id)) => {
+                if generation == n {
+                    number = Some(id);
+                }
+                continue;
+            }
+            Some(Signal::Said(n, _)) if n != generation => continue,
+            Some(Signal::Said(_, s)) => {
+                number = None;
+                shown = None;
+                if let Some(c) = child.take() {
+                    stop(c)
+                }
+                if s == "review" || s == "default" {
+                    thread::spawn(review);
+                } else if s == "no" {
+                    let _ = answer(&ws, &q, &s);
+                }
+                // Expiry, dismissal and a desktop that is not running are not answers.
+                retry = Some(Duration::from_secs(4));
+                continue;
+            }
+            _ => {}
+        }
+        let mut all = open(&ws);
+        if paths::config().is_ok_and(|c| !c.ask.is_empty()) {
+            all.retain(|q| q["job"].is_null());
+        }
+        let state = ws.call(Caller::Front, "desk.state", json!({}));
+        let quiet = state.as_ref().is_ok_and(|s| s["quiet"] == true);
+        retry = (!all.is_empty() && state.is_ok()).then_some(Duration::from_secs(2));
+        if quiet || all.is_empty() {
+            if let Some(c) = child.take() {
+                stop(c);
+            }
+            // Not every notify-send takes its notification along when it ends, and this one stays until somebody does.
+            if let Some(id) = number.take() {
+                take_back(id);
+            }
+            generation += 1;
+            shown = None;
+            continue;
+        }
+        let summary = (all[0]["hash"].clone(), all.len());
+        if shown.as_ref() == Some(&summary) {
+            continue;
+        }
+        shown = Some(summary);
+        generation += 1;
+        if let Some(c) = child.take() {
+            stop(c)
+        }
+        let count = format!("{} waiting", all.len());
+        q = all.remove(0);
+        // Some notify-send versions buffer --print-id until the action arrives.
+        let mut command = if let Some(buf) = paths::which("stdbuf") {
+            let mut c = unblocked(buf);
+            c.args(["-oL", "notify-send"]);
+            c
+        } else {
+            unblocked("notify-send")
+        };
+        if let Some(id) = number.take() {
+            command.arg(format!("--replace-id={id}"));
+        }
+        command.args(["--print-id", "--app-name=bloodline", "--expire-time=0", "--action=default=Review", "--action=review=Review"]);
+        if q["choices"].as_array().is_some_and(|a| a.iter().any(|c| c["key"] == "no" && c["danger"] == false)) {
+            command.arg("--action=no=No");
+        }
+        let title = headline(&q).replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+        command.args(["--", &count, &title]);
+        let tx = tx.clone();
+        child = listen(command, None, Some((tx.clone(), generation)), move |line| {
+            let _ = tx.send(Signal::Said(generation, line));
+        });
+        if child.is_none() {
+            shown = None;
+            retry = Some(Duration::from_secs(10));
+        }
     }
 }
 
-/// Asks with a notification, or with the user's own command, until there is an answer or `close` closes.
-fn desktop(card: &Card, answer: &mpsc::Sender<bool>, close: &mpsc::Receiver<()>) {
-    let own = paths::config().map(|c| c.ask).unwrap_or_default();
-    loop {
-        let mut command = match own.split_first() {
-            Some((program, args)) => {
-                let mut command = unblocked(program);
-                command.args(args).arg(json!(card).to_string());
-                command
-            }
-            None => {
-                let Some(notify) = paths::which("notify-send") else { return };
-                let plain = |t: &str| t.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-                let mut command = unblocked(notify);
-                command.args(["--app-name=bloodline", "--urgency=critical", "--expire-time=0"]);
-                command.arg(format!("--action=yes={}", card.yes)).arg(format!("--action=no={}", card.no));
-                if let Some(picture) = &card.picture {
-                    command.arg("--action=look=Look").arg(format!("--icon={}", picture.display()));
-                }
-                command.arg("--").arg(&card.title).arg(plain(&card.text));
-                command
-            }
-        };
-        match said(&mut command, close).as_deref() {
-            Some(said @ ("yes" | "no")) => {
-                let _ = answer.send(said == "yes");
-                return;
-            }
-            Some("look") => {
-                // It opens because the user asked for it. The question then comes back.
-                if let (Some(open), Some(picture)) = (paths::which("xdg-open").or_else(|| paths::which("open")), &card.picture) {
-                    let mut open = unblocked(open);
-                    let quiet = open.arg(picture).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
-                    if let Ok(mut child) = quiet {
-                        thread::spawn(move || child.wait());
-                    }
-                }
-            }
-            _ => return,
-        }
+fn take_back(id: u32) {
+    let mut c = unblocked("busctl");
+    c.args(["--user", "call", "org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications"]);
+    c.args(["CloseNotification", "u", &id.to_string()]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    if let Ok(mut child) = c.spawn() {
+        thread::spawn(move || child.wait());
     }
 }
-/// The daemon takes SIGINT and SIGTERM in one thread and blocks them elsewhere, which what it starts would inherit.
+
+fn review() {
+    let run = |mut c: Command| c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    if let Ok(config) = paths::config()
+        && let Some((program, args)) = config.review.split_first()
+    {
+        let mut c = unblocked(program);
+        c.args(args);
+        if run(c) {
+            return;
+        }
+    }
+    in_terminal(&["approve"]);
+}
+/// Opens one of his terminals with this program in it, and waits until that has ended or gone its own way.
+pub fn in_terminal(words: &[&str]) -> bool {
+    let run = |mut c: Command| c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    let Ok(bin) = std::env::current_exe() else { return false };
+    for terminal in ["xdg-terminal-exec", "x-terminal-emulator", "ghostty", "alacritty", "kitty"] {
+        if let Some(path) = paths::which(terminal) {
+            let mut c = unblocked(path);
+            if !matches!(terminal, "xdg-terminal-exec" | "kitty") {
+                c.arg("-e");
+            }
+            c.arg(&bin).args(words);
+            if run(c) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn listen(
+    mut command: Command,
+    input: Option<String>,
+    number: Option<(mpsc::Sender<Signal>, u64)>,
+    send: impl FnOnce(String) + Send + 'static,
+) -> Option<Child> {
+    // A killed daemon cannot take its old notifications back itself.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        command.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGINT);
+            Ok(())
+        });
+    }
+    let stdin = if input.is_some() { Stdio::piped() } else { Stdio::null() };
+    let mut c = command.process_group(0).stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    if let (Some(text), Some(mut to)) = (input, c.stdin.take()) {
+        thread::spawn(move || to.write_all(text.as_bytes()));
+    }
+    let output = c.stdout.take()?;
+    thread::spawn(move || {
+        let mut line = String::new();
+        let mut reader = BufReader::new(output);
+        let _ = reader.read_line(&mut line);
+        if let Some((tx, n)) = number
+            && let Ok(id) = line.trim().parse()
+        {
+            let _ = tx.send(Signal::Number(n, id));
+            line.clear();
+            let _ = reader.read_line(&mut line);
+        }
+        send(line.trim().into())
+    });
+    Some(c)
+}
+fn stop(mut child: Child) {
+    let group = -(child.id() as i32);
+    unsafe { libc::kill(group, libc::SIGINT) };
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(300));
+        unsafe { libc::kill(group, libc::SIGKILL) };
+        let _ = child.wait();
+    });
+}
 fn unblocked(program: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut command = Command::new(program);
     unsafe {
         command.pre_exec(|| {
             let mut none = std::mem::zeroed();
             libc::sigemptyset(&mut none);
+            // A background launcher may have ignored SIGINT as well as blocked it.
+            libc::signal(libc::SIGINT, libc::SIG_DFL);
             libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
             Ok(())
         })
     };
     command
 }
-/// The first line a command prints. When `close` closes it is interrupted, on which notify-send takes its notification back.
-fn said(command: &mut Command, close: &mpsc::Receiver<()>) -> Option<String> {
-    let mut child = command.process_group(0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
-    let mut lines = BufReader::new(child.stdout.take()?).lines();
-    let group = -(child.id() as i32);
-    let (heard, hear) = mpsc::channel();
-    thread::spawn(move || heard.send(lines.next().and_then(|l| l.ok())));
-    let line = loop {
-        if let Ok(line) = hear.recv_timeout(Duration::from_millis(100)) {
-            break line;
+
+/// A terminal can also be the fallback when the deck isn't installed.
+/// Don't carry a key typed on an earlier question into a new approval.
+pub fn pick(q: &Value) -> Result<Option<String>> {
+    let choices = q["choices"].as_array().ok_or("Open this question in the panel.")?;
+    let yes = q["card"]["yes"].as_str();
+    let binary = choices.len() == 2 && yes.is_some() && q["card"]["no"].is_string();
+    if !binary {
+        for (i, c) in choices.iter().enumerate() {
+            println!("{}. {}", i + 1, plain(c["label"].as_str().unwrap_or_default()));
         }
-        if close.try_recv() == Err(mpsc::TryRecvError::Disconnected) {
-            unsafe { libc::kill(group, libc::SIGINT) };
-            thread::sleep(Duration::from_millis(300));
-            unsafe { libc::kill(group, libc::SIGKILL) };
-            break None;
+        if let Some(choice) = q["default"]["choice"].as_str() {
+            println!("If unanswered: {} at {} (Unix time).", plain(choice), q["default"]["at"]);
         }
-    };
-    let _ = child.wait();
-    line.map(|l| l.trim().to_string())
+    }
+    thread::sleep(Duration::from_millis(400));
+    unsafe {
+        libc::tcflush(0, libc::TCIFLUSH);
+    }
+    if binary {
+        print!("{}? [y/n, Enter to leave it open] ", yes.unwrap_or_default())
+    } else {
+        print!("Choose a number, or Enter to leave it open: ")
+    }
+    let _ = std::io::stdout().flush();
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
+    Ok(if binary {
+        match line.trim().to_lowercase().as_str() {
+            "y" | "yes" => Some("yes".into()),
+            "n" | "no" => Some("no".into()),
+            _ => None,
+        }
+    } else {
+        line.trim().parse::<usize>().ok().and_then(|n| choices.get(n.checked_sub(1)?)?["key"].as_str().map(String::from))
+    })
 }

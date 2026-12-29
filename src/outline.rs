@@ -185,7 +185,9 @@ impl Outline<'_> {
             }
             return;
         }
-        let usable = USABLE.contains(&role.as_ref());
+        // Chrome exposes the internals as spinbuttons, but fill needs the input.
+        let picker = matches!(role.as_ref(), "Date" | "DateTime" | "InputTime" | "ColorWell");
+        let usable = picker || USABLE.contains(&role.as_ref());
         if !usable && !LANDMARKS.contains(&role.as_ref()) || (role.starts_with("im") && name.is_empty()) {
             return self.children(n, depth, out);
         }
@@ -223,6 +225,9 @@ impl Outline<'_> {
         }
         let at = out.len();
         out.push(line);
+        if picker {
+            return;
+        }
         self.children(n, depth + 1, out);
         // A name made of the content says it already.
         if !name.is_empty() && (usable || role == "heading") {
@@ -264,6 +269,7 @@ pub fn find(lines: &[String], text: &str) -> Vec<String> {
     let indent = |l: &str| l.len() - l.trim_start().len();
     let text = text.to_lowercase();
     let mut keep = vec![false; lines.len()];
+    let several = lines.iter().filter(|l| l.contains(" [e") && l.to_lowercase().contains(&text)).take(2).count() > 1;
     for (i, line) in lines.iter().enumerate() {
         if !line.to_lowercase().contains(&text) {
             continue;
@@ -275,6 +281,17 @@ pub fn find(lines: &[String], text: &str) -> Vec<String> {
                 break;
             }
             if indent(&lines[j]) < depth {
+                if several && line.contains(" [e") && matches!(lines[j].trim(), "row" | "listitem" | "article") {
+                    for k in j + 1..lines.len() {
+                        if indent(&lines[k]) <= indent(&lines[j]) {
+                            break;
+                        }
+                        if lines[k].trim_start().starts_with("\" ") {
+                            keep[k] = true;
+                            break;
+                        }
+                    }
+                }
                 if keep[j] {
                     break;
                 }
@@ -282,6 +299,12 @@ pub fn find(lines: &[String], text: &str) -> Vec<String> {
                 depth = indent(&lines[j])
             }
         }
+    }
+    if !keep.contains(&true)
+        && let Some(role) = text.strip_suffix('s')
+        && USABLE.contains(&role)
+    {
+        return find(lines, role);
     }
     // An ancestor that says only "row" is no help.
     let says = |l: &str| l.trim().contains(' ') || l.to_lowercase().contains(&text);

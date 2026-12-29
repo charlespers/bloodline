@@ -6,15 +6,16 @@ use crate::mcp;
 use crate::paths::{self, Result};
 use crate::script::{self, Outcome, Picture, Script};
 use crate::session::{Engines, Session};
+use crate::workspace::Workspace;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, Once, mpsc};
 use std::time::{Duration, Instant, SystemTime};
-use std::{fs, mem, process, thread};
+use std::{env, fs, mem, process, thread};
 
 struct Thread {
     session: Mutex<Session>,
@@ -26,6 +27,7 @@ pub struct Daemon {
     threads: Mutex<HashMap<String, Arc<Thread>>>,
     jobs: Mutex<HashMap<String, Arc<Job>>>,
     pub asks: Arc<Asks>,
+    pub workspace: Arc<Workspace>,
     background: Slots,
     reading: Slots,
     pages: Mutex<HashMap<String, (Instant, Arc<Read>)>>,
@@ -33,6 +35,8 @@ pub struct Daemon {
     leaving: AtomicBool,
     left: Once,
     nudge: mpsc::Sender<()>,
+    /// Threads whose page he has in his own hands. Their agents wait.
+    pub(crate) hands: Mutex<HashSet<String>>,
 }
 /// Tool calls under way, and when the last one came.
 struct Calls {
@@ -83,9 +87,10 @@ struct ReadArgs {
     offset: usize,
     max: Option<usize>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct SessionArgs {
+    action: Option<String>,
     engine: Option<String>,
     login: Option<String>,
     read_only: Option<bool>,
@@ -94,6 +99,29 @@ struct SessionArgs {
 }
 
 impl Daemon {
+    fn with(workspace: Arc<Workspace>) -> (Arc<Daemon>, mpsc::Receiver<()>) {
+        let (nudge, nudges) = mpsc::channel();
+        let daemon = Daemon {
+            engines: Engines::default(),
+            threads: Mutex::default(),
+            jobs: Mutex::default(),
+            asks: Arc::new(Asks::new(workspace.clone())),
+            workspace,
+            background: Slots::default(),
+            reading: Slots::default(),
+            pages: Mutex::default(),
+            calls: Mutex::new(Calls { open: 0, last: Instant::now() }),
+            leaving: AtomicBool::new(false),
+            left: Once::new(),
+            nudge,
+            hands: Mutex::default(),
+        };
+        (Arc::new(daemon), nudges)
+    }
+    #[cfg(test)]
+    pub fn of(workspace: Arc<Workspace>) -> Arc<Daemon> {
+        Daemon::with(workspace).0
+    }
     /// `chat` is there when the caller's app puts questions to its user.
     pub fn tool(self: &Arc<Self>, name: &str, args: Value, thread: &str, chat: Option<&Out>) -> Result<Answer> {
         {
@@ -113,11 +141,14 @@ impl Daemon {
             serde_json::from_value(args).map_err(|e| e.to_string())
         }
         match name {
-            "run" => self.run(thread, parse(args)?, chat),
+            _ if name != "job" && crate::workspace::parts::asks::paused() => Err("Agents are paused.".into()),
+            "run" | "exec" => self.run(thread, parse(args)?, chat),
             "job" => self.job(thread, parse(args)?, chat),
-            "read" => self.read(thread, parse(args)?),
-            "session" => self.session(thread, parse(args)?),
-            _ => Err(format!("Unknown tool: {name}")),
+            "read" if args.get("action").is_none() => self.read(thread, parse(args)?),
+            "session" if args.get("action").is_none() || matches!(args["action"].as_str(), Some("stop" | "resume")) => {
+                self.session(thread, parse(args)?)
+            }
+            _ => mcp::control(self, name, args, thread),
         }
     }
     fn thread(&self, key: &str) -> Arc<Thread> {
@@ -128,8 +159,84 @@ impl Daemon {
         *thread.used.lock().unwrap() = Instant::now();
         thread.clone()
     }
-    fn jobs_of(&self, key: &str) -> Vec<Arc<Job>> {
+    pub(crate) fn jobs_of(&self, key: &str) -> Vec<Arc<Job>> {
         self.jobs.lock().unwrap().values().filter(|j| j.thread == key).cloned().collect()
+    }
+
+    // ---- what he looks at
+    /// The page a thread works on, without waking it or keeping it awake.
+    pub fn page_of(&self, key: &str) -> Option<(Arc<crate::browser::Browser>, crate::session::Tab)> {
+        let thread = self.threads.lock().unwrap().get(key)?.clone();
+        let s = thread.session.lock().unwrap();
+        let tab = s.tabs.get("main").or_else(|| s.tabs.values().next())?.clone();
+        (s.engine() == "chrome").then_some(())?;
+        Some((s.browser()?, tab))
+    }
+    /// Every thread's browser: open, or put away with its addresses. For the panel.
+    pub fn sessions(&self) -> Vec<Value> {
+        let open: Vec<_> = self.threads.lock().unwrap().iter().map(|(k, t)| (k.clone(), t.clone())).collect();
+        let mut all = Vec::new();
+        for (key, t) in open {
+            let idle = t.used.lock().unwrap().elapsed().as_secs();
+            // One that is held is at work this moment.
+            let Ok(s) = t.session.try_lock() else {
+                all.push(json!({"thread":key,"open":true,"idle":0}));
+                continue;
+            };
+            if s.is_open() {
+                all.push(json!({"thread":key,"open":true,"idle":idle,"engine":s.engine(),"login":s.saved.login.as_ref().map(|l| &l.name),"tabs":s.addresses()}))
+            }
+        }
+        for name in files("threads") {
+            let file = paths::state().join("threads").join(name);
+            let Some(v) = crate::workspace::parts::logins::vault::read(&file).ok().and_then(|t| serde_json::from_slice::<Value>(&t).ok())
+            else {
+                continue;
+            };
+            if all.iter().any(|s| s["thread"] == v["key"]) || v["tabs"].as_object().is_none_or(|t| t.is_empty()) {
+                continue;
+            }
+            let idle = file.metadata().and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok()).map(|d| d.as_secs());
+            all.push(json!({"thread":v["key"],"open":false,"idle":idle,"engine":v["engine"],"login":v["login"]["name"],"tabs":v["tabs"]}))
+        }
+        all
+    }
+    /// What a job is or was, without giving out its result.
+    pub fn job_seen(&self, id: &str) -> Option<Value> {
+        if let Some(j) = self.jobs.lock().unwrap().get(id) {
+            let state = if j.asking.load(Relaxed) { "asking" } else { "running" };
+            return Some(json!({"id":id,"thread":j.thread,"state":state,"text":""}));
+        }
+        let r = Record::load(id)?;
+        Some(json!({"id":id,"thread":r.thread,"state":r.status(),"ended":r.ended,"text":r.show(20_000).ok()?}))
+    }
+    pub fn undo<T>(&self, key: &str, account: &str, work: impl FnOnce() -> T) -> Result<T> {
+        crate::session::review(&self.thread(key).session, account, work)
+    }
+    pub fn taken(&self, key: &str) -> bool {
+        self.hands.lock().unwrap().contains(key)
+    }
+    /// Puts the page in a window of his, and keeps the agent off it until he hands it back.
+    pub fn take(&self, key: &str) -> Result<bool> {
+        if self.jobs_of(key).iter().any(|j| j.asking.load(Relaxed)) {
+            return Err("It waits for your answer to a question. Answer that first.".into());
+        }
+        if !self.hands.lock().unwrap().insert(key.into()) {
+            return Err("You have it already, in a window called Take over.".into());
+        }
+        let taken = (|| {
+            let end = Instant::now() + Duration::from_secs(10);
+            while self.jobs_of(key).iter().any(|j| j.runs()) {
+                if Instant::now() > end {
+                    return Err("It is in the middle of a step on this page. Try again in a moment.".into());
+                }
+                thread::sleep(Duration::from_millis(50))
+            }
+            let (browser, tab) = self.page_of(key).ok_or("It has no page open in a browser of its own.")?;
+            browser.take_over(&tab, || crate::workspace::parts::asks::paused() || !browser.alive() || !browser.has_page(&tab.target))
+        })();
+        self.hands.lock().unwrap().remove(key);
+        taken
     }
 
     // ---- run and job
@@ -150,6 +257,9 @@ impl Daemon {
                     other.show()
                 ));
             }
+            if crate::workspace::parts::asks::paused() {
+                return Err("Agents are paused.".into());
+            }
             jobs.insert(job.id.clone(), job.clone());
         }
         let (daemon, mine, code) = (self.clone(), job.clone(), args.code);
@@ -157,7 +267,21 @@ impl Daemon {
             .stack_size(4 << 20)
             .spawn(move || {
                 let work = || {
-                    if mine.begin() {
+                    let mut waited = false;
+                    let begun = loop {
+                        // Under the lock, so that he and a job never both have the page.
+                        let hands = daemon.hands.lock().unwrap();
+                        if mine.ended() || !hands.contains(&mine.thread) {
+                            break mine.begin();
+                        }
+                        drop(hands);
+                        waited = true;
+                        thread::sleep(Duration::from_millis(200));
+                    };
+                    if waited {
+                        mine.log.lock().unwrap().push("The user had this page in their own hands. Look at it again.".into());
+                    }
+                    if begun {
                         mine.end(daemon.execute(&mine, code, events))
                     }
                 };
@@ -194,11 +318,12 @@ impl Daemon {
             cancelled: job.cancelled.clone(),
             end: Arc::new(Mutex::new(Instant::now() + seconds(job.limit))),
             job: job.id.clone(),
+            thread: job.thread.clone(),
             asking: job.asking.clone(),
             asks: self.asks.clone(),
             log: job.log.clone(),
         };
-        let mut out = script::run(&script, &thread.session, &self.engines, events);
+        let mut out = crate::session::run(&script, &thread.session, &self.engines, events);
         if out.stopped
             && !job.cancelled.load(Relaxed)
             && let Some(e) = &mut out.error
@@ -221,8 +346,46 @@ impl Daemon {
             Err(text) => Answer { text, ..Default::default() },
         })
     }
+    pub fn close_session(&self, key: &str) -> Result<()> {
+        self.session(key, SessionArgs { close: true, ..Default::default() }).map(drop)
+    }
+    pub fn use_once(&self, key: &str, window: &crate::session::Guest, url: &str) -> Result<()> {
+        self.thread(key).session.lock().unwrap().once(window, url)
+    }
+    pub fn pin_login(&self, key: &str, generation: String) {
+        self.thread(key).session.lock().unwrap().approved = Some(generation);
+    }
+    pub fn signed_in(&self, name: &str) -> Vec<String> {
+        self.idle_for(0.)
+            .into_iter()
+            .filter(|(_, t)| t.session.lock().unwrap().saved.login.as_ref().is_some_and(|l| l.name == name))
+            .map(|(key, _)| key)
+            .collect()
+    }
+    /// Whether the site showed this session a sign-in page although it has a saved sign-in.
+    pub fn signed_out(&self, key: &str) -> bool {
+        self.thread(key).session.lock().unwrap().saved.login.as_ref().is_some_and(|l| l.out)
+    }
+    pub fn lock_sessions(&self) {
+        let threads = self.threads.lock().unwrap().clone();
+        for (key, t) in threads {
+            let mut s = t.session.lock().unwrap();
+            if s.private() {
+                self.jobs_of(&key).iter().for_each(|j| self.cancel(j));
+                s.close();
+                *s = Session::load(&key);
+            }
+        }
+    }
+    pub fn pause(&self) {
+        let jobs: Vec<_> = self.jobs.lock().unwrap().values().cloned().collect();
+        jobs.iter().for_each(|j| self.cancel(j));
+        self.engines.stop();
+    }
     fn cancel(&self, job: &Job) {
         job.cancel();
+        crate::session::wake();
+        crate::workspace::parts::asks::moved();
         if job.ended() {
             self.jobs.lock().unwrap().remove(&job.id);
             self.background.look();
@@ -361,6 +524,9 @@ impl Daemon {
     }
     /// With Blood, and with Chrome where Blood is refused or finds next to nothing.
     fn load(&self, url: &str, args: &ReadArgs) -> Result<Read> {
+        if crate::workspace::parts::asks::paused() {
+            return Err("Agents are paused.".into());
+        }
         let first = markdown::fetch(url, args.selector.as_deref(), args.main);
         let why = match &first {
             Err(e) => e.clone(),
@@ -395,6 +561,7 @@ impl Daemon {
             cancelled: Arc::default(),
             end: Arc::new(Mutex::new(Instant::now() + Duration::from_secs(40))),
             job: String::new(),
+            thread: String::new(),
             asking: Arc::default(),
             asks: self.asks.clone(),
             log: Arc::default(),
@@ -410,18 +577,28 @@ impl Daemon {
     // ---- session, status and stop
     fn session(&self, key: &str, args: SessionArgs) -> Result<Answer> {
         let thread = self.thread(key);
-        if args.close {
+        if args.close || args.action.as_deref() == Some("stop") {
             self.jobs_of(key).iter().for_each(|j| {
                 self.cancel(j);
                 let _ = j.wait(Duration::from_secs(8));
             })
         }
         let mut s = thread.session.lock().unwrap();
+        if args.action.as_deref() == Some("stop") {
+            s.save()?;
+            s.close();
+            return Ok(Answer { text: "Session stopped and saved.".into(), ..Default::default() });
+        }
+        if args.action.as_deref() == Some("resume") {
+            s.open(&self.engines)?;
+        }
         if args.close {
             s.forget();
             return Ok(Answer { text: "Session closed. Its pages, cookies and saved state are gone.".into(), ..Default::default() });
         }
-        if args.engine.is_some() || args.login.is_some() || args.read_only.is_some() {
+        // Asked for what it is already: closing its pages for that would only lose them, and what he allowed on them.
+        let as_is = args.engine.as_ref().is_none_or(|e| *e == s.saved.engine) && args.read_only.is_none_or(|r| r == s.saved.read_only);
+        if args.login.is_some() || !as_is {
             let busy: Vec<_> = self.jobs_of(key).iter().map(|j| j.id.clone()).collect();
             if !busy.is_empty() {
                 return Err(format!("Wait for or cancel these jobs first: {}", busy.join(", ")));
@@ -468,13 +645,13 @@ impl Daemon {
     pub fn leaving(&self) -> bool {
         self.leaving.load(Relaxed)
     }
-    fn running(&self) -> usize {
+    pub(crate) fn running(&self) -> usize {
         self.jobs.lock().unwrap().len()
     }
     /// True when nothing is under way. From then on no call is taken.
     pub fn leave_if_idle(&self) -> bool {
         let calls = self.calls.lock().unwrap();
-        let idle = calls.open == 0 && self.running() == 0;
+        let idle = calls.open == 0 && self.running() == 0 && self.workspace.close();
         if idle {
             self.leaving.store(true, Relaxed)
         }
@@ -484,6 +661,10 @@ impl Daemon {
     pub fn stop(&self) {
         self.leaving.store(true, Relaxed);
         self.left.call_once(|| {
+            // So that front ends that come from now on wait for the next daemon.
+            if let Ok(front) = crate::workspace::socket() {
+                let _ = fs::remove_file(front);
+            }
             let jobs: Vec<_> = self.jobs.lock().unwrap().values().cloned().collect();
             jobs.iter().for_each(|j| self.cancel(j));
             jobs.iter().for_each(|j| {
@@ -495,7 +676,9 @@ impl Daemon {
                 }
             }
             self.engines.stop();
+            crate::workspace::parts::desk::crash::ended();
             if let Ok(socket) = paths::socket() {
+                let _ = fs::remove_file(socket.with_extension("front"));
                 let _ = fs::remove_file(socket);
             }
         });
@@ -576,13 +759,20 @@ impl Daemon {
             self.put_away(&key, &t);
         }
         // With the map locked, nobody can take hold of a thread that only the map has.
-        self.threads.lock().unwrap().retain(|_, t| Arc::strong_count(t) > 1 || t.session.try_lock().is_ok_and(|s| s.is_open()));
+        let day = Duration::from_secs(86_400);
+        self.threads.lock().unwrap().retain(|_, t| {
+            Arc::strong_count(t) > 1
+                || t.session.try_lock().is_ok_and(|s| s.is_open() || s.unsealed && t.used.lock().unwrap().elapsed() < day)
+        });
         self.engines.stop_unused();
         let done = self.threads.lock().unwrap().is_empty()
             && self.running() == 0
+            && !self.workspace.busy()
             && self.calls.lock().unwrap().last.elapsed() > Duration::from_secs(600)
             && self.leave_if_idle();
-        if done || !paths::socket().is_ok_and(|s| s.exists()) {
+        // A new version was put in the place of this one. Whoever connects next starts it.
+        let old = env::current_exe().is_ok_and(|me| me.to_string_lossy().ends_with(" (deleted)")) && self.leave_if_idle();
+        if done || old || !paths::socket().is_ok_and(|s| s.exists()) {
             self.stop();
             process::exit(0)
         }
@@ -603,7 +793,7 @@ fn give_back() {
     };
 }
 /// Of this process and all it started, in MB.
-fn memory() -> u64 {
+pub(crate) fn memory() -> u64 {
     let Ok(out) = process::Command::new("ps").args(["-A", "-o", "pid=,ppid=,rss="]).output() else { return 0 };
     let text = String::from_utf8_lossy(&out.stdout);
     let rows: Vec<[u64; 3]> =
@@ -662,20 +852,7 @@ pub fn serve() -> Result<()> {
         libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
         set
     };
-    let (nudge, nudges) = mpsc::channel();
-    let daemon = Arc::new(Daemon {
-        engines: Engines::default(),
-        threads: Mutex::default(),
-        jobs: Mutex::default(),
-        asks: Arc::default(),
-        background: Slots::default(),
-        reading: Slots::default(),
-        pages: Mutex::default(),
-        calls: Mutex::new(Calls { open: 0, last: Instant::now() }),
-        leaving: AtomicBool::new(false),
-        left: Once::new(),
-        nudge,
-    });
+    let (daemon, nudges) = Daemon::with(Workspace::open()?);
     let on = daemon.clone();
     thread::spawn(move || {
         unsafe { libc::sigwait(&signals, &mut 0) };
@@ -684,6 +861,7 @@ pub fn serve() -> Result<()> {
     });
     let _ = fs::remove_file(&socket);
     let listener = UnixListener::bind(&socket).map_err(|e| format!("{}: {e}", socket.display()))?;
+    daemon.workspace.clone().serve(&daemon)?;
     let on = daemon.clone();
     thread::spawn(move || on.keep_house(nudges));
     thread::spawn(|| {
