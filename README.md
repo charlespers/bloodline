@@ -120,7 +120,7 @@ The other settings, with their defaults, are at the top of [src/paths.rs](src/pa
 - Two threads that renew the same login at the same moment can still sign each other out, on sites that accept only the newest token.
 - An agent can still get a secret out if it tries, for example by having the page encode it.
 - Cursor and Grok don't tell MCP servers which thread is calling. Their sessions are still separate, but last only as long as the MCP connection, and aren't shared with `bloodline` in their shell. Job ids work in both.
-- Built and used on Linux. On macOS only the test suite has run.
+- Built and used on Linux, and the workspace with its panel is for Linux only. On macOS only the tests of pages, jobs, approvals and sessions run. There, a request that waits for your answer can go out if the daemon is killed at that moment. On Linux Chrome ends with the daemon and nothing goes.
 
 ## Development
 

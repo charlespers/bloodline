@@ -44,12 +44,24 @@ fn decide(h: &Home, q: &Value, choice: &str) {
 #[test]
 fn expiry_is_not_an_answer() {
     let h = Home::new(json!({}));
-    fake(&h, "echo expired");
+    fake(&h, "echo 17");
     sign(&h, "one");
     let q = &list(&h)[0];
     assert_eq!(q["kind"], "sign-in");
-    until(|| fs::read_to_string(h.dir.join("notices")).unwrap_or_default().lines().count() >= 2);
+    let notices = || fs::read_to_string(h.dir.join("notices")).unwrap_or_default().lines().count();
+    until(|| notices() == 1);
     assert_eq!(list(&h)[0], *q);
+    // He has put it away. It waits in the panel, and only another question raises another notification.
+    pause(6000);
+    assert_eq!(notices(), 1);
+    sign(&h, "two");
+    until(|| notices() == 2);
+    pause(6000);
+    assert_eq!(notices(), 2);
+    let other = list(&h).as_array().unwrap().iter().find(|q| q["source"] == "thread:two").unwrap().clone();
+    decide(&h, &other, "no");
+    pause(3000);
+    assert_eq!(notices(), 2);
     let bad = h.command(&["ws", "ask.answer", &json!({"id":q["id"],"hash":"wrong","choice":"yes"}).to_string()]).output().unwrap();
     assert!(!bad.status.success());
     decide(&h, q, "no");

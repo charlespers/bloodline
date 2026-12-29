@@ -247,6 +247,9 @@ fn desktop(ws: Arc<Workspace>, tx: mpsc::Sender<Signal>, rx: mpsc::Receiver<Sign
     let mut child = None;
     let mut q = Value::Null;
     let mut retry = None;
+    // Questions whose notification he has had and put away. They wait in the panel, and no notification brings them back.
+    let mut up: Vec<Value> = vec![];
+    let mut had: Vec<Value> = vec![];
     loop {
         match retry.map_or_else(|| rx.recv().ok(), |after| rx.recv_timeout(after).ok()) {
             Some(Signal::Number(n, id)) => {
@@ -257,7 +260,10 @@ fn desktop(ws: Arc<Workspace>, tx: mpsc::Sender<Signal>, rx: mpsc::Receiver<Sign
             }
             Some(Signal::Said(n, _)) if n != generation => continue,
             Some(Signal::Said(_, s)) => {
-                number = None;
+                // Without a number there was no desktop to show it.
+                if number.take().is_some() {
+                    had.append(&mut up);
+                }
                 shown = None;
                 if let Some(c) = child.take() {
                     stop(c)
@@ -267,7 +273,7 @@ fn desktop(ws: Arc<Workspace>, tx: mpsc::Sender<Signal>, rx: mpsc::Receiver<Sign
                 } else if s == "no" {
                     let _ = answer(&ws, &q, &s);
                 }
-                // Expiry, dismissal and a desktop that is not running are not answers.
+                // Neither expiry nor dismissal is an answer.
                 retry = Some(Duration::from_secs(4));
                 continue;
             }
@@ -280,7 +286,8 @@ fn desktop(ws: Arc<Workspace>, tx: mpsc::Sender<Signal>, rx: mpsc::Receiver<Sign
         let state = ws.call(Caller::Front, "desk.state", json!({}));
         let quiet = state.as_ref().is_ok_and(|s| s["quiet"] == true);
         retry = (!all.is_empty() && state.is_ok()).then_some(Duration::from_secs(2));
-        if quiet || all.is_empty() {
+        had.retain(|id| all.iter().any(|q| q["id"] == *id));
+        if quiet || all.iter().all(|q| had.contains(&q["id"])) {
             if let Some(c) = child.take() {
                 stop(c);
             }
@@ -302,7 +309,9 @@ fn desktop(ws: Arc<Workspace>, tx: mpsc::Sender<Signal>, rx: mpsc::Receiver<Sign
             stop(c)
         }
         let count = format!("{} waiting", all.len());
-        q = all.remove(0);
+        up = all.iter().map(|q| q["id"].clone()).collect();
+        // The one he hasn't had yet is the news.
+        q = all.remove(all.iter().position(|q| !had.contains(&q["id"])).unwrap_or(0));
         // Some notify-send versions buffer --print-id until the action arrives.
         let mut command = if let Some(buf) = paths::which("stdbuf") {
             let mut c = unblocked(buf);

@@ -343,7 +343,7 @@ const ASK: &str = r#"
         if q.startswith('question'):
             send(type='control_request',request_id='r',request=dict(subtype='can_use_tool',tool_name='mcp__bloodline__read',input=dict(urls=['https://hotel.example'])))
             if q=='question cancel':
-                __import__('time').sleep(.25)
+                while not __import__('os').path.exists('SEEN'):__import__('time').sleep(.01)
                 send(type='control_cancel_request',request_id='r')
                 continue
             reply=json.loads(sys.stdin.readline())
@@ -364,7 +364,9 @@ impl Front {
 #[test]
 fn abandoned_permission_cannot_be_answered() {
     let h = Home::new(json!({}));
-    let cli = CLAUDE.replace("        for ch in q:", &format!("{ASK}        for ch in q:"));
+    // Only once the question has been seen is it taken back.
+    let seen = h.dir.join("question-seen");
+    let cli = CLAUDE.replace("        for ch in q:", &format!("{ASK}        for ch in q:")).replace("SEEN", seen.to_str().unwrap());
     let mut f = Front::setup(&h, "claude", &cli);
     let id = f.new_task("claude", "question");
     let ask = f.question();
@@ -373,7 +375,8 @@ fn abandoned_permission_cannot_be_answered() {
     assert_eq!(f.wait(&id, "done")["messages"][1]["text"], "deny");
     let id = f.new_task("claude", "question cancel");
     let ask = f.question();
-    std::thread::sleep(Duration::from_millis(650));
+    std::fs::write(&seen, "").unwrap();
+    std::thread::sleep(Duration::from_millis(400));
     assert_eq!(f.call("ask.answer", json!({"id":ask["id"],"hash":ask["hash"],"choice":"yes"}))["error"]["code"], "stale");
     f.ok("task.stop", json!({"id":id}));
 }
@@ -726,16 +729,19 @@ fn a_direct_mcp_cancellation_retracts_the_question() {
         p=subprocess.Popen([m['command']]+m['args'],env=m['env'],stdin=-1,stdout=-1,text=True)
         p.stdin.write(json.dumps(dict(id=7,method='tools/call',params=dict(name='read',arguments=dict(urls=[q]))))+'\n')
         p.stdin.flush()
-        __import__('time').sleep(.4)
+        while not __import__('os').path.exists('SEEN'):__import__('time').sleep(.01)
         p.stdin.write(json.dumps(dict(method='notifications/cancelled',params=dict(requestId=7)))+'\n')
         p.stdin.flush()
         __import__('time').sleep(10)
 "#;
-    let cli = CLAUDE.replace("        for ch in q:", &format!("{script}        for ch in q:"));
+    // Only once the question has been seen is it taken back.
+    let seen = h.dir.join("question-seen");
+    let cli = CLAUDE.replace("        for ch in q:", &format!("{script}        for ch in q:")).replace("SEEN", seen.to_str().unwrap());
     let mut f = Front::setup(&h, "claude", &cli);
     let id = f.new_task("claude", &h.url);
     let ask = f.question();
-    std::thread::sleep(Duration::from_millis(800));
+    std::fs::write(&seen, "").unwrap();
+    std::thread::sleep(Duration::from_millis(400));
     let result = f.call("ask.answer", json!({"id":ask["id"],"hash":ask["hash"],"choice":"yes"}));
     f.ok("task.stop", json!({"id":id}));
     assert_eq!(result["error"]["code"], "stale");
