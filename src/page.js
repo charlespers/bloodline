@@ -971,7 +971,10 @@
       if (!/^https?:/.test(url)) throw new Error('signIn needs the address of the site: open it first, or pass it');
       if (name?.temporary) {
         if (JSON.parse(await ask('guest',url)) !== 'yes') throw Error('No temporary sign-in.');
-        return strict(wrap(await ask('guestTab')),'page');
+        const tab = wrap(await ask('guestTab'));
+        // The user may answer before their window has shown its first page.
+        await tab.waitForFunction("location.href !== 'about:blank' && document.readyState !== 'loading'");
+        return strict(tab,'page');
       }
       if (JSON.parse(await ask('signIn', name, url, JSON.stringify(threads))) !== 'yes') throw new Error('The user did not sign in.');
       await ask('signedIn', name);

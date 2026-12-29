@@ -625,9 +625,10 @@ fn a_crash_is_told_once_without_what_it_was_working_on() {
     let kill = || {
         let pid = d.h.status()["pid"].to_string();
         Command::new("kill").args(["-ABRT", &pid]).status().unwrap();
-        // It keeps its socket until the system has written the core down.
+        // It keeps its socket until the system has written the core down and the last thread is gone.
         let ended = |stat: String| stat.rsplit_once(") ").is_none_or(|(_, rest)| rest.starts_with('Z'));
-        while !fs::read_to_string(Path::new("/proc").join(&pid).join("stat")).map_or(true, ended) {
+        let proc = Path::new("/proc").join(&pid);
+        while !fs::read_to_string(proc.join("stat")).map_or(true, ended) || fs::read_dir(proc.join("task")).is_ok_and(|t| t.count() > 1) {
             pause(20)
         }
     };
