@@ -251,13 +251,17 @@ fn hyprland_can_read_our_file() {
           fullscreen = function(o) return function() assert(o.action == "unset"); find(o.window).fullscreen = 0 end end,
         }
         hl = {
-          on = function(event, f) on[event] = f end, timer = function(f) table.insert(later, f) end, dispatch = function(f) f() end,
+          on = function(event, f) local had = on[event]; on[event] = function(...) if had then had(...) end; f(...) end end, timer = function(f) table.insert(later, f) end, dispatch = function(f) f() end,
           bind = function(k, f) keys[k] = f end, exec_cmd = function(c) ran = c end,
           get_windows = function() return windows end, get_active_monitor = function() return { active_workspace = space } end,
           get_active_window = function() for _, w in ipairs(windows) do if w.focus_history_id == 0 then return w end end end,
           get_config = function(name) return ({ ["general.gaps_out"] = { top = 10, right = 10, bottom = 10, left = 10 }, ["general.gaps_in"] = 5, ["general.border_size"] = 2 })[name] end,
           workspace_rule = function(r) r.set_enabled = function(r, yes) r.off = not yes end; table.insert(rules, r); return r end,
-          dsp = { window = act, focus = function(o) return function() for _, w in ipairs(windows) do w.focus_history_id = w.focus_history_id + 1 end; find(o.window).focus_history_id = 0 end end },
+          dsp = { group = {
+            toggle = function(o) return function() local w = find(o.window); w.group = { locked = false, members = { w } }
+              w.group.add = function(g, new) assert(not g.locked); new.group = g; table.insert(g.members, new) end end end,
+            lock = function(o) return function() local g = find(o.window).group; g.locked = not g.locked end end,
+          }, window = act, focus = function(o) return function() for _, w in ipairs(windows) do w.focus_history_id = w.focus_history_id + 1 end; find(o.window).focus_history_id = 0 end end },
         }
         o = { bind = function(k, d, f) print(k, d); keys[k] = f end, window = function(m, r) print(m, r.float) end }
         dofile(arg[1])
@@ -279,7 +283,19 @@ fn hyprland_can_read_our_file() {
         panel.size.x = 400
         hl.dispatch(hl.dsp.focus({ window = "address:2" }))
         keys["SUPER + B"](); side("away"); assert(his.focus_history_id == 0)
-        on["workspace.special_active"]({ name = "special:bloodline" }); side("asked")"#;
+        on["workspace.special_active"]({ name = "special:bloodline" }); side("asked")
+        -- Links: beside a window that filled the screen, then all in one tile, which nothing else gets into.
+        his.fullscreen = 2
+        local function link(name, where)
+          local w = { address = name, class = "chrome-" .. arg[2] .. "__little.html-Default", title = name, workspace = where or space, focus_history_id = 9, fullscreen = 0, floating = false }
+          table.insert(windows, w); on["window.open"](w); wait()
+          return w
+        end
+        local first = link("11"); assert(his.fullscreen == 0 and not first.group)
+        local second, third = link("12"), link("13")
+        assert(first.group == second.group and second.group == third.group and #first.group.members == 3 and first.group.locked)
+        assert(third.focus_history_id == 0 and not his.group and not panel.group)
+        assert(not link("14", { id = 4, name = "4" }).group)"#;
     fs::write(d.root.join("try.lua"), script).unwrap();
     let out = Command::new(lua).arg(d.root.join("try.lua")).arg(d.config("hypr/bloodline.lua")).arg(d.id()).output().unwrap();
     let said = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
@@ -287,6 +303,8 @@ fn hyprland_can_read_our_file() {
     has!(said, format!("^chrome-{id}__.*$\ttrue"), "SUPER + B\tBloodline");
     has!(said, format!("ran {} open", env!("CARGO_BIN_EXE_bloodline")));
     has!(said, "shown\t3\t1428\t38\t480\t1150\tr[3-3]\t504\ton", "away\tspecial:bloodline\t1428\t38\t400\t1150\tr[3-3]\t504\toff");
+    assert!(out.status.success(), "{said}");
+    has!(said, format!("^chrome-{id}__little\\.html.*$\tfalse"));
     has!(said, "asked\t3\t1508\t38\t400\t1150\tr[3-3]\t424\ton");
 }
 

@@ -9,7 +9,7 @@ bloodline = {}
 o.window("^chrome-ID-.*$", { float = true, center = true })
 o.window("^chrome-ID__.*$", { float = true, center = true })
 -- A link from another app is a page to read beside what he does, so it takes its place among his windows.
-o.window("^chrome-ID__little\\.html.*$", { float = false })
+o.window("^chrome-ID__little\\.html.*$", { float = false, group = "barred" })
 o.window("^chrome-ID__task\\.html.*$", { size = { wide, 720 }, tag = "-omarchy-titlebar" })
 
 -- An extension update can leave a New Tab in the old app window. Do not
@@ -123,6 +123,34 @@ for _, event in ipairs({ "window.open", "window.close", "window.move_to_workspac
     if ours(window) then soon() end
   end)
 end
+-- Every link would halve a window again. So those of one workspace share a tile, with their names above it, and none is lost.
+-- The group is locked, or the next terminal would open in it too.
+local function link(window)
+  return window.class:find("chrome-ID__little.html", 1, true) == 1
+end
+hl.on("window.open", function(window)
+  if not link(window) then return end
+  soon(function()
+    local here, tile = window.workspace, nil
+    if not here then return end
+    for _, other in ipairs(hl.get_windows()) do
+      if other.workspace and other.workspace.id == here.id then
+        -- It would take the whole screen over from a window that fills it.
+        shrink(other)
+        if link(other) and other.address ~= window.address and not other.floating then tile = other end
+      end
+    end
+    if tile and not window.floating then
+      if not tile.group then hl.dispatch(hl.dsp.group.toggle({ window = named(tile) })) end
+      -- Hyprland 0.57 turns the lock over, whichever action it is given.
+      local turn = hl.dsp.group.lock({ window = named(tile) })
+      if tile.group.locked then hl.dispatch(turn) end
+      tile.group:add(window)
+      if not tile.group.locked then hl.dispatch(turn) end
+      hl.dispatch(hl.dsp.focus({ window = named(window) }))
+    end
+  end)
+end)
 hl.on("monitor.layout_changed", function() soon() end)
 soon()
 o.bind("SUPER + KEY", "Bloodline", bloodline.toggle)
