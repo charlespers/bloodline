@@ -6,6 +6,7 @@ pub mod bar;
 pub mod crash;
 mod moment;
 pub mod open;
+pub mod own;
 pub mod pages;
 pub mod profiles;
 mod theme;
@@ -46,6 +47,7 @@ pub const MODULE: Module = Module {
         ("desk.profile", Op::Write(profile)),
         ("desk.test", Op::Write(test)),
         ("desk.doctor", Op::Slow(|_, _, _| Ok(crate::doctor::seen()))),
+        ("desk.browser", Op::Slow(own::open)),
         ("desk.mend", Op::Slow(mend)),
     ],
     start: |ws| {

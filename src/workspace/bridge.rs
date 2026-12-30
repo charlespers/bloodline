@@ -8,6 +8,8 @@ use std::os::unix::net::UnixStream;
 use std::time::Duration;
 use std::{mem, thread};
 
+/// Set for the browser that `bloodline browser` starts, and so for what that starts.
+pub const OWN: &str = "BLOODLINE_BROWSER";
 /// Chrome ends the connection on a longer message.
 const CHROME_TAKES: usize = 1024 * 1024;
 
@@ -21,6 +23,9 @@ pub fn connect() -> Result<UnixStream> {
 
 /// Between Chrome's frames, a length and then JSON, and the daemon's lines. It ends when either side does.
 pub fn native_host() -> Result<()> {
+    let own = std::env::var_os(OWN).is_some();
+    // Not for the daemon, should this start it, nor for a browser the daemon starts. Nothing else runs in here yet.
+    unsafe { std::env::remove_var(OWN) };
     let link = connect()?;
     let mut to = link.try_clone().map_err(|e| e.to_string())?;
     thread::spawn(move || {
@@ -41,7 +46,11 @@ pub fn native_host() -> Result<()> {
                 break;
             }
             // Written anew, so that no line break in it makes two requests.
-            let Ok(message) = serde_json::from_slice::<Value>(&text) else { break };
+            let Ok(mut message) = serde_json::from_slice::<Value>(&text) else { break };
+            // Only this side can tell which browser started it.
+            if message["op"] == "hello" && message["arg"].is_object() {
+                message["arg"]["own"] = own.into();
+            }
             // The daemon must know that this is Chrome, also when the panel doesn't say which profile it is in.
             if mem::take(&mut first) && message["op"] != "hello" && to.write_all(b"{\"op\":\"hello\"}\n").is_err() {
                 break;

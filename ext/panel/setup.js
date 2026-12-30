@@ -88,8 +88,21 @@ const profiles = {
   },
 }
 
+// ---- a browser of its own
+const browser = {
+  title: 'Bloodline browser',
+  state: () => 'Beside your Chrome',
+  draw(box) {
+    told(box, '', h('p', { className: 'dim' }, 'A browser of its own with this panel in it. The first time it starts with a copy of what you have in Chrome: sign-ins, bookmarks, history and passwords. Extensions stay in Chrome.'),
+      act('Open it', async () => {
+        const { came } = await call('desk.browser')
+        if (came) tip(`Brought over ${came}.`)
+      }, { kind: 'btn' }))
+  },
+}
+
 // ---- the parts on this computer, as `bloodline doctor` tests them
-const NAMES = { 'blood-browser': 'Blood Browser', chrome: 'Chrome for agents', config: 'Settings file', state: 'Where everything is kept', panel: 'This panel', link: 'Its way to bloodline', key: 'Keys of the desktop', bar: 'The bar', links: 'Links from other apps', hyprland: 'Hyprland', answer: 'Bloodline answers', profile: 'The panel has called', 'system check': 'Your password before a yes', private: 'Private questions offline' }
+const NAMES = { 'blood-browser': 'Blood Browser', chrome: 'Chrome for agents', config: 'Settings file', state: 'Where everything is kept', panel: 'This panel', link: 'Its way to bloodline', key: 'Keys of the desktop', bar: 'The bar', links: 'Links from other apps', browser: 'Bloodline in the launcher', hyprland: 'Hyprland', answer: 'Bloodline answers', profile: 'The panel has called', 'system check': 'Your password before a yes', private: 'Private questions offline' }
 // These stand in rows of their own, or say nothing to him here.
 const ELSEWHERE = /^(agents|sign-ins|outside encryption|keyring|screen|manager|same user|key: .*)$/
 const parts = d => d.filter(c => !ELSEWHERE.test(c.name))
@@ -114,7 +127,7 @@ const computer = {
   },
 }
 
-const ROWS = { plans, terminals, signins, phone, t3, profiles, computer }
+const ROWS = { plans, terminals, signins, browser, phone, t3, profiles, computer }
 export function open(root, id, me) {
   const got = {}
   const wrong = {}

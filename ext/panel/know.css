@@ -78,3 +78,5 @@
 .know .may label { margin: 3px 0; }
 .know div.setup { margin: 26px 0 12px; }
 .know .asked { margin-top: 10px; }
+.know .bring { margin: 4px 0 14px; }
+.know .bring .pick { padding: 3px 0; margin: 0; }

@@ -726,7 +726,7 @@ pub fn origin(url: &str) -> Option<&str> {
     Some(&url[..url[start..].find(['/', '?', '#']).map_or(url.len(), |i| start + i)])
 }
 /// The parts of a cookie that can be set again.
-fn cookie(c: &Value) -> Value {
+pub fn cookie(c: &Value) -> Value {
     let mut keep: Map<String, Value> = ["name", "value", "domain", "path", "secure", "httpOnly", "sameSite"]
         .iter()
         .filter(|k| !c[**k].is_null())

@@ -34,12 +34,15 @@ const HELP: &str = "bloodline: background browser sessions for coding agents, on
   bloodline session [list|stop|resume] [--engine blood|chrome] [--login NAME] [--read-only | --no-read-only] [--close]
   bloodline private MODEL     one offline question from standard input, no saved task
   bloodline login NAME URL    sign in yourself, in a window of its own, and save it for agents
+  bloodline login --from-chrome [SITE...]   let agents use accounts you are signed in to in your Chrome; without a site, list them
   bloodline approve           review questions and answer them
   bloodline status | stop [--force]
   bloodline setup [--plan | --remove]   the panel in Chrome, its key and the bar, with one password; or take all of it back
   bloodline setup --import FOLDER [--yes]   preview bookmarks, notes and password files; --yes imports
   bloodline doctor [--fix]    what is wrong, and what repairs it
   bloodline open [questions | task:ID | URL]   the small window, the questions or a task in it, or a page in a window of its own
+  bloodline browser [URL]     a browser of its own with the panel in it, which starts with what you have in Chrome
+  bloodline browser --import  bring your Chrome's sign-ins, bookmarks, history and passwords into it anew
   bloodline screen           draw a box and keep the picture in a task
   bloodline pages off | on    keep every page of your Chrome from the workspace, at once
   bloodline profiles [allow | stop] [ID]   which of your Chrome profiles show your tasks
@@ -67,6 +70,10 @@ fn main() {
         "hooks" => hooks::settings(args.collect()),
         "task-mcp" => task_mcp::serve().map(|_| true),
         "local-chat" => offline::serve().map(|_| true).map_err(|e| e.to_string()),
+        "login" if env::args().nth(2).as_deref() == Some("--from-chrome") => {
+            workspace::parts::logins::bring::command(args.skip(1).collect())
+        }
+        "browser" => workspace::parts::desk::own::command(args.collect()),
         "mcp" => client::pipe().map(|_| true),
         "daemon" => daemon::serve().map(|_| true),
         "native-host" => workspace::bridge::native_host().map(|_| true),

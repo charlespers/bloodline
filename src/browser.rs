@@ -123,6 +123,16 @@ impl Browser {
         }
         Ok(browser)
     }
+    /// Without a window, a page or the network. It opens a copy of a profile to say what is in it.
+    pub fn keeper(program: &std::path::Path, profile: &std::path::Path) -> Result<Arc<Browser>> {
+        let mut command = Command::new(program);
+        command
+            .args(["--headless=new", "--remote-debugging-pipe", "--no-first-run", "--no-startup-window", "--disable-gpu"])
+            .args(["--disable-extensions", "--disable-background-networking", "--disable-component-update", "--disable-sync"])
+            .args(["--host-resolver-rules=MAP * ~NOTFOUND"])
+            .arg(format!("--user-data-dir={}", profile.display()));
+        Browser::start(command, true)
+    }
     /// Every page and worker is announced and waits until what it sends comes by us.
     pub fn guard(&self) -> Result<()> {
         self.catching.store(true, Relaxed);

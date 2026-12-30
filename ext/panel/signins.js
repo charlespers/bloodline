@@ -33,8 +33,8 @@ const host = l => URL.parse(l.site || '')?.host || ''
 /** The question that keeps it is answered where all are. */
 const asked = ({ id }) => page.deck(id)
 function draw(box, d) {
-  if (!box.firstChild) box.append(h('div'), h('div'), adding(), h('div'))
-  const [lock, rows, , more] = box.children
+  if (!box.firstChild) box.append(h('div'), h('div'), fromChrome(), adding(), h('div'))
+  const [lock, rows, , , more] = box.children
   const { status: s, all, limits } = d
   encrypted = s.enrolled
   const old = plainly(s)
@@ -107,6 +107,47 @@ async function name(u) {
   const base = (u.hostname === '127.0.0.1' ? 'local' : u.hostname.replace(/^(www|app|accounts?|login)\./, '').split('.')[0]).slice(0, 40)
   const had = new Set((await call('login.list')).map(l => l.name))
   for (let n = 1; ; n++) if (!had.has(n > 1 ? `${base}-${n}` : base)) return [base, n]
+}
+/** The accounts he already has in his Chrome. Nothing is copied before he says which, and it takes no window and no password. */
+function fromChrome() {
+  const MOST = 12
+  const chosen = new Set()
+  const box = h('div', { className: 'bring' })
+  const find = field('Find a site')
+  const rows = h('div', { role: 'group', 'aria-label': 'Sites you are signed in to' })
+  const go = act('', async () => {
+    const sites = [...chosen]
+    if (!(await call('login.status')).enrolled) await call('login.protect')
+    const { saved, left } = await call('login.bring', { sites })
+    chosen.clear()
+    await Promise.all([look(), self.again()])
+    tip([saved.length && `Agents can use ${list(saved.slice(0, 3).map(s => s.site).concat(saved.length > 3 ? `${saved.length - 3} more` : []))} now.`, left.length && `Not brought over: ${list(left.map(s => s.site))}. ${left[0].why}`].filter(Boolean).join(' '))
+  }, { kind: 'btn go' })
+  let sites = []
+  function show() {
+    const words = find.value.trim().toLowerCase()
+    const fit = sites.filter(s => s.site.includes(words))
+    const some = fit.filter((s, n) => n < MOST || chosen.has(s.site))
+    keyed(rows, some, s => s.site, one)
+    go.textContent = chosen.size ? `Let agents use ${count(chosen.size, 'account')}` : 'Choose the sites first'
+    go.disabled = !chosen.size
+    note.textContent = !sites.length ? 'No site with an account was found in your Chrome.' : !fit.length ? 'No site of that name.' : fit.length > some.length ? `${fit.length - some.length} more. Type to find one.` : ''
+  }
+  const note = h('p', { className: 'dim', role: 'status' })
+  const one = still(s => JSON.stringify([s, chosen.has(s.site)]), s => h('label', { className: 'pick' },
+    h('input', { type: 'checkbox', checked: chosen.has(s.site), onchange: e => (chosen[e.target.checked ? 'add' : 'delete'](s.site), show()) }),
+    h('span', { className: 'name', dir: 'auto' }, exact(s.site)), h('span', { className: 'dim' }, s.name ? 'Agents have it. Choose it to renew it.' : '')))
+  async function look() {
+    ({ sites } = await call('login.chrome'))
+    show()
+  }
+  find.addEventListener('input', show)
+  box.append(act('Use accounts from your Chrome', async () => {
+    await look()
+    box.replaceChildren(h('p', { className: 'dim' }, 'Agents then work signed in, in browsers of their own that you don’t see. They ask before anything is sent. Your AI plans are left out.'), h('div', { className: 'where' }, find), rows, note, h('div', { className: 'acts' }, go))
+    find.focus()
+  }, { kind: 'btn' }))
+  return box
 }
 function adding() {
   const [where, label] = [field('Site, such as shop.example'), field('Name of the account, if you like')]

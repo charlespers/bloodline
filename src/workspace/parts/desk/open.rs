@@ -6,6 +6,7 @@ use std::io::{Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
@@ -35,11 +36,11 @@ pub fn picture(blob: &str) -> Result<()> {
 fn app(place: &Place, page: &str) -> Result<()> {
     let id = place.id().ok_or("The panel isn't set up. Do it with: bloodline setup")?;
     let app = format!("--app=chrome-extension://{id}/{page}");
-    if hand_over(place, &[&app]).is_none() { start(&[CHROME, &app]) } else { Ok(()) }
+    if hand_over(&place.chrome(), &[&app]).is_none() { start(&[CHROME, &app]) } else { Ok(()) }
 }
 /// Chrome reads a changed policy after some seconds by itself, and at once when told.
 pub fn read_policy(place: &Place) {
-    hand_over(place, &["--refresh-platform-policy", "--no-startup-window"]);
+    hand_over(&place.chrome(), &["--refresh-platform-policy", "--no-startup-window"]);
 }
 /// Chrome ignores a chrome:// URL on the command line. The installed page
 /// opens the settings tab instead. Neither program gets the CSV path.
@@ -56,8 +57,8 @@ fn encoded(text: &str) -> String {
 }
 /// What Chrome's own second process says to the one that runs. That process takes a fifth of a second to start, and does nothing
 /// else. None when no Chrome took it.
-fn hand_over(place: &Place, args: &[&str]) -> Option<()> {
-    let socket = place.chrome().join("SingletonSocket");
+pub fn hand_over(profiles: &Path, args: &[&str]) -> Option<()> {
+    let socket = profiles.join("SingletonSocket");
     // It is somewhere in /tmp, where another user could have put theirs.
     if socket.metadata().ok()?.uid() != unsafe { libc::getuid() } {
         return None;

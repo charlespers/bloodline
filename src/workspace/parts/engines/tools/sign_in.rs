@@ -1,5 +1,5 @@
 use super::*;
-use crate::workspace::parts::logins::vault;
+use crate::workspace::parts::logins::{bring, vault};
 
 pub(super) enum Account {
     Saved(String, String),
@@ -39,8 +39,8 @@ impl Scope {
             choices.push((name.to_owned(), lost::review(name, &site)?));
         } else {
             for item in ws.call(Caller::Front, "login.list", json!({}))?.as_array().into_iter().flatten() {
-                if item["site"] == site
-                    && let Some(name) = item["name"].as_str()
+                if let Some(name) = item["name"].as_str()
+                    && (item["site"] == site || crate::login::load(name).is_ok_and(|l| l.serves(&site)))
                 {
                     choices.push((name.into(), lost::review(name, &site)?));
                 }
@@ -51,10 +51,17 @@ impl Scope {
             return Err(Fault::new("refused", "Name or attach the page to open a sign-in window."));
         }
         let once = fresh && !vault::enrolled() && !vault::local(url.as_str());
+        let chrome = fresh && bring::has(ws, url.as_str());
         let mut q = crate::ask::card(
             asks::Kind::SignIn,
-            if fresh { "Sign in for this task?" } else { "Use this sign-in for the task?" },
-            if once {
+            match (chrome, fresh) {
+                (true, _) => "Use your account from Chrome for this task?",
+                (_, true) => "Sign in for this task?",
+                _ => "Use this sign-in for the task?",
+            },
+            if chrome {
+                "You are signed in there in your Chrome. Agents get a copy of that sign-in, and no window opens."
+            } else if once {
                 "Only for this task, until this read and its steps end. To keep sign-ins, run bloodline ws login.protect first."
             } else if fresh {
                 "A separate window opens without extensions. Save only if agents may use the account."
@@ -71,6 +78,10 @@ impl Scope {
             }
             let label = format!("Use {name}");
             if i == 0 { q.choices[0].label = label } else { q.choices.insert(i, Choice { key: i.to_string(), label, danger: true }) }
+        }
+        if chrome {
+            q.choices[0].label = "Use it".into();
+            q.choices.insert(1, Choice { key: "1".into(), label: "Open sign-in window".into(), danger: true });
         }
         q.choices[0].danger = true;
         let id = self.open(ws, key, q)?;
@@ -91,6 +102,19 @@ impl Scope {
             return Ok(Account::Saved(name, generation));
         }
         vault::present(ws)?;
+        let host = url
+            .host_str()
+            .unwrap_or("site")
+            .trim_start_matches("www.")
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-')
+            .take(45)
+            .collect::<String>();
+        let name = format!("{host}-{}", &paths::random()[..8]);
+        if chrome && i == 0 {
+            let generation = bring::take(ws, &name, url.as_str()).map_err(|e| Fault::new("refused", e))?;
+            return Ok(Account::Saved(name, generation));
+        }
         if once {
             let window = crate::session::Guest::open(url.as_str()).map_err(|e| Fault::new("refused", e))?;
             let mut q = crate::ask::card(
@@ -108,15 +132,6 @@ impl Scope {
             vault::present(ws)?;
             return Ok(Account::Once(window));
         }
-        let host = url
-            .host_str()
-            .unwrap_or("site")
-            .trim_start_matches("www.")
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-')
-            .take(45)
-            .collect::<String>();
-        let name = format!("{host}-{}", &paths::random()[..8]);
         // Use the address he gave, not a redirect or a link chosen by the page.
         let window = crate::login::Window::open(&name, url.as_str()).map_err(|e| Fault::new("refused", e))?;
         let mut q = crate::ask::card(

@@ -66,6 +66,11 @@ pub struct Login {
     pub signed: String,
     pub confirmed: Option<f64>,
     pub account: Option<String>,
+    /// The profile of his Chrome it was copied from, and what that had then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub brought: Vec<Value>,
 }
 /// What a thread has of a login, as it last saw it.
 #[derive(Serialize, Deserialize, Default, Clone)]
@@ -131,6 +136,13 @@ pub fn load(name: &str) -> Result<Login> {
     Ok(login)
 }
 impl Login {
+    /// Whether it is for pages of this origin. One from his Chrome has the cookies of the whole site.
+    pub fn serves(&self, origin: &str) -> bool {
+        use crate::workspace::parts::logins::bring::site;
+        let (Ok(own), Ok(page)) = (sign_in_address(&self.url), url::Url::parse(origin)) else { return false };
+        let of = |u: &url::Url| u.host_str().map(site);
+        own.origin() == page.origin() || self.from.is_some() && page.scheme() == "https" && of(&own) == of(&page)
+    }
     fn local(&self) -> bool {
         let url = if self.url.is_empty() { self.storage.keys().next().map_or("", String::as_str) } else { &self.url };
         vault::local(url) && self.cookies.iter().all(|c| c["domain"] == "127.0.0.1") && self.storage.keys().all(|u| vault::local(u))
@@ -138,6 +150,22 @@ impl Login {
 }
 fn write(name: &str, login: &Login) -> Result<()> {
     vault::write(&file(name)?, serde_json::to_vec(login).map_err(|e| e.to_string())?, login.local())
+}
+/// Saves what his own Chrome has for a site. A sign-in he made in a window of ours is never replaced by it.
+pub fn bring(name: &str, url: &str, cookies: Vec<Value>, from: &std::path::Path, signed: String) -> Result<()> {
+    let _lock = lock()?;
+    crate::workspace::parts::logins::available(name)?;
+    let old = if file(name)?.try_exists().map_err(|e| e.to_string())? { Some(load(name)?) } else { None };
+    if old.as_ref().is_some_and(|o| o.from.is_none() || o.url != url) {
+        return Err("That name is for another sign-in.".into());
+    }
+    let account = old.and_then(|o| o.account);
+    let from = Some(from.display().to_string());
+    let brought = cookies.clone();
+    write(
+        name,
+        &Login { cookies, brought, url: url.into(), signed, confirmed: Some(crate::jobs::now()), account, from, ..Default::default() },
+    )
 }
 pub type Stamp = (u64, i64, i64);
 pub fn changed(name: &str) -> Option<Stamp> {
@@ -217,7 +245,15 @@ impl Window {
         }
         write(
             &self.name,
-            &Login { cookies, storage, url: self.url.clone(), signed, confirmed: Some(crate::jobs::now()), account: self.account.clone() },
+            &Login {
+                cookies,
+                storage,
+                url: self.url.clone(),
+                signed,
+                confirmed: Some(crate::jobs::now()),
+                account: self.account.clone(),
+                ..Default::default()
+            },
         )?;
         Ok(count)
     }

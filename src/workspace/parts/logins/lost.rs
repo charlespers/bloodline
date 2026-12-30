@@ -18,7 +18,7 @@ static LEFT: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 /// Keep cookie values out of the task worker, including while the card is open.
 pub fn review(name: &str, site: &str) -> paths::Result<(String, Option<String>)> {
     let saved = login::load(name)?;
-    if login::sign_in_address(&saved.url)?.origin().ascii_serialization() != site {
+    if !saved.serves(site) {
         return Err("No matching saved sign-in. Check Sign-ins.".into());
     }
     Ok((saved.signed, saved.account))
@@ -151,9 +151,13 @@ fn ask(ws: &Arc<Workspace>, name: &str) -> paths::Result<Option<bool>> {
         return Err("This sign-in site is blocked.".into());
     }
     let before = Some(old.signed.clone());
-    let account = old.account.map(|a| format!(" as {a}")).unwrap_or_default();
+    let account = old.account.as_ref().map(|a| format!(" as {a}")).unwrap_or_default();
     let title = format!("Sign in to {name} again{account}?");
-    let said = put(ws, name, &site, &before, [&title, "Open the window", "Not now"], None, || false)?;
+    let generation = paths::random();
+    // He may have signed in again in his own Chrome since. Then one press is enough, and no window opens.
+    let fresh = bring::newer(&old);
+    let (press, saving) = if fresh.is_some() { ("Take it from Chrome", Some(generation.as_str())) } else { ("Open the window", None) };
+    let said = put(ws, name, &site, &before, [&title, press, "Not now"], saving, || false)?;
     if said != Some(true) {
         if said.is_some() && !asks::paused() {
             LEFT.lock().unwrap().insert(name.into(), old.signed);
@@ -163,9 +167,13 @@ fn ask(ws: &Arc<Workspace>, name: &str) -> paths::Result<Option<bool>> {
     if signed(name) != before {
         return Ok(Some(false));
     }
+    if let (Some(from), Some(cookies)) = (&old.from, fresh) {
+        login::bring(name, &old.url, cookies, std::path::Path::new(from), generation)?;
+        let _ = tell(ws, name, json!({"saved":true}));
+        return Ok(Some(true));
+    }
     let window = Window::open(name, &old.url)?;
     let title = format!("Signed in to {name}?");
-    let generation = paths::random();
     let said = put(ws, name, &site, &before, [&title, "Save it and go on", "Stop"], Some(&generation), || !window.browser.alive())?;
     if said == Some(true) {
         if signed(name) != before || asks::paused() || asks::blocked(&old.url) {

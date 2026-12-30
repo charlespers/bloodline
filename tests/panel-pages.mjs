@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer, request } from 'node:http'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { beside, sleep, until } from './panel.chrome.mjs'
 import { bin, Daemon, has, lacks, look, measured, now, push, run, shots, sound, sum, test } from './panel.real.mjs'
 
@@ -75,6 +76,23 @@ async function shop() {
 const seed = (d, name, url, more = {}) => {
   mkdirSync(join(d.home, 'logins'), { recursive: true })
   writeFileSync(join(d.home, `logins/${name}.json`), JSON.stringify({ url: `${url}/enter`, signed: 's1', cookies: [{ name: 'sid', value: 'first', domain: '127.0.0.1', path: '/' }], storage: {}, ...more }))
+}
+/** His Chrome with an account on a shop and on an AI plan, and what an advertiser left. */
+function hisChrome(home) {
+  const dir = join(home, '.config/google-chrome')
+  mkdirSync(join(dir, 'Default'), { recursive: true })
+  writeFileSync(join(dir, 'Local State'), JSON.stringify({ profile: { info_cache: { Default: { name: 'Ana' } } } }))
+  let db = new DatabaseSync(join(dir, 'Default/Cookies'))
+  const columns = 'creation_utc INTEGER,host_key TEXT,top_frame_site_key TEXT,name TEXT,value TEXT,encrypted_value BLOB,path TEXT,expires_utc INTEGER,is_secure INTEGER,is_httponly INTEGER,last_access_utc INTEGER,has_expires INTEGER,is_persistent INTEGER,priority INTEGER,samesite INTEGER,source_scheme INTEGER,source_port INTEGER,last_update_utc INTEGER,source_type INTEGER,has_cross_site_ancestor INTEGER'
+  db.exec(`CREATE TABLE meta(key LONGVARCHAR NOT NULL UNIQUE PRIMARY KEY, value LONGVARCHAR); INSERT INTO meta VALUES('version','24'),('last_compatible_version','24');
+    CREATE TABLE cookies(${columns.replaceAll(/(INTEGER|TEXT|BLOB)/g, '$1 NOT NULL')});
+    CREATE UNIQUE INDEX cookies_unique_index ON cookies(host_key, top_frame_site_key, has_cross_site_ancestor, name, path, source_scheme, source_port)`)
+  const at = (Math.floor(Date.now() / 1000) + 11644473600) * 1e6
+  for (const [i, host] of ['.shop.example', '.claude.ai', '.ads.example'].entries()) db.exec(`INSERT INTO cookies VALUES(${at + i},'${host}','','sid','one',x'','/',${at + 864e11},1,1,${at},1,1,1,-1,2,443,${at},0,0)`)
+  db.close()
+  db = new DatabaseSync(join(dir, 'Default/History'))
+  db.exec(`CREATE TABLE urls(id INTEGER PRIMARY KEY, url TEXT, visit_count INTEGER, hidden INTEGER); INSERT INTO urls(url,visit_count,hidden) VALUES('https://www.shop.example/cart',7,0),('https://claude.ai/new',9,0)`)
+  db.close()
 }
 const connected = p => until('connected', () => p.run(`import('./panel/state.js').then(m => m.S.live.tasks)`))
 const asks = d => d.call('ask.list')
@@ -214,6 +232,23 @@ test('SAFE-05 SAFE-08 SAFE-19 the first account: typed once, kept encrypted, loc
   await has(q, 'None yet', '[data-row=signins] summary')
   assert.deepEqual(await d.call('login.list'), [])
   assert.equal(await q.run(`document.activeElement !== document.body`), true, 'the keyboard is somewhere')
+}, { bins })
+test('accounts from his Chrome: he picks the sites, and agents have them without a window', async (d, c) => {
+  hisChrome(d.home)
+  const p = await c.open('task.html?screen=setup&of=signins', [360, 800])
+  await push(p, 'Use accounts from your Chrome')
+  await has(p, 'Your AI plans are left out.')
+  await has(p, 'shop.example')
+  await lacks(p, 'ads.example')
+  await has(p, 'Choose the sites first')
+  await p.run(`document.querySelector('.bring input[type=checkbox]').click()`)
+  await has(p, 'Let agents use 1 account')
+  await sound(p)
+  if (shots) await p.shot(join(shots, 'bring-360.png'))
+  await push(p, 'Let agents use 1 account')
+  await until('it is saved', async () => (await d.call('login.list'))[0]?.name === 'shop')
+  await has(p, 'Agents have it. Choose it to renew it.')
+  await has(p, 'Encrypted by your keyring')
 }, { bins })
 test('SAFE-19 files from before are encrypted with one press', async (d, c) => {
   const s = await shop()

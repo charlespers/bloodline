@@ -61,8 +61,14 @@ impl Place {
         self.config.join("google-chrome")
     }
     fn links(&self) -> PathBuf {
-        let data = env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| paths::home().join(".local/share"));
-        data.join("applications/omarchy-browser.desktop")
+        self.data().join("applications/omarchy-browser.desktop")
+    }
+    fn data(&self) -> PathBuf {
+        env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| paths::home().join(".local/share"))
+    }
+    /// The browser in the launcher, and its picture.
+    fn launcher(&self) -> [PathBuf; 2] {
+        ["applications/bloodline.desktop", "icons/hicolor/128x128/apps/bloodline.png"].map(|f| self.data().join(f))
     }
     fn updates(&self) -> String {
         // Chrome reads it where it will be, also in a test.
@@ -167,10 +173,23 @@ pub const STEPS: &[Step] = &[
         root: false,
     },
     Step {
+        name: "browser",
+        says: |p| {
+            format!(
+                "Puts Bloodline into the launcher, a browser of its own with the panel in it: {}. It starts with a copy of your Chrome's sign-ins, bookmarks, history and passwords.",
+                show(&p.launcher()[0])
+            )
+        },
+        check: check_browser,
+        apply: apply_browser,
+        remove: remove_browser,
+        root: false,
+    },
+    Step {
         name: "links",
         says: |p| {
             format!(
-                "Opens links from other apps in a small window: {}, which goes before Omarchy's own. Ctrl+Enter keeps the page as a tab, Escape closes it.",
+                "Opens links from other apps in a small window beside your others: {}, which goes before Omarchy's own. Ctrl+Enter keeps the page as a tab, Escape closes it.",
                 show(&p.links())
             )
         },
@@ -422,6 +441,40 @@ fn host(id: &str) -> Vec<u8> {
     // In the profile folder of his Chrome, so that no other Chrome on the machine finds it, such as those agents use.
     let host = json!({ "name": HOST, "description": "bloodline", "path": program(), "type": "stdio", "allowed_origins": [format!("chrome-extension://{id}/")] });
     (serde_json::to_string_pretty(&host).unwrap() + "\n").into_bytes()
+}
+
+/// The same for the browser of our own, which has its folders elsewhere.
+pub fn own_host(p: &Place, dir: &Path) -> Result<()> {
+    let id = p.id().ok_or("The panel isn't set up. Do it with: bloodline setup")?;
+    put(&dir.join(format!("NativeMessagingHosts/{HOST}.json")), &host(&id))
+}
+
+// ---- the browser of our own
+const ICON: &[u8] = include_bytes!("../ext/icons/128.png");
+fn launcher_text() -> String {
+    ours("#", &include_str!("../desktop/omarchy/browser.desktop").replace("PROGRAM", &program()))
+}
+fn check_browser(p: &Place) -> Is {
+    let [entry, icon] = p.launcher();
+    if stands(&entry, &launcher_text()) && fs::read(icon).is_ok_and(|had| had == ICON) {
+        Done
+    } else {
+        Todo("Bloodline isn't in the launcher.".into())
+    }
+}
+fn apply_browser(p: &Place) -> Result<()> {
+    let [entry, icon] = p.launcher();
+    if !stands(&entry, &launcher_text()) {
+        put(&entry, launcher_text().as_bytes())?
+    }
+    put(&icon, ICON)
+}
+fn remove_browser(p: &Place) -> Result<()> {
+    let [entry, icon] = p.launcher();
+    if unedited(&entry, "#") {
+        gone(&entry)?;
+    }
+    if fs::read(&icon).is_ok_and(|had| had == ICON) { gone(&icon) } else { Ok(()) }
 }
 
 // ---- files of ours that he may want to change

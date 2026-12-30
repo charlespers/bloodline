@@ -8,7 +8,8 @@ bloodline = {}
 -- keyboard focus behind other windows, where the user cannot read it.
 o.window("^chrome-ID-.*$", { float = true, center = true })
 o.window("^chrome-ID__.*$", { float = true, center = true })
-o.window("^chrome-ID__little\\.html.*$", { size = { 820, 620 } })
+-- A link from another app is a page to read beside what he does, so it takes its place among his windows.
+o.window("^chrome-ID__little\\.html.*$", { float = false })
 o.window("^chrome-ID__task\\.html.*$", { size = { wide, 720 }, tag = "-omarchy-titlebar" })
 
 -- An extension update can leave a New Tab in the old app window. Do not

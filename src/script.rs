@@ -7,7 +7,7 @@ use crate::paths::{self, Result};
 use crate::session::{self, Engines, Secrets, Session, Tab};
 use crate::workspace::parts::{
     asks::{self, Kind},
-    logins::{check, human, lost},
+    logins::{bring, check, human, lost},
     receipts,
 };
 use rquickjs::{CatchResultExt, Context, Function, Module, Runtime, Value as Js, WriteOptions, prelude::MutFn};
@@ -817,26 +817,47 @@ impl Work<'_> {
                 let card = |title: String, text: String, yes: &str| ask::card(Kind::SignIn, &title, &text, yes);
                 let site = session::origin(&url).unwrap_or(&url).to_string();
                 let text = format!("An agent needs you to sign in to {site}. A window opens for it, and the login is saved as \"{name}\".");
-                let mut first = card(format!("Sign in to {name}?"), text, "Open the window");
-                first.facts = share.iter().map(|t| ("Replace login in thread".into(), t.clone())).collect();
-                if !human::offer(&asks, &thread, &job, first, &url, &over)? {
-                    return Ok(Some(false));
+                let mut from_chrome = false;
+                // A name he gave to an account of another kind stays his.
+                let free = login::load(&name).map_or(true, |l| l.from.is_some() && l.serves(&site));
+                if free && bring::has(&asks.ws, &url) {
+                    let text = "You are signed in there in your Chrome. Agents get a copy of that sign-in, and no window opens.";
+                    let mut q = card(format!("Let agents use your account on {site}?"), text.into(), "Use it");
+                    q.choices.push(asks::Choice { key: "window".into(), label: "Sign in another way".into(), danger: false });
+                    q.facts = share.iter().map(|t| ("Replace login in thread".into(), t.clone())).collect();
+                    match asks.question(&thread, &job, q, None, &over).filter(|_| !over()).map(|(_, a)| a.choice).as_deref() {
+                        Some("yes") => from_chrome = true,
+                        Some("window") => {}
+                        _ => return Ok(Some(false)),
+                    }
                 }
-                let window = login::Window::open(&name, &url)?;
-                let text = format!("Sign in to {site} in the new window and leave it open. Then choose this.");
-                let then = card(format!("Signed in to {name}?"), text, "I'm signed in");
-                let done = asks.ask(&thread, &job, then, None, || over() || !window.browser.alive());
-                if done != Some(true) || over() {
-                    return Ok(Some(false));
+                let window = if from_chrome {
+                    bring::take(&asks.ws, &name, &url)?;
+                    None
+                } else {
+                    let mut first = card(format!("Sign in to {name}?"), text, "Open the window");
+                    first.facts = share.iter().map(|t| ("Replace login in thread".into(), t.clone())).collect();
+                    if !human::offer(&asks, &thread, &job, first, &url, &over)? {
+                        return Ok(Some(false));
+                    }
+                    Some(login::Window::open(&name, &url)?)
+                };
+                if let Some(window) = window {
+                    let text = format!("Sign in to {site} in the new window and leave it open. Then choose this.");
+                    let then = card(format!("Signed in to {name}?"), text, "I'm signed in");
+                    let done = asks.ask(&thread, &job, then, None, || over() || !window.browser.alive());
+                    if done != Some(true) || over() {
+                        return Ok(Some(false));
+                    }
+                    window.save()?;
                 }
-                window.save()?;
                 for key in share.iter().filter(|t| **t != thread) {
                     asks.ws
                         .daemon()?
                         .tool("session", json!({"login":name,"engine":"chrome"}), key, None)
                         .map_err(|e| format!("Login saved. Sharing stopped at thread {key}: {e}"))?;
                 }
-                Ok(done)
+                Ok(Some(true))
             })
         };
         std::thread::spawn(move || {

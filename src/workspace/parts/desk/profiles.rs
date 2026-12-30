@@ -20,13 +20,14 @@ pub fn same_panel(ws: &Workspace, id: Option<String>) -> Result<(), Fault> {
     }
     Ok(())
 }
-/// The first words of a connection from Chrome. The first profile ever is his, and any later one waits until he allows it.
+/// The first words of a connection from Chrome. The first profile ever is his, and so is that of the browser
+/// `bloodline browser` starts. Any later one waits until he allows it.
 pub fn hello(ws: &Workspace, line: &Arc<Line>, arg: &Value) -> Result<String, Fault> {
     let id = arg["profile"].as_str().filter(|id| id.len() <= 64).unwrap_or_default().to_string();
     if !id.is_empty() {
         ws.store.read().execute(
-            "INSERT INTO profile VALUES (?1, NOT EXISTS (SELECT 1 FROM profile WHERE allowed), ?2, ?2) ON CONFLICT DO UPDATE SET seen = ?2",
-            params![id, now()],
+            "INSERT INTO profile VALUES (?1, ?3 OR NOT EXISTS (SELECT 1 FROM profile WHERE allowed), ?2, ?2) ON CONFLICT DO UPDATE SET seen = ?2",
+            params![id, now(), arg["own"] == true],
         )?;
     }
     let mut open = OPEN.lock().unwrap();

@@ -1,5 +1,6 @@
 //! Only labels, origins and thread names go to a front end. Never probe a
 //! site to see whether it still accepts a cookie: even a GET may rotate it.
+pub mod bring;
 pub mod check;
 pub mod human;
 pub mod lost;
@@ -34,6 +35,8 @@ pub const MODULE: Module = Module {
         ("login.secret", Op::Slow(|w, c, a| human::handoff(w, c, a, true))),
         ("login.open", Op::Slow(|w, c, a| open(w, c, a, false))),
         ("login.refresh", Op::Slow(|w, c, a| open(w, c, a, true))),
+        ("login.chrome", Op::Slow(bring::sites)),
+        ("login.bring", Op::Slow(bring::bring)),
         ("login.forget", Op::Slow(remove::forget)),
     ],
     start: |ws| {

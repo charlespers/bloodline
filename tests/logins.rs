@@ -681,3 +681,75 @@ fn cancel_a_waiting_login_without_releasing_its_holder() {
     h.until("just the holder", |s| s["running"] == 1);
     h.cli("one", &["job", "cancel", &first]);
 }
+
+/// A Chrome profile with an account on shop.example and on an AI plan, an advertiser he never visits, and a sign-in that ends with
+/// the browser.
+fn his_chrome(h: &Home) -> std::path::PathBuf {
+    let dir = h.dir.join("config/google-chrome");
+    fs::create_dir_all(dir.join("Default")).unwrap();
+    fs::write(dir.join("Local State"), json!({"profile":{"info_cache":{"Default":{"name":"Ana"}}}}).to_string()).unwrap();
+    let db = rusqlite::Connection::open(dir.join("Default/Cookies")).unwrap();
+    db.execute_batch("CREATE TABLE meta(key LONGVARCHAR NOT NULL UNIQUE PRIMARY KEY, value LONGVARCHAR); INSERT INTO meta VALUES('version','24'),('last_compatible_version','24');
+        CREATE TABLE cookies(creation_utc INTEGER NOT NULL,host_key TEXT NOT NULL,top_frame_site_key TEXT NOT NULL,name TEXT NOT NULL,value TEXT NOT NULL,encrypted_value BLOB NOT NULL,path TEXT NOT NULL,expires_utc INTEGER NOT NULL,is_secure INTEGER NOT NULL,is_httponly INTEGER NOT NULL,last_access_utc INTEGER NOT NULL,has_expires INTEGER NOT NULL,is_persistent INTEGER NOT NULL,priority INTEGER NOT NULL,samesite INTEGER NOT NULL,source_scheme INTEGER NOT NULL,source_port INTEGER NOT NULL,last_update_utc INTEGER NOT NULL,source_type INTEGER NOT NULL,has_cross_site_ancestor INTEGER NOT NULL);
+        CREATE UNIQUE INDEX cookies_unique_index ON cookies(host_key, top_frame_site_key, has_cross_site_ancestor, name, path, source_scheme, source_port);").unwrap();
+    let now = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64 + 11_644_473_600) * 1_000_000;
+    let mut n = 0;
+    let mut put = |host: &str, name: &str, value: &str, stays: bool| {
+        n += 1;
+        let ends = if stays { now + 86_400_000_000 * 30 } else { 0 };
+        db.execute(
+            "INSERT INTO cookies VALUES(?1,?2,'',?3,?4,x'','/',?5,1,1,?1,?6,?6,1,-1,2,443,?1,0,0)",
+            rusqlite::params![now + n, host, name, value, ends, stays],
+        )
+        .unwrap();
+    };
+    put(".shop.example", "sid", "his-secret-one", true);
+    put("www.shop.example", "brief", "his-secret-two", false);
+    put(".claude.ai", "sessionKey", "his-plan", true);
+    put(".ads.example", "id", "x", true);
+    drop(db);
+    let db = rusqlite::Connection::open(dir.join("Default/History")).unwrap();
+    db.execute_batch("CREATE TABLE urls(id INTEGER PRIMARY KEY, url TEXT, visit_count INTEGER, hidden INTEGER);
+        INSERT INTO urls(url,visit_count,hidden) VALUES('https://www.shop.example/cart',7,0),('https://claude.ai/new',9,0),('https://nothing.example/',3,0);").unwrap();
+    dir.join("Default")
+}
+#[test]
+fn accounts_come_from_his_chrome_only_for_the_sites_he_names() {
+    let h = Home::new(json!({}));
+    let profile = his_chrome(&h);
+    script(&h, "secret-tool", r#"case "$1" in store) cat > "$0.key";; lookup) cat "$0.key";; esac"#);
+    let run = |args: &[&str]| {
+        let path = format!("{}:{}", h.dir.display(), std::env::var("PATH").unwrap());
+        let out = h.command(args).env("XDG_CONFIG_HOME", h.dir.join("config")).env("PATH", path).output().unwrap();
+        (String::from_utf8([out.stdout, out.stderr].concat()).unwrap(), out.status.success())
+    };
+    let before: Vec<_> = ["Cookies", "History"].iter().map(|f| fs::read(profile.join(f)).unwrap()).collect();
+    let (all, _) = run(&["login", "--from-chrome"]);
+    assert_eq!(all.lines().next(), Some("shop.example"), "{all}");
+    assert!(
+        !all.contains("claude.ai") && !all.contains("ads.example") && !all.contains("nothing.example") && !all.contains("his-"),
+        "{all}"
+    );
+    assert!(run(&["ws", "login.bring", r#"{"sites":["shop.example"]}"#]).0.contains("login.protect"), "not before they are encrypted");
+    let (said, good) = run(&["login", "--from-chrome", "www.shop.example", "claude.ai", "nothing.example"]);
+    assert!(!good);
+    has!(
+        said,
+        "shop.example: agents can use it as shop.",
+        "claude.ai: It holds an AI plan",
+        "nothing.example: Your Chrome has no sign-in for it."
+    );
+    assert!(!said.contains("his-"));
+    let (list, _) = run(&["ws", "login.list"]);
+    has!(list, "\"name\": \"shop\"", "https://shop.example");
+    assert!(!list.contains("his-") && !list.contains("claude"), "{list}");
+    has!(run(&["login", "--from-chrome"]).0, "shop.example  (agents have it as shop)");
+    // Both came, also the one that ends with the browser, and the file says neither.
+    let file = fs::read(h.dir.join("logins/shop.json")).unwrap();
+    assert!(!String::from_utf8_lossy(&file).contains("his-secret"));
+    has!(run(&["session", "--login", "shop"]).0, "Signed in with: shop");
+    // Once more is the same sign-in, not a second one.
+    has!(run(&["ws", "login.bring", r#"{"sites":["shop.example"]}"#]).0, "\"name\": \"shop\"", "\"cookies\": 2");
+    let after: Vec<_> = ["Cookies", "History"].iter().map(|f| fs::read(profile.join(f)).unwrap()).collect();
+    assert_eq!(before, after, "his Chrome stays as it was");
+}
