@@ -19,16 +19,23 @@ pub fn open(what: Option<&str>) -> Result<()> {
         None => "task.html".into(),
         Some("questions") => "task.html?deck".into(),
         Some(w) if w.starts_with("task:") => format!("task.html?id={}", encoded(&w[5..])),
-        Some(url) => {
-            // What isn't a page, or has nowhere to go, is for his browser as always.
-            let web = ["http://", "https://"].iter().any(|s| url.get(..s.len()).is_some_and(|start| start.eq_ignore_ascii_case(s)));
-            if !web || !place.has("little.html") {
-                return browser(url);
-            }
-            format!("little.html?u={}", encoded(url))
-        }
+        // What isn't a page, or has nowhere to go, is for his browser as always.
+        Some(url) => match little(&place, url) {
+            Some(page) => page,
+            None => return browser(url),
+        },
     };
     app(&place, &page)
+}
+fn little(place: &Place, url: &str) -> Option<String> {
+    let web = ["http://", "https://"].iter().any(|s| url.get(..s.len()).is_some_and(|start| start.eq_ignore_ascii_case(s)));
+    (web && place.has("little.html")).then(|| format!("little.html?u={}", encoded(url)))
+}
+/// The same for a link in the panel, which asks the daemon. So this only hands over to a Chrome that runs, and never becomes one.
+pub fn link(url: &str) -> Result<()> {
+    let place = Place::here();
+    let (page, id) = little(&place, url).zip(place.id()).ok_or("There is no window for links here.")?;
+    hand_over(&place.chrome(), &[&format!("--app=chrome-extension://{id}/{page}")]).ok_or("Chrome didn't take the link.".into())
 }
 pub fn picture(blob: &str) -> Result<()> {
     app(&Place::here(), &format!("task.html?capture={}", encoded(blob)))

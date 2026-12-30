@@ -368,12 +368,15 @@ const about = () => {
   const t = view === 'talk' && S.tasks.get(S.now)
   return t ? { id: t.id, title: t.title, state: t.state } : null
 }
-root.addEventListener('click', e => {
+root.addEventListener('click', async e => {
   const a = e.target.closest('a[href]')
   if (!a || e.button) return
   e.preventDefault()
   if (e.shiftKey) return tabs.beside({ url: a.href })
-  tabs.visit(a.href, { task: about(), active: !(e.ctrlKey || e.metaKey) })
+  const [url, task, active] = [a.href, about(), !(e.ctrlKey || e.metaKey)]
+  // Beside his windows, a tab would cover the page he has open in Chrome, or come where he can't see it.
+  if (active && (await ownWindow()) && (await call('desk.link', { url }).catch(() => false))) return
+  tabs.visit(url, { task, active })
 })
 root.addEventListener('auxclick', e => {
   const a = e.target.closest('a[href]')

@@ -207,6 +207,7 @@ Fields below are JSON keys, not positional arguments. `?` means optional, `[]` a
 | `screen.attach` | W | task or discard:true, blob (completed Screen PNG from bloodline screen) | {message} or {} on discard; keeps a note in the chosen task, not model input |
 | `desk.state` | R | — | Desk |
 | `desk.front` | S | title (Chrome window title prefix) | Boolean |
+| `desk.link` | S | url (HTTP or HTTPS) | true. Opens it in the window for links, as `bloodline open URL` does. The panel uses it in a window of its own |
 | `desk.look` | S | — | Refreshed Desk |
 | `desk.locked` | W | locked (boolean) | {} |
 | `desk.browser` | S | — | {came?} Opens the browser of its own, or brings it to the front. The first time it says what came over from Chrome |

@@ -597,7 +597,7 @@ fn links_from_other_apps_go_to_the_running_chrome_in_a_small_window() {
     // Chrome's own way: its second process says this to the first.
     let chrome = std::os::unix::net::UnixListener::bind(d.config("google-chrome/SingletonSocket")).unwrap();
     let heard = std::thread::spawn(move || {
-        (0..2)
+        (0..3)
             .map(|_| {
                 let (mut link, _) = chrome.accept().unwrap();
                 let mut said = String::new();
@@ -609,11 +609,15 @@ fn links_from_other_apps_go_to_the_running_chrome_in_a_small_window() {
     });
     d.good(&["open", "https://a.example/?q=1&r=\u{e9}#x"]);
     d.good(&["open", "task:t1&x"]);
+    // A link in the panel's own window comes the same way, and only one to a page.
+    d.good(&["ws", "desk.link", r#"{"url":"https://b.example/"}"#]);
+    assert!(!d.run(&["ws", "desk.link", r#"{"url":"file:///etc/hosts"}"#]).1);
     let heard = heard.join().unwrap();
     let id = d.id();
     assert_eq!((heard[0][0].as_str(), heard[0].len()), ("START", 4));
     assert_eq!(heard[0][3], format!("--app=chrome-extension://{id}/little.html?u=https%3A%2F%2Fa%2Eexample%2F%3Fq%3D1%26r%3D%C3%A9%23x"));
     assert_eq!(heard[1][3], format!("--app=chrome-extension://{id}/task.html?id=t1%26x"));
+    assert_eq!(heard[2][3], format!("--app=chrome-extension://{id}/little.html?u=https%3A%2F%2Fb%2Eexample%2F"));
     // What isn't a web page is his browser's, and never the panel's.
     d.good(&["open", "file:///etc/hosts"]);
     assert_eq!(fs::read_to_string(d.root.join("browser")).unwrap().trim(), "file:///etc/hosts");

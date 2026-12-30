@@ -40,6 +40,7 @@ pub const MODULE: Module = Module {
     ops: &[
         ("desk.state", Op::Read(|ws, _, _| state(ws))),
         ("desk.front", Op::Slow(front)),
+        ("desk.link", Op::Slow(link)),
         ("desk.look", Op::Slow(look)),
         ("desk.locked", Op::Write(locked)),
         ("desk.pages", Op::Write(pages)),
@@ -139,6 +140,20 @@ fn mend(_: &Arc<Workspace>, caller: Caller, arg: Value) -> Reply {
 fn front(_: &Arc<Workspace>, _: Caller, arg: Value) -> Reply {
     let a: Front = args(arg)?;
     Ok(json!(moment::front(&a.title)))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Link {
+    url: String,
+}
+/// A link he clicked in the panel's own window.
+fn link(_: &Arc<Workspace>, caller: Caller, arg: Value) -> Reply {
+    if caller != Caller::Front {
+        return Err(Fault::new("forbidden", "Only you can open a window."));
+    }
+    let a: Link = args(arg)?;
+    open::link(&a.url)?;
+    Ok(json!(true))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
