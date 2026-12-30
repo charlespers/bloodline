@@ -51,6 +51,8 @@ return snap({ find: "comments" })   // an outline with refs; after a plain snap(
 - **Routines.** On a schedule, when a page changes, or from a webhook. They ask before they act.
 - **Memory you can read.** Notes and history on your disk, searched locally. You see and approve what is kept.
 
+**A browser of its own.** `bloodline browser`, or Bloodline in the launcher, opens a second browser with the panel in it. It uses your Chrome's program with a folder of its own. The first time it copies your sign-ins, bookmarks, history and passwords from Chrome. `bloodline browser --import` does so again. Extensions and the data sites store outside cookies don't come along.
+
 Alt+B opens the panel, Alt+K searches everything. How it works, and every operation: [docs/WORKSPACE.md](docs/WORKSPACE.md).
 
 ## Your yes
@@ -74,6 +76,8 @@ In a session with a saved login, buttons called Post, Send, Pay, Delete and the 
 ## Sign-ins and secrets
 
 When a page wants you to sign in, the agent calls `await signIn("github")`. You are asked first, then a window opens for you to sign in. `bloodline login github https://github.com/login` does the same from a terminal. Other threads use it with `session({login: "github"})`.
+
+**Accounts you already have in Chrome** need no new sign-in. When an agent needs one, you are asked "Use your account from Chrome for this task?", and one yes is enough: no window opens and Chrome stays as it is. Or choose them yourself under Set up → Sign-ins, or with `bloodline login --from-chrome github.com`. Without a site the command lists them. Sign-ins of AI plans are never copied. Some sites keep a sign-in outside cookies, and some end one copy when the other renews it. Those need a sign-in of their own.
 
 Sites renew their cookies as they are used. What one thread is given goes back to the saved login, and the others take it over on their next run, so it lasts as long as the site allows. A thread that ends up on a sign-in page keeps that to itself and tells the agent to ask you.
 

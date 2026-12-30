@@ -210,9 +210,12 @@ pub fn command(words: Vec<String>) -> Result<bool> {
     }
 }
 /// The same from the panel.
-pub fn open(ws: &Arc<Workspace>, caller: Caller, _: Value) -> Reply {
+pub fn open(ws: &Arc<Workspace>, caller: Caller, a: Value) -> Reply {
     if caller != Caller::Front {
         return Err(Fault::new("forbidden", "Only you can open it."));
+    }
+    if a.as_object().is_some_and(|a| !a.is_empty()) {
+        return Err(Fault::new("arguments", "It takes nothing."));
     }
     let place = Place::here();
     if running() && hand_over(&dir(), &[]).is_some() {

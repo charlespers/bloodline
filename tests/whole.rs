@@ -461,6 +461,8 @@ fn panel_reference_matches_the_front() {
             "engine.enable" => json!({"id":"claude","enabled":false}),
             "engine.check" => json!({"id":"claude"}),
             "desk.test" => json!({"end":"test"}),
+            // without this it would open a browser
+            "desk.browser" => json!({"url":0}),
             _ => json!({}),
         };
         let response = f.call(name, arg);

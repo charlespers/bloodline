@@ -197,6 +197,8 @@ Fields below are JSON keys, not positional arguments. `?` means optional, `[]` a
 | `login.unlock` | S | — | Status. Open with the existing key after screen unlock or daemon restart |
 | `login.lock` | S | — | {locked:true} Close protected browser sessions and drop the key |
 | `login.list` | S | — | [{name,site,account,used,confirmed,threads:[],status}] status: unknown, expired, signed-out (reported by a thread), locked, unavailable. Does not contact sites |
+| `login.chrome` | S | profile? (directory of a browser profile) | {profile,sites:[{site,visits,used,name?}]} Sites his Chrome is signed in to, most visited first. No names or values of cookies. AI plans are left out |
+| `login.bring` | S | sites:[1-200], profile? | {saved:[{name,site,cookies}],left:[{site,why}]} Copies these sign-ins from his Chrome for agents, without a window. Needs unlocked storage. Never an AI plan |
 | `login.handoff` | S | url, confirm (exact HTTPS origin) | {site,shared:false,check} Open your Chrome, disconnect pages and leave them off |
 | `login.secret` | S | url, confirm (exact HTTPS origin) | {site,shared:false,check,id} Type **only** into the site form. The question takes Done or No. No automatic verification or return of the field |
 | `login.open` | S | name, url? (HTTPS, or HTTP on localhost or 127.0.0.1; omit to reopen), account? (label) | {id,site} Answer the sign-in question to save. Watch logins for {saved,error?} |
@@ -207,6 +209,7 @@ Fields below are JSON keys, not positional arguments. `?` means optional, `[]` a
 | `desk.front` | S | title (Chrome window title prefix) | Boolean |
 | `desk.look` | S | — | Refreshed Desk |
 | `desk.locked` | W | locked (boolean) | {} |
+| `desk.browser` | S | — | {came?} Opens the browser of its own, or brings it to the front. The first time it says what came over from Chrome |
 | `desk.pages` | W | off (boolean), number? | {off,number}; higher number wins, off wins ties |
 | `desk.profiles` | R | — | [{id,allowed,first,seen,open:count}] |
 | `desk.profile` | W | id, allowed (boolean) | Updated profile list. Closes this profile's connections |
