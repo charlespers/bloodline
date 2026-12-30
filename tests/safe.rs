@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 type Sent = Arc<Mutex<Vec<String>>>;
 const PAGE: &str = "<title>Shop</title><input name=text value=Hi><button>Send</button>";
@@ -50,16 +50,6 @@ fn writes(sent: &Sent) -> Vec<String> {
 }
 fn call(h: &Home, op: &str, arg: Value) -> Value {
     serde_json::from_str(&h.cli("", &["ws", op, &arg.to_string()])).unwrap()
-}
-fn until<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
-    let end = Instant::now() + Duration::from_secs(20);
-    loop {
-        if let Some(found) = look() {
-            return found;
-        }
-        assert!(Instant::now() < end, "{what}");
-        pause(50);
-    }
 }
 fn question(h: &Home, thread: &str) -> Value {
     until("a question", || call(h, "ask.list", json!({})).as_array()?.iter().find(|q| q["source"] == format!("thread:{thread}")).cloned())
@@ -654,41 +644,10 @@ fn an_icon_that_loads_late_does_not_take_the_place_of_the_question() {
     decide(&h, &q, "yes");
     until("the request", || (writes(&sent) == ["POST /send x"]).then_some(()));
 }
-/// His hand in the window he took a page over in: one click in the middle of it.
-fn click(port: u16) {
-    let get = || -> Option<Value> {
-        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).ok()?;
-        s.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
-        write!(s, "GET /json HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n").ok()?;
-        let mut text = vec![];
-        let _ = s.read_to_end(&mut text);
-        let text = String::from_utf8_lossy(&text).into_owned();
-        let all: Value = serde_json::from_str(&text[text.find("\r\n\r\n")?..]).ok()?;
-        all.as_array()?.iter().find(|t| t["type"] == "page" && t["title"].as_str().is_some_and(|t| t.starts_with("Take over"))).cloned()
-    };
-    let page = until("the window", get)["webSocketDebuggerUrl"].as_str().unwrap().to_string();
-    let link = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-    let (mut socket, _) = tungstenite::client(page, link).unwrap();
-    pause(1000); // until the picture of the page is there
-    for kind in ["mousePressed", "mouseReleased"] {
-        let at = json!({"type":kind,"x":400,"y":400,"button":"left","clickCount":1});
-        socket.send(json!({"id":1,"method":"Input.dispatchMouseEvent","params":at}).to_string().into()).unwrap();
-        socket.read().unwrap();
-    }
-}
 #[test]
 fn his_own_click_sends_from_the_page_he_has_and_no_other() {
-    use std::os::unix::fs::PermissionsExt;
     let h = Home::new(json!({}));
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let about = h.cli("a", &["doctor"]);
-    let real = about.lines().find_map(|l| l.strip_prefix("ok   chrome: ")).unwrap();
-    let window = h.dir.join("window");
-    let script = format!(
-        "#!/bin/sh\ncase \"$*\" in *--headless*) exec '{real}' \"$@\";; esac\nexec '{real}' --headless=new --remote-debugging-port={port} \"$@\"\n"
-    );
-    std::fs::write(&window, script).unwrap();
-    std::fs::set_permissions(&window, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (window, port) = window(&h);
     h.configure(json!({"chrome":window,"ask":["sh","-c","echo yes"],"secrets":{"PW":{"origin":h.url,"command":["echo","hunter2hunter"]}}}));
     h.cli("a", &["session", "--engine", "chrome"]);
     has!(h.run("a", TYPE_SECRET), "typed");

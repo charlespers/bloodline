@@ -233,7 +233,15 @@ impl Daemon {
                 thread::sleep(Duration::from_millis(50))
             }
             let (browser, tab) = self.page_of(key).ok_or("It has no page open in a browser of its own.")?;
-            browser.take_over(&tab, || crate::workspace::parts::asks::paused() || !browser.alive() || !browser.has_page(&tab.target))
+            let thread = self.thread(key);
+            browser.take_over(&tab, || {
+                // With the mouse alone he can sign in too, so it doesn't matter what he does there.
+                let his = crate::session::others(&browser, &tab) && {
+                    let mut s = thread.session.lock().unwrap();
+                    !s.saved.his && s.now_his(&tab).is_err()
+                };
+                his || crate::workspace::parts::asks::paused() || !browser.alive() || !browser.has_page(&tab.target)
+            })
         })();
         self.hands.lock().unwrap().remove(key);
         taken

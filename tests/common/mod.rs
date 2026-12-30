@@ -1,7 +1,7 @@
 //! A site and a daemon of its own for each test.
 #![allow(dead_code)]
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
@@ -143,6 +143,61 @@ pub fn pause(ms: u64) {
 }
 pub fn job(text: &str) -> String {
     text.split([' ', '.', '\n']).find(|w| w.len() == 9 && w.starts_with('j')).unwrap_or_else(|| panic!("no job in {text}")).into()
+}
+/// A Chrome whose windows for him open unseen, and the port that they are reached by.
+pub fn window(h: &Home) -> (PathBuf, u16) {
+    use std::os::unix::fs::PermissionsExt;
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let about = h.cli("a", &["doctor"]);
+    let real = about.lines().find_map(|l| l.strip_prefix("ok   chrome: ")).unwrap();
+    let window = h.dir.join("window");
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in *--headless*) exec '{real}' \"$@\";; esac\nexec '{real}' --headless=new --remote-debugging-port={port} \"$@\"\n"
+    );
+    fs::write(&window, script).unwrap();
+    fs::set_permissions(&window, fs::Permissions::from_mode(0o755)).unwrap();
+    (window, port)
+}
+/// The window he took a page over in, once it is there.
+fn taken(port: u16) -> impl FnMut(&str, Value) {
+    let get = || -> Option<Value> {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).ok()?;
+        s.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+        write!(s, "GET /json HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n").ok()?;
+        let mut text = vec![];
+        let _ = s.read_to_end(&mut text);
+        let text = String::from_utf8_lossy(&text).into_owned();
+        let all: Value = serde_json::from_str(&text[text.find("\r\n\r\n")?..]).ok()?;
+        all.as_array()?.iter().find(|t| t["type"] == "page" && t["title"].as_str().is_some_and(|t| t.starts_with("Take over"))).cloned()
+    };
+    let page = until("the window", get)["webSocketDebuggerUrl"].as_str().unwrap().to_string();
+    let link = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let (mut socket, _) = tungstenite::client(page, link).unwrap();
+    move |method, params| {
+        socket.send(json!({"id":1,"method":method,"params":params}).to_string().into()).unwrap();
+        let _ = socket.read(); // the window may be gone by then
+    }
+}
+/// One click of his in the middle of the page.
+pub fn click(port: u16) {
+    let mut tell = taken(port);
+    pause(1000); // until the picture of the page is there
+    for kind in ["mousePressed", "mouseReleased"] {
+        tell("Input.dispatchMouseEvent", json!({"type":kind,"x":400,"y":400,"button":"left","clickCount":1}));
+    }
+}
+pub fn hand_back(port: u16) {
+    taken(port)("Runtime.evaluate", json!({"expression":"document.querySelector('button').click()"}));
+}
+pub fn until<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Some(found) = look() {
+            return found;
+        }
+        assert!(Instant::now() < end, "{what}");
+        pause(50);
+    }
 }
 #[macro_export]
 macro_rules! has {

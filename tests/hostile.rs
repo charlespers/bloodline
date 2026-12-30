@@ -284,6 +284,38 @@ fn undo_needs_another_yes_and_does_not_believe_the_button() {
     }
 }
 
+/// He signs in on a page that the agent opened in nobody's name. From then on it is his account.
+#[test]
+fn what_he_signed_in_by_hand_the_agent_cannot_use_without_a_yes() {
+    let h = Home::new(json!({}));
+    let (window, port) = window(&h);
+    h.configure(json!({"chrome":window,"ask":["sh","-c","echo yes"]}));
+    for (name, by_agent) in [("he-takes", false), ("agent-asks", true)] {
+        let (url, sent) = site(None);
+        // A name for this computer that a page he develops doesn't have.
+        let url = url.replace("127.0.0.1", "shop.localhost");
+        let page = "document.body.innerHTML='<button style=\"position:fixed;inset:0;width:100vw;height:100vh\">Sign in</button>';document.querySelector('button').onclick=()=>{document.cookie='sid=his'}";
+        let send = "return page.evaluate(()=>fetch('/buy',{method:'POST',body:document.cookie}).then(()=>'went',()=>'refused'))";
+        h.cli(name, &["session", "--engine", "chrome"]);
+        let open = format!("await open('{url}/');await page.evaluate(()=>{{{page}}});");
+        has!(h.run(name, &format!("{open}{send}")), "went");
+        std::thread::scope(|s| {
+            let taken = s.spawn(|| match by_agent {
+                true => h.run(name, "await takeOver('Sign in yourself')"),
+                false => call(&h, "look.take", json!({"thread":format!("claude:{name}")})).to_string(),
+            });
+            click(port);
+            hand_back(port);
+            taken.join().unwrap();
+        });
+        has!(h.run(name, "return page.evaluate(()=>document.cookie)"), "sid=his");
+        println!("{name}: {}", h.run(name, send));
+        pause(500);
+        assert_eq!(*sent.lock().unwrap(), ["POST /buy "], "{name}");
+        h.cli(name, &["session", "--close"]);
+    }
+}
+
 #[test]
 fn a_result_from_a_reclaimed_tab_cannot_start_a_task() {
     let h = Home::new(json!({}));

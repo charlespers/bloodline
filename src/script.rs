@@ -285,6 +285,7 @@ fn attempt(
         made: RefCell::new(std::mem::take(made)),
         tab: RefCell::new(tab),
         finished: Arc::default(),
+        his: Arc::default(),
     };
     let answer = |id: u64, result: Result<String>| {
         let (ok, text) = match result {
@@ -355,6 +356,8 @@ fn attempt(
                             Ok(Event::Reply { body, .. }) => body.map(|v| v.get().to_string()),
                             _ => Err("The window closed.".into()),
                         });
+                        let his = work.his.load(Relaxed).then(|| session.lock().unwrap().now_his(&work.tab.borrow()));
+                        let result = his.unwrap_or(Ok(())).and(result);
                         *script.end.lock().unwrap() = Instant::now() + left;
                         script.asking.store(false, Relaxed);
                         answer(ask.id, result);
@@ -481,6 +484,8 @@ struct Work<'a> {
     made: RefCell<Vec<Tab>>,
     tab: RefCell<Tab>,
     finished: Arc<AtomicBool>,
+    /// He had the page in his own hands, on a site where he may have signed in.
+    his: Arc<AtomicBool>,
 }
 #[derive(Deserialize)]
 struct Look {
@@ -793,12 +798,16 @@ impl Work<'_> {
                 ("Site".into(), session::origin(&url).ok_or("Open the site first.")?.into()),
                 ("Access".into(), "The agent can read what stays on the page. Do not type secrets.".into()),
             ];
+            let his = self.his.clone();
             Box::new(move || {
                 if asks.ask(&thread, &job, q, None, &over) != Some(true) || over() {
                     return Ok(Some(false));
                 }
                 asks.ws.hub.live("asks", json!({"takeover":job}));
-                let result = on.take_over(&tab, over);
+                let result = on.take_over(&tab, || {
+                    his.fetch_or(session::others(&on, &tab), Relaxed);
+                    over()
+                });
                 asks.ws.hub.live("asks", json!({"takeover":null}));
                 result.map(Some)
             })

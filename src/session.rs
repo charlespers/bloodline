@@ -282,7 +282,7 @@ impl Session {
             || key.starts_with("routine:"))
     }
 
-    /// Something of his was typed into `tab`. From here on no page of this session sends anything without a yes.
+    /// Something of his was typed into `tab`, or he had it in his own hands. From here on no page of this session sends anything without a yes.
     pub fn now_his(&mut self, tab: &Tab) -> Result<()> {
         self.saved.his = true;
         let Some(c) = &self.context else { return Ok(()) };
@@ -706,6 +706,11 @@ pub fn opened_by(browser: &Browser, targets: &[Tab]) -> Vec<String> {
         i += 1;
     }
     all.split_off(targets.len())
+}
+/// Whether he may sign in on the page that `tab` is on now. One on this computer is one he develops, and nobody's account.
+pub fn others(browser: &Browser, tab: &Tab) -> bool {
+    let url = url::Url::parse(&url_of(browser, &tab.target));
+    url.is_ok_and(|u| u.host_str().is_some_and(|h| !matches!(h, "localhost" | "127.0.0.1" | "[::1]")))
 }
 /// Empty when the tab or its browser is gone.
 pub fn url_of(browser: &Browser, target: &str) -> String {
