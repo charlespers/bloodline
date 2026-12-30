@@ -146,7 +146,7 @@ pub const STEPS: &[Step] = &[
         name: "key",
         says: |p| {
             format!(
-                "Opens a small window with Super+{} and captures an area with Super+Alt+{}: a file of ours, {}, and one line at the end of {}. A copy of yours is kept first.",
+                "Shows the panel at the side of the screen with Super+{} and captures an area with Super+Alt+{}: a file of ours, {}, and one line at the end of {}. A copy of yours is kept first.",
                 key(p),
                 key(p),
                 show(&p.keys()),
@@ -754,7 +754,7 @@ fn take_back(p: &Place) -> Result<bool> {
 fn opening(p: &Place) {
     let binds: Vec<Value> = run("hyprctl", &["-j", "binds"]).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     if let Some(key) = binds.iter().find(|b| b["description"] == "Bloodline" && b["modmask"] == 64).and_then(|b| b["key"].as_str()) {
-        println!("Press Super+{key} for the floating window.");
+        println!("Press Super+{key} to show the panel at the side, and again to put it away.");
     } else if p.hyprland().exists() {
         println!("Hyprland did not confirm the key. Run bloodline doctor.");
     }

@@ -42,6 +42,7 @@ local function settle()
   local window = panel()
   local space = window and window.workspace
   if not space or space.special or not window.floating then return release() end
+  if (window.fullscreen or 0) ~= 0 then return end
   local monitor, gaps, border = space.monitor, sides("general.gaps_out"), hl.get_config("general.border_size")
   if not monitor or not monitor.scale or monitor.scale <= 0 then return end
   local width, height = monitor.width / monitor.scale, monitor.height / monitor.scale
@@ -64,28 +65,58 @@ local function settle()
     window = named(window),
   }))
 end
+-- Beside a window that fills the screen there is no room.
+local function shrink(window)
+  if (window.fullscreen or 0) ~= 0 then hl.dispatch(hl.dsp.window.fullscreen({ mode = window.fullscreen == 1 and "maximized" or "fullscreen", action = "unset", window = named(window) })) end
+end
 -- A window is in its place only on the next loop of the compositor.
 local function soon(f)
   hl.timer(f or settle, { type = "oneshot", timeout = 1 })
 end
 
-function bloodline.toggle()
-  local window, here = panel(), hl.get_active_workspace()
-  if not window then
-    hl.exec_cmd("PROGRAM open")
-  elseif window.workspace and window.workspace.id == here.id then
-    -- He may have made it wider or narrower.
-    if window.floating then wide = window.size.x end
-    hl.dispatch(hl.dsp.window.move({ workspace = away, follow = false, window = named(window) }))
-    soon()
-  else
-    hl.dispatch(hl.dsp.window.move({ workspace = here.id, follow = false, window = named(window) }))
-    soon(function()
-      settle()
-      hl.dispatch(hl.dsp.focus({ window = named(window) }))
-    end)
-  end
+-- hl.get_active_workspace() is a special workspace while one is shown.
+local function shown()
+  return hl.get_active_monitor().active_workspace
 end
+local function bring(window, here)
+  shrink(window)
+  for _, other in ipairs(hl.get_windows()) do
+    if other.workspace and other.workspace.id == here.id then shrink(other) end
+  end
+  hl.dispatch(hl.dsp.window.move({ workspace = here.id, follow = false, window = named(window) }))
+  soon(function()
+    settle()
+    hl.dispatch(hl.dsp.focus({ window = named(window) }))
+  end)
+end
+-- Back to the window he used before the panel.
+local function back(space, tiled)
+  local last
+  for _, other in ipairs(hl.get_windows()) do
+    if other.workspace and other.workspace.id == space.id and not ours(other) and not (tiled and other.floating) and (not last or other.focus_history_id < last.focus_history_id) then last = other end
+  end
+  if last then hl.dispatch(hl.dsp.focus({ window = named(last) })) end
+end
+function bloodline.toggle()
+  local window, here = panel(), shown()
+  if not window then return hl.exec_cmd("PROGRAM open") end
+  if not window.workspace or window.workspace.id ~= here.id then return bring(window, here) end
+  -- He may have made it wider or narrower.
+  if window.floating and (window.fullscreen or 0) == 0 then wide = window.size.x end
+  if ours(hl.get_active_window()) then back(here) end
+  for _, other in ipairs(hl.get_windows()) do
+    if ours(other) and other.workspace and other.workspace.id == here.id then
+      shrink(other)
+      hl.dispatch(hl.dsp.window.move({ workspace = away, follow = false, window = named(other) }))
+    end
+  end
+  soon()
+end
+-- Chrome can ask for the focus itself, as for a question he clicked. Hyprland would show the hidden workspace over everything.
+hl.on("workspace.special_active", function(space)
+  local window = space and space.name == away and panel()
+  if window and window.workspace and window.workspace.name == away then soon(function() bring(window, shown()) end) end
+end)
 for _, event in ipairs({ "window.open", "window.close", "window.move_to_workspace" }) do
   hl.on(event, function(window)
     if ours(window) then soon() end
@@ -97,11 +128,7 @@ o.bind("SUPER + KEY", "Bloodline", bloodline.toggle)
 -- Hyprland's own key for the window at the left looks only at floating windows from a floating one, and would stay in the panel.
 -- Both run, this one last.
 hl.bind("SUPER + LEFT", function()
-  local window, last = hl.get_active_window(), nil
-  if not ours(window) or not window.floating then return end
-  for _, other in ipairs(hl.get_windows()) do
-    if other.workspace and other.workspace.id == window.workspace.id and not other.floating and (not last or other.focus_history_id < last.focus_history_id) then last = other end
-  end
-  if last then hl.dispatch(hl.dsp.focus({ window = named(last) })) end
+  local window = hl.get_active_window()
+  if ours(window) and window.floating then back(window.workspace, true) end
 end)
 o.bind("SUPER + ALT + KEY", "Save part of the screen to a task", function() hl.exec_cmd("PROGRAM screen") end)

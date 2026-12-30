@@ -239,30 +239,55 @@ fn hyprland_can_read_our_file() {
     let Some(lua) = ["lua", "lua5.4", "luajit"].iter().find(|l| Command::new(l).arg("-v").output().is_ok()) else { return };
     let d = Desk::new();
     d.good(&["setup", "--yes"]);
+    // Hyprland as our file sees it: what it asks for is written down, and a move is done.
     let script = r#"
-        local said, on = {}, nil
-        local special = function(name) return "toggle " .. name end
-        hl = { on = function(event, f) on = f end, exec_cmd = function(c, o) table.insert(said, c .. " @ " .. o.workspace) end, dsp = { workspace = { toggle_special = special } } }
-        o = { bind = function(k, d, a) print(k, d, a) end,
-              window = function(m, r) print(m, r.float, r.workspace) end }
-        local windows, next_frame = {}, nil
-        hl.timer = function(f) next_frame = f end
-        hl.get_workspace_windows = function() return windows end
+        local on, later, keys, rules, space = {}, {}, {}, {}, { id = 3, name = "3", monitor = { x = 0, y = 0, width = 1920, height = 1200, scale = 1, reserved = { top = 26, right = 0, bottom = 0, left = 0 } } }
+        local windows, ran = {}, nil
+        local function find(name) for _, w in ipairs(windows) do if "address:" .. w.address == name then return w end end end
+        local act = {
+          move = function(o) return function() local w = find(o.window)
+            if o.workspace == 3 then w.workspace = space elseif o.workspace then w.workspace = { id = -98, name = o.workspace, special = true } else w.at = { x = o.x, y = o.y } end end end,
+          resize = function(o) return function() find(o.window).size = { x = o.x, y = o.y } end end,
+          fullscreen = function(o) return function() assert(o.action == "unset"); find(o.window).fullscreen = 0 end end,
+        }
+        hl = {
+          on = function(event, f) on[event] = f end, timer = function(f) table.insert(later, f) end, dispatch = function(f) f() end,
+          bind = function(k, f) keys[k] = f end, exec_cmd = function(c) ran = c end,
+          get_windows = function() return windows end, get_active_monitor = function() return { active_workspace = space } end,
+          get_active_window = function() for _, w in ipairs(windows) do if w.focus_history_id == 0 then return w end end end,
+          get_config = function(name) return ({ ["general.gaps_out"] = { top = 10, right = 10, bottom = 10, left = 10 }, ["general.gaps_in"] = 5, ["general.border_size"] = 2 })[name] end,
+          workspace_rule = function(r) r.set_enabled = function(r, yes) r.off = not yes end; table.insert(rules, r); return r end,
+          dsp = { window = act, focus = function(o) return function() for _, w in ipairs(windows) do w.focus_history_id = w.focus_history_id + 1 end; find(o.window).focus_history_id = 0 end end },
+        }
+        o = { bind = function(k, d, f) print(k, d); keys[k] = f end, window = function(m, r) print(m, r.float) end }
         dofile(arg[1])
-        on({ name = "special:other", is_empty = true })
-        assert(not next_frame)
-        on({ name = "special:bloodline", is_empty = true, visible = true })
-        next_frame()
-        on({ name = "special:bloodline", is_empty = true, visible = true })
-        windows = {{class = "chrome-" .. arg[2] .. "__task.html-Default", title = "Tasks"}}
-        next_frame()
-        print(#said, said[1])"#;
+        local function wait() while #later > 0 do table.remove(later, 1)() end end
+        wait()
+        keys["SUPER + B"]()
+        print("ran " .. ran)
+        local his = { address = "1", class = "foot", title = "", workspace = space, focus_history_id = 0, fullscreen = 2, floating = false }
+        local panel = { address = "2", class = "chrome-" .. arg[2] .. "__task.html-Default", title = "Tasks", workspace = { id = -98, name = "special:bloodline", special = true }, focus_history_id = 1, fullscreen = 0, floating = true }
+        windows = { his, panel }
+        local function side(what)
+          wait()
+          local rule = rules[#rules]
+          print(what, panel.workspace.name, panel.at.x, panel.at.y, panel.size.x, panel.size.y, rule.workspace, rule.gaps_out.right, rule.off and "off" or "on")
+        end
+        keys["SUPER + B"](); side("shown")
+        assert(his.fullscreen == 0 and panel.focus_history_id == 0)
+        keys["SUPER + LEFT"](); assert(his.focus_history_id == 0)
+        panel.size.x = 400
+        hl.dispatch(hl.dsp.focus({ window = "address:2" }))
+        keys["SUPER + B"](); side("away"); assert(his.focus_history_id == 0)
+        on["workspace.special_active"]({ name = "special:bloodline" }); side("asked")"#;
     fs::write(d.root.join("try.lua"), script).unwrap();
     let out = Command::new(lua).arg(d.root.join("try.lua")).arg(d.config("hypr/bloodline.lua")).arg(d.id()).output().unwrap();
     let said = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
     let id = d.id();
-    has!(said, format!("^chrome-{id}__.*$\ttrue"), "SUPER + B\tBloodline\ttoggle bloodline");
-    has!(said, format!("1\t{} open @ special:bloodline silent", env!("CARGO_BIN_EXE_bloodline")));
+    has!(said, format!("^chrome-{id}__.*$\ttrue"), "SUPER + B\tBloodline");
+    has!(said, format!("ran {} open", env!("CARGO_BIN_EXE_bloodline")));
+    has!(said, "shown\t3\t1428\t38\t480\t1150\tr[3-3]\t504\ton", "away\tspecial:bloodline\t1428\t38\t400\t1150\tr[3-3]\t504\toff");
+    has!(said, "asked\t3\t1508\t38\t400\t1150\tr[3-3]\t424\ton");
 }
 
 struct Bar(std::process::Child, BufReader<std::process::ChildStdout>);

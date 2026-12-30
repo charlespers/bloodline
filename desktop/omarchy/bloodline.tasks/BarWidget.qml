@@ -33,6 +33,6 @@ BarWidget {
     tooltipText: root.waiting === 0 && root.working === 0 ? "No agent is working"
       : (root.waiting > 0 ? root.counted(root.waiting, "question waits", "questions wait") + " for you\n" : "")
         + root.counted(root.working, "agent works", "agents work")
-    onPressed: Quickshell.execDetached(["hyprctl", "dispatch", "hl.dsp.workspace.toggle_special(\"bloodline\")"])
+    onPressed: Quickshell.execDetached(["hyprctl", "eval", "bloodline.toggle()"])
   }
 }
