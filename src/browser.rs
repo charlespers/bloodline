@@ -590,7 +590,9 @@ impl Browser {
         Err(format!("The browser did not answer {method} in time."))
     }
     pub fn call(&self, session: Option<&str>, method: &str, params: Value, timeout: Duration) -> Result<Value> {
-        if self.holds && self.bidi.is_none() && matches!(method, "Target.closeTarget" | "Target.disposeBrowserContext") {
+        let closes = matches!(method, "Target.closeTarget" | "Target.disposeBrowserContext");
+        let _turn = self.bidi.as_ref().filter(|_| closes || method == "Target.createTarget").map(|b| b.turn.lock().unwrap());
+        if self.holds && self.bidi.is_none() && closes {
             self.hush(&params);
         }
         serde_json::from_str(self.call_raw(session, method, params, timeout)?.get()).map_err(|e| e.to_string())

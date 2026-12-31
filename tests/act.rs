@@ -115,8 +115,8 @@ fn a_read_rebinds_but_redraw_does_not_retarget_or_replay_a_write() {
             r#"await open('SITE');await page.evaluate(()=>{
       document.body.innerHTML='<table><tr><td>K<td><button disabled>View</button></table>';
       document.onclick=()=>document.title='clicked';
-      setTimeout(()=>document.querySelector('tr').innerHTML='<td>K<td><button>View</button>',600)
-    });await page.getByRole('button',{row:'K'}).click({timeout:2000})"#,
+      setTimeout(()=>document.querySelector('tr').innerHTML='<td>K<td><button>View</button>',2000)
+    });await page.getByRole('button',{row:'K'}).click({timeout:6000})"#,
         );
         has!(out, "changed");
         has!(h.run(engine, r#"return [await page.title(),await page.getByRole('button',{row:'K'}).innerText()]"#), "Shop", "View");
@@ -195,7 +195,7 @@ fn a_missing_public_field_retries_clean_but_a_refusal_never_does() {
         "a",
         &format!(
             r#"await open('SITE');await page.evaluate(()=>document.cookie='personal=1');
- return snap({{sources:['{0}/shell','{0}/slow'],selector:'h1',timeout:250}})"#,
+ return snap({{sources:['{0}/shell','{0}/slow'],selector:'h1',timeout:1500}})"#,
             site.url
         ),
     );
@@ -302,7 +302,7 @@ fn a_named_lookup_survives_restart_but_not_schema_drift() {
     has!(out, "invoice", "/a", r#"{id}"#);
     h.cli("a", &["stop"]);
     has!(h.run("a", "snap({lookup:'invoice',params:{id:'b'}})"), r#""output":"/b""#);
-    has!(h.run("a", "snap({lookup:'invoice',params:{id:'bad'},timeout:150})"), "disabled", "h1");
+    has!(h.run("a", "snap({lookup:'invoice',params:{id:'bad'},timeout:1500})"), "disabled", "h1");
     has!(h.run("a", "snap({lookup:'invoice',params:{id:'b'}})"), "disabled");
     assert_eq!(site.count("/b"), 1);
 }

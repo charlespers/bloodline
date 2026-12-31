@@ -13,6 +13,8 @@ type Handler = Box<dyn FnOnce(&Browser, Result<Value>) + Send>;
 pub(super) struct Bridge {
     collector: std::sync::OnceLock<Value>,
     pending: Mutex<HashMap<u64, Handler>>,
+    /// Firefox loses a tab that it is still opening when another one closes. So these take turns.
+    pub(super) turn: Mutex<()>,
 }
 
 impl Browser {

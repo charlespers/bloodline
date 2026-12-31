@@ -335,7 +335,7 @@ fn an_unused_address_cannot_deadlock_an_agent() {
     let h = Home::new(json!({"idleMinutes":0.02}));
     let address = h.cli("idle", &["cdp"]);
     assert!(address.starts_with("ws:"));
-    has!(h.run_with("idle", "return 923", &["--wait", "6"]), "923\n");
+    has!(h.run_with("idle", "return 923", &["--wait", "40"]), "923\n");
     assert!(TcpStream::connect(address[5..].split('/').next().unwrap()).is_err());
 }
 

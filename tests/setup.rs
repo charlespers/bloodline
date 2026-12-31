@@ -250,10 +250,13 @@ fn an_update_ends_the_old_program_or_says_that_it_goes_on() {
     // The daemon of an earlier program, in whose place this one was put.
     let earlier = |code: &str| {
         d.good(&["stop", "--force"]);
+        let _ = fs::remove_file(&old); // The one that is just ending can still use it.
         fs::copy(env!("CARGO_BIN_EXE_bloodline"), &old).unwrap();
         let mut command = Command::new(&old);
         command.args(["run", code, "--background"]).env_clear().envs(d.command(&[]).get_envs().filter_map(|(k, v)| Some((k, v?))));
-        assert!(command.output().unwrap().status.success());
+        // Another test that starts a program just now can still hold the copy open for writing.
+        let out = common::until("a copy that is closed", || command.output().ok());
+        assert!(out.status.success());
         pid()
     };
     let was = earlier("for (;;) await new Promise(done => setTimeout(done, 500))");
@@ -868,8 +871,7 @@ fn a_crash_is_told_once_without_what_it_was_working_on() {
     // The daemon that asked may have ended since. His answer still does what it says.
     d.good(&["stop"]);
     ws("ask.answer", json!({ "id": again[0]["id"], "hash": again[0]["hash"], "choice": "look" }));
-    pause(300);
-    let task = ws("task.list", json!({}))[0].clone();
+    let task = common::until("the task he asked for", || ws("task.list", json!({})).get(0).cloned());
     assert_eq!((&task["title"], &task["access"]), (&json!("Find out why bloodline broke, and say how to repair it."), &json!("read")));
     // Ending as it should is no crash.
     assert_eq!(ws("ask.list", json!({})).as_array().unwrap().len(), 1);

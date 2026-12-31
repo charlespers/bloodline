@@ -170,8 +170,8 @@ fn a_killed_daemon_does_not_leave_a_secret_command_running() {
     let h = Home::new(json!({}));
     let marker = h.dir.join("waiting");
     let command = json!(["sh", "-c", "echo $$ > \"$1\"; exec sleep 60", "test", marker]);
-    h.configure(json!({"secrets":{"PW":{"origin":h.url,"command":command}}}));
-    h.run_with("a", "await open('SITE'); await fillSecret('[name=w]', 'PW')", &["--background"]);
+    h.configure(json!({"ask":["echo","yes"],"secrets":{"PW":{"origin":h.url,"command":command}}}));
+    h.run_with("a", "await open('SITE/test/login'); await fillSecret('[name=w]', 'PW')", &["--background"]);
     let pid = h.status()["pid"].as_i64().unwrap() as i32;
     let child: i32 = common::until("secret command", || std::fs::read_to_string(&marker).ok()?.trim().parse().ok());
     assert!(pid > 1 && child > 1);
