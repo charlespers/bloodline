@@ -1,0 +1,73 @@
+name: Prepare release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, target: x86_64-unknown-linux-musl, name: linux-x86_64 }
+          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, name: linux-arm64 }
+          - { runner: macos-15, target: aarch64-apple-darwin, name: macos-arm64 }
+          - { runner: macos-15-intel, target: x86_64-apple-darwin, name: macos-x86_64 }
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: ${{ matrix.target }}
+      PLATFORM: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: { persist-credentials: false }
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -qy musl-tools
+      - run: |
+          rustup target add "$TARGET"
+          cargo build --locked --release --target "$TARGET"
+          cp "target/$TARGET/release/bloodline" .
+          test "v$(./bloodline --version | cut -d' ' -f2)" = "$GITHUB_REF_NAME"
+          if [[ $RUNNER_OS == Linux ]]; then
+            file bloodline | grep -E 'static(-pie|ally) linked'
+          fi
+          COPYFILE_DISABLE=1 tar -czf "bloodline-${GITHUB_REF_NAME#v}-$PLATFORM.tar.gz" bloodline LICENSE
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ${{ matrix.name }}
+          path: bloodline-*.tar.gz
+          if-no-files-found: error
+
+  draft:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          path: dist
+          merge-multiple: true
+      - run: packaging/release "$GITHUB_REF_NAME" dist
+      - run: tests/ship-install.sh dist
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: dist/*
+      # Only create a new draft. Never patch or publish an existing release on a rerun.
+      - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          script: |
+            const fs = require('node:fs')
+            const { data } = await github.rest.repos.createRelease({
+              ...context.repo, tag_name: process.env.GITHUB_REF_NAME, draft: true
+            })
+            for (const name of fs.readdirSync('dist')) {
+              await github.rest.repos.uploadReleaseAsset({
+                ...context.repo, release_id: data.id, name, data: fs.readFileSync('dist/' + name),
+                headers: { 'content-type': 'application/octet-stream' }
+              })
+            }

@@ -1,0 +1,8 @@
+.lend :is(p,pre,label) { margin: 0 0 12px; overflow-wrap: anywhere; }
+.lend b { display: block; margin-bottom: 12px; }
+.lend label { display: flex; gap: 10px; align-items: baseline; cursor: pointer; }
+.lend label:has(:checked) { color: var(--accent); }
+.lend small, .lend p { display: block; color: var(--dim); font-size: 13px; }
+.lend pre { padding: 10px; white-space: pre-wrap; background: var(--raise); font: 13px/1.5 var(--mono); }
+.lend :is(textarea,input:not([type])) { width: 100%; padding: 7px 11px; border: 1px solid var(--edge); background: var(--bg); margin-bottom: 12px; }
+.lend .btn { margin-bottom: 12px; }

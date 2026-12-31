@@ -24,7 +24,8 @@ pub fn seconds(s: f64) -> Duration {
 pub struct Record {
     pub id: String,
     pub thread: String,
-    code: String,
+    #[serde(skip_deserializing)]
+    code: String, // Older versions require the field, not the script.
     pub background: bool,
     status: String,
     seconds: f64,
@@ -34,13 +35,32 @@ pub struct Record {
     pub images: Vec<Picture>,
     notes: Vec<String>,
     place: String,
+    /// Its result was given to whoever asked for it.
+    #[serde(default = "yes")]
+    pub told: bool,
+}
+fn yes() -> bool {
+    true
 }
 impl Record {
     pub fn load(id: &str) -> Option<Record> {
         serde_json::from_slice(&std::fs::read(dir().join(paths::safe_name(id).ok()?).with_extension("json")).ok()?).ok()
     }
+    pub fn status(&self) -> &str {
+        &self.status
+    }
     fn text_file(&self) -> PathBuf {
         dir().join(&self.id).with_extension("txt")
+    }
+    /// Notes on disk that this result was given out.
+    pub fn told(&self) {
+        if let Some(mut kept) = Record::load(&self.id).filter(|r| !r.told) {
+            kept.told = true;
+            let _ = kept.keep();
+        }
+    }
+    fn keep(&self) -> Result<()> {
+        paths::write_private(&dir().join(&self.id).with_extension("json"), &serde_json::to_vec(self).map_err(|e| e.to_string())?)
     }
     /// What an agent reads. The rest of a long result goes to a file it can open.
     pub fn show(&self, max: usize) -> Result<String> {
@@ -49,6 +69,10 @@ impl Record {
             out.push(format!("Job {} {} in {:.1} s", self.id, self.status, self.seconds))
         }
         match self.text.char_indices().nth(max) {
+            // The restricted task tools cannot open local files.
+            Some((cut, _)) if crate::workspace::parts::owner(&self.thread) != self.thread => {
+                out.push(format!("{}\n… Partial page. Use visible filters if allowed.", &self.text[..cut]));
+            }
             Some((cut, _)) => {
                 paths::write_private(&self.text_file(), self.text.as_bytes())?;
                 out.push(self.text[..cut].into());
@@ -70,6 +94,7 @@ impl Record {
 enum Stage {
     Queued,
     Running,
+    Saving,
     Ended,
 }
 struct Progress {
@@ -83,28 +108,28 @@ pub struct Job {
     pub thread: String,
     /// None for a background job, which has a tab of its own.
     pub tab: Option<String>,
-    code: String,
     started: Instant,
     pub limit: f64,
     pub cancelled: Arc<AtomicBool>,
     pub log: Arc<Mutex<Vec<String>>>,
+    /// It waits for the user to answer.
+    pub asking: Arc<AtomicBool>,
     wake: mpsc::Sender<Event>,
     progress: Mutex<Progress>,
     change: Condvar,
 }
 impl Job {
-    pub fn new(thread: &str, code: &str, tab: Option<String>, limit: f64, wake: mpsc::Sender<Event>) -> Job {
-        let code = code.trim().lines().next().unwrap_or_default().chars().take(80).collect();
+    pub fn new(thread: &str, tab: Option<String>, limit: f64, wake: mpsc::Sender<Event>) -> Job {
         let progress = Mutex::new(Progress { stage: Stage::Queued, record: None, shown: tab.is_none() });
         Job {
             id: format!("j{}", &paths::random()[..8]),
             thread: thread.into(),
             tab,
-            code,
             started: Instant::now(),
             limit,
             cancelled: Arc::default(),
             log: Arc::default(),
+            asking: Arc::default(),
             wake,
             progress,
             change: Condvar::new(),
@@ -114,6 +139,9 @@ impl Job {
     pub fn show(&self) -> &str {
         self.progress.lock().unwrap().shown = true;
         &self.id
+    }
+    pub fn runs(&self) -> bool {
+        matches!(self.progress.lock().unwrap().stage, Stage::Running | Stage::Saving)
     }
     pub fn ended(&self) -> bool {
         self.progress.lock().unwrap().stage == Stage::Ended
@@ -144,7 +172,7 @@ impl Job {
         let record = Record {
             id: self.id.clone(),
             thread: self.thread.clone(),
-            code: self.code.clone(),
+            code: String::new(),
             background: self.tab.is_none(),
             status: status.into(),
             seconds: self.started.elapsed().as_secs_f64(),
@@ -154,16 +182,22 @@ impl Job {
             images: out.images,
             notes: out.notes,
             place: out.place,
+            told: false,
         };
         let mut p = self.progress.lock().unwrap();
         if p.stage == Stage::Ended {
             return;
         }
-        if p.shown {
-            let text = serde_json::to_vec(&record).unwrap();
-            if let Err(e) = paths::write_private(&dir().join(&self.id).with_extension("json"), &text) {
-                eprintln!("The result of {} was not kept: {e}", self.id)
+        // Hold this run's place while the disk is full, not an unbounded backlog of results.
+        while p.shown
+            && let Err(e) = record.keep()
+        {
+            if p.stage == Stage::Queued || self.cancelled.load(Relaxed) {
+                eprintln!("The result of {} was not kept: {e}", self.id);
+                break;
             }
+            p.stage = Stage::Saving;
+            p = self.change.wait_timeout(p, Duration::from_secs(1)).unwrap().0;
         }
         p.stage = Stage::Ended;
         p.record = Some(Arc::new(record));
@@ -181,12 +215,16 @@ impl Job {
             "being cancelled"
         } else if p.stage == Stage::Queued {
             "queued"
+        } else if p.stage == Stage::Saving {
+            "finished and waiting to save. Check disk space; do not run it again"
+        } else if self.asking.load(Relaxed) {
+            "waiting for the user, who can answer on their desktop, in this chat if it shows the question, or with \"bloodline approve\" in a terminal"
         } else {
             "running"
         };
         let log = self.log.lock().unwrap();
         let last = log[log.len().saturating_sub(5)..].iter().map(|l| format!("\n  {}", l.chars().take(200).collect::<String>()));
-        Err(format!("Job {} is {stage} ({} s): {}{}", self.id, self.started.elapsed().as_secs(), self.code, last.collect::<String>()))
+        Err(format!("Job {} is {stage} ({} s){}", self.id, self.started.elapsed().as_secs(), last.collect::<String>()))
     }
 }
 

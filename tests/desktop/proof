@@ -1,0 +1,23 @@
+#!/bin/bash
+# In the disposable VM only, after setup. Run once in a fresh guest.
+[[ $HOME == /home/test && $BLOODLINE_HOME == /home/test/bl && -e /session ]] || exit 1
+set -eu
+mkdir -p proof
+echo '<h1>Before</h1><script>console.error("unchanged")</script>' >proof/index.html
+CLAUDE_CODE_SESSION_ID=proof python -m http.server 8809 --bind 127.0.0.1 -d proof >proof.log 2>&1 </dev/null &
+pid=$!
+trap 'kill "$pid"' EXIT
+for i in {1..100}; do ss -Hltn | grep -q ':8809 ' && break; sleep .1; done
+bloodline ws thread.hook '{"vendor":"claude","event":{"hook_event_name":"UserPromptSubmit","session_id":"proof","prompt":"Restyle"}}'
+for i in {1..100}; do grep -q 'GET / ' proof.log && ! pgrep -af '^[^ ]*chrome --remote-debugging-pipe' >/dev/null && break; sleep .1; done
+echo '<h1>After</h1><script>console.error("unchanged");console.error("broken button")</script>' >proof/index.html
+bloodline ws thread.hook '{"vendor":"claude","event":{"hook_event_name":"Stop","session_id":"proof"}}'
+for i in {1..100}; do task=$(bloodline ws task.list|jq -r '.[]|select(.source=="agent:claude:proof")|.id'|head -1); [[ $task ]] && break; sleep .1; done
+cat proof.log
+test -n "$task"
+for i in {1..100}; do
+  bloodline ws task.get "{\"id\":\"$task\"}" | jq -e '.messages[0]' >/dev/null && break
+  sleep .1
+done
+bloodline ws task.get "{\"id\":\"$task\"}"|jq -e '.messages[0] | (.text | contains("broken button")) and (.data.pictures | length == 2)'
+bloodline open task:$task

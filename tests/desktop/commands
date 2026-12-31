@@ -1,0 +1,66 @@
+"""In the disposable VM. Read assignments from a new policy profile, without setting shortcuts."""
+import json
+import os
+from pathlib import Path
+import tempfile
+import time
+
+assert os.getenv("BLOODLINE_HOME") == "/home/test/bl" and Path("/session").exists()
+profile = Path(tempfile.mkdtemp())
+extension = Path("/usr/share/bloodline/id").read_text().strip()
+read, send = os.pipe()
+receive, write = os.pipe()
+pid = os.fork()
+if not pid:
+    os.dup2(read, 3, inheritable=True)
+    os.set_inheritable(3, True)
+    os.dup2(write, 4)
+    os.execvp("google-chrome-stable", ["google-chrome-stable", "--ozone-platform=wayland",
+        "--no-first-run", "--no-default-browser-check", f"--user-data-dir={profile}",
+        "--remote-debugging-pipe", "about:blank"])
+os.close(read)
+os.close(write)
+stream = os.fdopen(receive, "rb")
+seq = 0
+
+
+def call(method, params=None, session=None):
+    global seq
+    seq += 1
+    request = dict(method=method, id=seq, params=params or {})
+    if session:
+        request["sessionId"] = session
+    os.write(send, json.dumps(request).encode() + b"\0")
+    while True:
+        line = bytearray()
+        while (ch := stream.read(1)) != b"\0":
+            assert ch
+            line.extend(ch)
+        response = json.loads(line)
+        if response.get("id") == seq:
+            assert "result" in response, response.get("error")
+            return response["result"]
+
+
+try:
+    print(call("Browser.getVersion")["product"])
+    end = time.monotonic() + 20
+    while not (profile / "Default/Extensions" / extension).is_dir():
+        assert time.monotonic() < end, "No policy installation"
+        time.sleep(.1)
+    page = call("Target.createTarget", {"url": "chrome://extensions/shortcuts"})
+    session = call("Target.attachToTarget", dict(**page, flatten=True))["sessionId"]
+    while time.monotonic() < end:
+        result = call("Runtime.evaluate", {"expression": f"chrome.developerPrivate.getExtensionInfo('{extension}').then(e=>e.commands.map(c=>[c.name,[c.keybinding,c.isActive]]))",
+            "returnByValue": True, "awaitPromise": True}, session)["result"].get("value")
+        if result:
+            keys = dict(result)
+            print(keys)
+            assert keys["_execute_action"] == ["Alt+B", True]
+            assert keys["find"] == ["Alt+K", True]
+            break
+        time.sleep(.1)
+    assert result
+finally:
+    call("Browser.close")
+    os.waitpid(pid, 0)

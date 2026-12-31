@@ -1,0 +1,20 @@
+pkgname=bloodline-bin
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc='Background browser sessions for coding agents'
+arch=(x86_64 aarch64)
+url=https://github.com/charlespers/bloodline
+license=(MIT)
+provides=("bloodline=$pkgver")
+conflicts=(bloodline)
+optdepends=('openssl: sign the Chrome panel' 'libsecret: keep sign-ins' 'poppler: read PDFs')
+options=(!strip !debug)
+source_x86_64=("$url/releases/download/v$pkgver/bloodline-$pkgver-linux-x86_64.tar.gz")
+sha256sums_x86_64=('@LINUX_X86_64@')
+source_aarch64=("$url/releases/download/v$pkgver/bloodline-$pkgver-linux-arm64.tar.gz")
+sha256sums_aarch64=('@LINUX_ARM64@')
+
+package() {
+    install -Dm755 bloodline "$pkgdir/usr/bin/bloodline"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

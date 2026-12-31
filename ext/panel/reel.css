@@ -1,0 +1,31 @@
+.reel h3 { font-size: 15px; line-height: 1.35; font-weight: 650; margin: 0 0 2px; overflow-wrap: anywhere; }
+.reel p { margin: 0; }
+.reel > .calm + .acts { margin-top: 14px; }
+.reel .about { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; font-size: 13px; margin-bottom: 10px; }
+.reel .about > p { flex: 1; }
+.reel .top { position: sticky; top: -14px; z-index: 1; background: var(--bg); padding: 8px 0; margin-bottom: 2px; }
+.reel .top .acts { margin-top: 8px; }
+.reel :is([role='status'], .only, .hint) { font-size: 12px; }
+.reel .top :is(p):not(:empty) { margin-top: 7px; }
+.reel :is(.only, .dim, .bad, .do) button, .reel .at { color: var(--accent); }
+.reel :is(.only, .dim, .bad, .do) button:hover, .reel .at:hover { text-decoration: underline; }
+.reel .bad { color: var(--bad); }
+.reel .hint { margin-bottom: 12px; }
+.reel .at { font-variant-numeric: tabular-nums; }
+.reel .answers:not(:empty) { border-block: 1px solid var(--line); padding: 12px 0; margin-bottom: 10px; }
+.reel .q { font-weight: 600; margin: 0 0 6px; overflow-wrap: anywhere; }
+.reel .a { margin: 0 0 16px; overflow-wrap: anywhere; }
+.reel .a :is(p, ul, ol) { margin: 0 0 8px; }
+.reel .a :is(ul, ol) { padding-inline-start: 20px; }
+.reel .a li { margin: 3px 0; }
+.reel .line { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; position: relative; padding: 4px var(--side); margin-inline: calc(-1 * var(--side)); cursor: pointer; content-visibility: auto; contain-intrinsic-size: auto 50px; scroll-margin: 130px 20px; }
+.reel .line > .at { min-width: 4ch; text-align: end; font-size: 12px; line-height: 21px; align-self: start; }
+.reel .line > p { overflow-wrap: anywhere; }
+.reel .line:hover { background: var(--raise); }
+.reel .line[aria-current] { background: var(--pick); }
+.reel .do { position: absolute; inset-block-end: 2px; inset-inline-end: 0; display: flex; gap: 12px; padding: 2px var(--side) 2px 10px; font-size: 12px; background: var(--raise); color: var(--dim); }
+.reel [aria-current] .do { background: var(--pick); }
+.reel .back { position: sticky; bottom: 0; float: inline-end; background: var(--fg); color: var(--bg); border: 0; padding: 3px 10px; font-size: 12px; }
+::highlight(reel) { background: var(--ask); color: var(--bg); }
+#reel { display: block; width: 100%; padding: 7px var(--side) 0; font-size: 12px; color: var(--accent); }
+#reel:hover { text-decoration: underline; }

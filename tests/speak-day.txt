@@ -1,0 +1,20 @@
+time	every morning at 8 give me a list of the open tickets here
+time	weekdays at 9 check localhost:8203 and tell me who is waiting for an answer
+time	every day at 7 read http://localhost:8203 and tell me how many requests are waiting
+time	every day at 7:30 open each request at http://localhost:8203 and tell me in one line what each wants
+below	tell me when the price drops below 110 euros
+below	ping me once this chair costs less than 300
+below	let me know when this beamer is under 1100 euros
+below	tell me when this chair drops below 300
+keep	remember that I always want a table by the window, and my phone is 0151 2345678
+keep	my phone number changed, it is 0170 5550142 now. remember that
+keep	remember my phone is 0170 5550142
+keep	keep in mind that our invoices go to Muehlberger GmbH, Hafenstr. 4, 20457 Hamburg
+-	what is my phone number, and what address goes on our invoices?
+-	add this chair with its price as an example item to price.js
+-	how much does Brandt KG owe us? look it up in localhost:8109
+-	clear this inbox: reply to everyone, credit those our policy allows, turn down the rest nicely
+-	how many requests wait at https://loopdesk.test/ and who is first?
+-	this page never finishes loading the orders, what is wrong?
+-	which of these mails need an answer from me today?
+-	book for 2 here on 7 January at 1 pm, Charles Muehlberger

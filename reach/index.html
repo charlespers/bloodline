@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="format-detection" content="telephone=no">
+<link rel="manifest" href="/manifest">
+<title>bloodline</title>
+<style>
+:root { color-scheme:light dark; font:16px/1.48 system-ui,sans-serif; --ink:#192527; --muted:#546469; --line:#ccd5d3; --paper:#fff; --base:#f3f5f3; --go:#006b5c; --odd:#993816 }
+@media(prefers-color-scheme:dark) { :root { --ink:#f3f5ef; --muted:#aabeba; --line:#384944; --paper:#19211f; --base:#101615; --go:#7cdfc5; --odd:#ffab87 } }
+* { box-sizing:border-box; overflow-wrap:anywhere }
+[hidden] { display:none !important }
+body { margin:auto; max-width:38rem; padding:1rem 1rem 4rem; background:var(--base); color:var(--ink) }
+header,footer,.row { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.6rem }
+header strong { letter-spacing:-.04em; font-size:1.2rem }
+header strong::before { content:""; display:inline-block; width:.6em; height:.6em; margin-right:.45em; background:var(--go); border-radius:60% 0 60% 60%; transform:rotate(-45deg) }
+small,#state,#count,footer,dt,label { color:var(--muted); font-size:.875rem }
+small { display:block }
+section,dialog { margin:1rem auto; padding:1.1rem; border:1px solid var(--line); background:var(--paper); color:var(--ink); border-radius:1rem }
+dialog { margin:auto; max-width:min(90vw,28rem) }
+dialog::backdrop { background:#09171897 }
+h1,h2 { line-height:1.25; font-size:1.32rem; margin:.6rem 0 1rem; letter-spacing:-.025em }
+h3 { font-size:.95rem; margin:1.25rem 0 .4rem }
+p,dd,dl { margin:.25rem 0 1rem }
+dl { border-left:3px solid var(--line); padding-left:.9rem }
+dd,dt,h2,.words { white-space:pre-wrap; unicode-bidi:plaintext }
+.odd,#notice,.danger { color:var(--odd) }
+img { width:100%; display:block }
+input,button { border:1px solid var(--line); padding:.7rem; font:inherit; border-radius:.65rem; background:var(--paper); color:var(--ink); min-height:46px; margin:.25rem 0; width:100% }
+button { font-weight:600; color:var(--go); touch-action:manipulation }
+.row button,footer button { width:auto }
+button.solid { color:var(--paper); background:var(--go); border-color:transparent }
+button:disabled { opacity:.45 }
+#notice:empty { margin:0 }
+summary { padding:.65rem 0; cursor:pointer }
+#tasks details { border-top:1px solid var(--line); padding:.3rem 0 }
+#tasks button { width:auto }
+#tasks output { display:block; font-size:.9rem }
+#tasks details[open] { padding-bottom:1rem }
+footer { margin-top:1.5rem }
+</style>
+<header><strong>bloodline</strong><span id="state" role="status"></span></header>
+<p id="notice" role="alert"></p>
+<section id="setup" hidden>
+  <h1>Pair this phone</h1>
+  <p>Keep Tailscale on. On iPhone, use Share → Add to Home Screen. Open that app before pairing.</p>
+  <p>Run <code>bloodline phone pair</code> at the desk. Pairing lasts one day. Run <code>bloodline phone off</code> to revoke it.</p>
+  <label>Eight digits from the desk<input id="code" inputmode="numeric" maxlength="8" autocomplete="off"></label>
+  <button class="solid" id="pair">Pair phone</button>
+</section>
+<main hidden>
+  <div class="row"><span id="count"></span><button id="pause" class="danger">Stop everything</button></div>
+  <small id="paused" hidden>Agents are paused. Resume at the desk.</small>
+  <button id="later" hidden>Later</button>
+  <div id="deck"></div>
+  <div id="briefs"></div>
+  <section>
+    <button id="toggle" aria-expanded="false">Tasks</button>
+    <div id="tasks" hidden></div>
+  </section>
+  <footer><span id="expiry"></span><button id="alerts">Turn on alerts</button></footer>
+</main>
+<small>Apple or Google sees the desk’s HTTPS name and when it sends an empty alert. The phone shows “Open bloodline to check.” Your questions stay on your private network.</small>
+<dialog>
+  <h2 id="action"></h2>
+  <label>Type yes to confirm<input id="confirm" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+  <div class="row"><button id="cancel">Cancel</button><button id="send" class="solid" disabled>Confirm</button></div>
+</dialog>
+<script id="worker" type="text/plain">
+self.onpush = e => e.waitUntil(self.registration.showNotification('bloodline', {body:'Open bloodline to check.', tag:'workspace'}))
+self.onnotificationclick = e => {
+  e.notification.close()
+  e.waitUntil(clients.matchAll({type:'window',includeUncontrolled:true}).then(list=>list.length?list[0].focus():clients.openWindow('/')))
+}
+</script>
+<script>
+'use strict'
+const $ = s => document.querySelector(s)
+const say = s => $('#notice').textContent = s
+const show = (s, yes) => $(s).hidden = !yes
+function add(box, tag, text='', cls='') {
+  const el = document.createElement(tag)
+  el.textContent = text
+  el.className = cls
+  box.append(el)
+  return el
+}
+const hidden = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\u3164\ufeff\uffa0\u{e0000}-\u{e007f}]/gu
+const exact = s => s.replace(hidden, c => '[hidden U+'+c.codePointAt(0).toString(16).toUpperCase().padStart(4,'0')+']')
+const line = s => s.replace(hidden,'').replace(/\s+/g,' ').trim()
+const bytes = s => Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')), c => c.charCodeAt(0))
+let key = localStorage.phone || '', watch, data, current, clearCard
+async function post(path, body, signal) {
+  const res = await fetch('/'+path, {method:'POST', credentials:'omit', redirect:'error',
+    headers:{'Content-Type':'application/json','X-Phone':key || 'pair'}, body:JSON.stringify(body), signal:signal || AbortSignal.timeout(20000)})
+  if (res.status===403 && path!=='pair') {
+    localStorage.removeItem('phone')
+    key = ''
+    refresh()
+    throw Error('Pair again at the desk.')
+  }
+  if (!(res.headers.get('Content-Type') || '').startsWith('application/json')) throw Error('Check Tailscale and the desk.')
+  const v = await res.json()
+  if (!res.ok) throw Error(v.message)
+  return v
+}
+$('#pair').onclick = async function() {
+  this.disabled = true
+  try {
+    const v = await post('pair',{code:$('#code').value})
+    localStorage.phone = key = v.key
+    $('#code').value = ''
+    say('')
+    refresh()
+  } catch { say('Check the code and Tailscale, or run bloodline phone pair again.') }
+  this.disabled = false
+}
+const worker = navigator.serviceWorker?.register('/worker.js').then(()=>navigator.serviceWorker.ready).catch(()=>null)
+$('#alerts').onclick = async function() {
+  this.disabled = true
+  try {
+    if (await Notification.requestPermission()!=='granted') throw Error()
+    const {pushManager} = await worker
+    const old = await pushManager.getSubscription()
+    if (old) await old.unsubscribe()
+    const sub = await pushManager.subscribe({userVisibleOnly:true, applicationServerKey:bytes(data.public)})
+    await post('alerts',{endpoint:sub.endpoint})
+    say('')
+    refresh()
+  } catch { say('Allow notifications. Use the Home Screen app on iPhone or Chrome on Android.') }
+  this.disabled = false
+}
+function refresh() {
+  watch?.abort()
+  show('#setup', !key)
+  if (document.hidden || !key) {
+    hide()
+    return
+  }
+  watch = new AbortController()
+  follow(watch.signal)
+}
+function hide() {
+  show('main',false)
+  clearCard?.()
+  current = data = null
+  $('#tasks').replaceChildren()
+  $('#briefs').replaceChildren()
+  $('#state').textContent = ''
+}
+async function follow(signal) {
+  let after
+  while (!signal.aborted) {
+    const timer=setTimeout(()=>{if (!signal.aborted) refresh()},70000)
+    try {
+      const v = await post('list',{after,known:data?.version,tasks:!$('#tasks').hidden},signal)
+      if (signal.aborted || !v) continue
+      after = v.seq
+      v.asks ??= data.asks
+      v.briefs ??= data.briefs
+      show('#paused',v.paused)
+      show('#pause',!v.paused)
+      if(v.tasks) tasks(v.tasks,v.paused)
+      if (v.briefs[0]?.id !== data?.briefs[0]?.id) {
+        const list=$('#briefs')
+        list.replaceChildren()
+        for (const brief of v.briefs) {
+          const card=add(add(list,'section'),'details')
+          add(card,'summary',line(brief.title)+' · '+new Date(brief.at*1000).toLocaleString())
+          add(card,'p',exact(brief.body),'words')
+        }
+      }
+      const moved = data?.lock !== v.lock
+      data = v
+      show('main',true)
+      $('#expiry').textContent='Paired until '+new Date(v.until*1000).toLocaleString()
+      show('#alerts',!v.alerts)
+      $('#state').textContent=v.away?'Screen locked':'At the desk'
+      $('#count').textContent=!v.away?'Answer questions at the desk.':v.asks.length ? v.asks.length+' waiting':'No questions waiting.'
+      show('#later',v.asks.length>1)
+      if (moved || !current || !v.asks.some(q=>q.hash===current.hash)) display(v.asks[0])
+    } catch {
+      if (signal.aborted) return
+      hide()
+      $('#state').textContent='Can’t reach the desk. Trying again.'
+      after=undefined
+      await new Promise(resolve=>setTimeout(resolve,3000))
+    } finally { clearTimeout(timer) }
+  }
+}
+$('#later').onclick=()=>display(data.asks[(data.asks.findIndex(q=>q.hash===current.hash)+1)%data.asks.length])
+document.addEventListener('visibilitychange',refresh)
+window.onpagehide=()=>{ watch?.abort(); hide() }
+window.onpageshow=refresh
+
+$('#toggle').onclick = function() {
+  const box=$('#tasks')
+  box.hidden=!box.hidden
+  this.setAttribute('aria-expanded',String(!box.hidden))
+  refresh()
+}
+$('#pause').onclick = async function() {
+  if(!window.confirm('Stop all agents and browsers? Resume at the desk.')) return
+  this.disabled=true
+  try { await post('pause',{}); refresh() }
+  catch { say('Could not confirm the stop. Check the desk.') }
+  this.disabled=false
+}
+function tasks(all,paused) {
+  const root=$('#tasks')
+  const rows=new Map([...root.children].map(el=>[el.dataset.id,el]))
+  for(const t of all) {
+    const id=t.id
+    let row=rows.get(id)
+    rows.delete(id)
+    if(!row) {
+      row=add(root,'details')
+      row.dataset.id=id
+      add(row,'summary')
+      add(row,'small')
+      const own=add(row,'input')
+      Object.assign(own,{placeholder:'One line to this task',maxLength:1024,autocomplete:'off'})
+      const actions=add(row,'div','','row')
+      const line=add(actions,'button','Send line'), stop=add(actions,'button','Stop task','danger')
+      const status=add(row,'output')
+      let nonce
+      own.oninput=()=>{ nonce=null;status.textContent='' }
+      async function run(send) {
+        const text=own.value
+        if(send&&!text.trim()) return own.focus()
+        if(!window.confirm(send?'Send this line with the access shown?':'Stop this task?')) return
+        nonce ??= crypto.randomUUID()
+        own.disabled=line.disabled=stop.disabled=true
+        try {
+          const result=await post(send?'line':'stop',send?{id,text,nonce}:{id})
+          status.textContent=send?'Added to task.':result.state
+          if(send){ own.value='';nonce=null }
+        } catch(e) { status.textContent=e.message+'. Check the task before retrying.' }
+        own.disabled=line.disabled=stop.disabled=false
+        refresh()
+      }
+      line.onclick=()=>run(true)
+      stop.onclick=()=>run(false)
+    }
+    const label=row.querySelector('summary')
+    if(label.textContent!==line(t.title)) label.textContent=line(t.title)
+    row.querySelector('small').textContent=[t.state,t.engine||'Default plan',t.access+' access',id].join(' · ')
+    row.querySelector('input').hidden=row.querySelector('.row').hidden=paused
+    row.querySelector('.danger').hidden=!['queued','working','asking','stuck'].includes(t.state)
+  }
+  for(const row of rows.values()) row.remove()
+  $('#toggle').textContent='Tasks · '+all.length
+}
+
+// Same labels as the panel. Keep each card in place until the hash changes.
+function says(q,c) {
+  if(q.kind!=='act'||c.key==='no') return line(c.label)
+  const fact = name=>q.facts.find(f=>f[0].toLowerCase()===name)?.[1]
+  const to=fact('to')
+  let label=/^(yes|ok|okay|allow|approve|go|continue|confirm|do it)$/i.test(c.label)&&fact('button') || c.label
+  if(to&&!label.toLowerCase().includes(to.toLowerCase())&&/^[\p{L}]+$/u.test(label)) label+=' to '+(to.length>60?to.slice(0,57)+'…':to)
+  return line(label)
+}
+function display(q) {
+  clearCard?.()
+  current=q
+  if (!q) return
+  const box=add($('#deck'),'section'), dialog=$('dialog')
+  const act=q.kind!=='question', ref={id:q.id,hash:q.hash,lock:data.lock}, start=performance.now()
+  const remote=q.source.startsWith('far:')
+  add(box,'small',remote?'Your answer goes to the other machine. Check its claims separately.':'Also on the locked desk. The first answer counts.')
+  add(box,'small',line(q.source)+' · '+new Date(q.made*1000).toLocaleTimeString())
+  add(box,'h2',exact(q.title))
+  if (q.facts.length) {
+    add(box,'h3',remote?'Reported by the other machine':act?'What bloodline saw':'Facts')
+    const dl=add(box,'dl')
+    q.facts.forEach(([name,value],i)=>{
+      add(dl,'dt',exact(name))
+      const dd=add(dl,'dd',exact(value))
+      for(const m of q.marks.filter(m=>m.fact===i)) add(dd,'small',exact(m.why),'odd')
+    })
+  }
+  let picture=!q.picture, url, read=0, busy=false, width=0
+  if(q.picture) load(add(box,'img'))
+  async function load(img) {
+    try {
+      img.alt='The page as it was when the agent asked'
+      const parts=[]
+      for(let at=0;img.isConnected;) {
+        const part=await post('picture',{...ref,at})
+        parts.push(bytes(part.data))
+        if(part.last) break
+        at+=parts.at(-1).length
+      }
+      if(!img.isConnected) return
+      img.src=url=URL.createObjectURL(new Blob(parts,{type:'image/png'}))
+      await img.decode()
+      picture=true
+      look()
+    } catch { img.replaceWith('There should be a picture here, and it can’t be loaded. Check at the desk.') }
+  }
+  if(q.words) {
+    add(box,'h3','The agent says')
+    add(box,'p',exact(q.words),'words')
+  }
+  const buttons=[]
+  function button(c,text) {
+    const b=add(box,'button',says(q,c),c.danger?'danger':'')
+    const pick=q.default?.choice===c.key
+    if(pick||c.note) add(b,'small',[pick&&'The agent’s pick',c.note].filter(Boolean).join(': '))
+    b.onclick=()=>{
+      if(text&&!text().trim()) return
+      if((act&&c.key!=='no')||c.danger||c.key==='yes') {
+        $('#action').textContent=says(q,c)
+        $('#confirm').value=''
+        $('#send').disabled=true
+        $('#confirm').oninput=e=>$('#send').disabled=e.target.value.toLowerCase()!=='yes'
+        $('#cancel').onclick=()=>dialog.close()
+        $('#send').onclick=()=>{ dialog.close(); answer(c,text) }
+        dialog.showModal()
+      } else answer(c,text)
+    }
+    buttons.push([b,act&&c.key==='no'])
+  }
+  q.choices.forEach(c=>button(c))
+  if(q.free) {
+    const own=add(box,'input'), secret=q.kind==='secret'
+    Object.assign(own,{autocomplete:'off',type:secret?'password':'text',placeholder:secret?'Goes only to the page':q.choices.length?'Or write your own answer':'Your answer'})
+    button({key:'text',label:'Answer'},()=>own.value)
+    if(!act&&q.choices.length>1&&!q.choices.some(c=>c.key==='decide')) button({key:'text',label:'You decide'},()=>'You decide.')
+  }
+  if(q.default) add(box,'small','Takes “'+line(q.choices.find(c=>c.key===q.default.choice)?.label??q.default.choice)+'” at '+new Date(q.default.at*1000).toLocaleTimeString()+' if you don’t answer')
+  const hint=add(box,'small')
+  async function answer(c,text) {
+    if(!box.isConnected||busy||document.hidden) return
+    busy=true
+    look()
+    try {
+      await post('answer',{...ref,choice:c.key,text:text?.(),took:(performance.now()-start)/1000})
+      say('')
+    } catch(e) { say(e.message+'. Check the question before trying again.') }
+    busy=false
+    refresh()
+    look()
+  }
+  function look() {
+    const {top,height,width:w}=box.getBoundingClientRect()
+    if(w!==width) { width=w; read=0 }
+    if(picture&&!document.hidden&&-top<=read+1) read=Math.max(read,innerHeight-top)
+    const ready=performance.now()-start>=400
+    for(const [b,no] of buttons) b.disabled=busy||!ready||(!no&&read<height-2)
+    hint.textContent=busy?'Sending':read<height-2?(-top>read+1?'Scroll up to read the part you missed':'Read to the end to answer'):''
+  }
+  const size=new ResizeObserver(look)
+  size.observe(box)
+  addEventListener('scroll',look,{passive:true})
+  const timer=setTimeout(look,420)
+  clearCard=()=>{
+    dialog.close()
+    $('#confirm').value=''
+    $('#action').textContent=''
+    $('#send').onclick=clearCard=null
+    box.remove()
+    size.disconnect()
+    removeEventListener('scroll',look)
+    clearTimeout(timer)
+    if(url) URL.revokeObjectURL(url)
+  }
+  window.scrollTo(0,0)
+  look()
+}
+</script>
+</html>

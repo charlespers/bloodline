@@ -1,0 +1,19 @@
+#!/usr/bin/env python3
+"""Send one command through the disposable guest's private serial socket."""
+import os
+import socket
+import sys
+
+os.chdir(sys.argv.pop(1))
+line = " ".join(sys.argv[1:]).encode()
+if b"\n" in line or len(line) > 4094:
+    sys.exit("Use a script in share/ for longer commands.")
+with socket.socket(socket.AF_UNIX) as link:
+    link.connect("serial")
+    link.settimeout(90)
+    link.sendall(line + b"\n")
+    for reply in link.makefile():
+        if reply.startswith("__END__"):
+            sys.exit(int(reply[7:].strip()))
+        print(reply.rstrip(), flush=True)
+sys.exit("Guest disconnected.")

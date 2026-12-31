@@ -29,8 +29,11 @@ fn background_jobs_run_side_by_side_share_cookies_and_leave_the_main_tab_alone()
 #[test]
 fn more_jobs_than_allowed_wait_their_turn() {
     let h = Home::new(json!({ "maxJobs": 2 }));
-    let all: Vec<_> = (0..4).map(|_| h.run_with("a", "await sleep(1000)", &["--background"])).collect();
-    has!(all[0], "running");
+    let all: Vec<_> = (0..4).map(|_| h.run_with("a", "await sleep(1500)", &["--background"])).collect();
+    // On a busy machine the first may still be on its way when its answer comes.
+    while !h.cli("a", &["job", "list"]).contains("running") {
+        pause(20)
+    }
     has!(all[2], "queued");
     has!(h.cli("a", &["job", "cancel", &job(&all[2])]), "cancelled before it started");
     has!(h.cli("a", &["job", "wait", &job(&all[3])]), "done");
@@ -53,8 +56,11 @@ fn cancelling_stops_the_work() {
         "await open('SITE'); for (;;) { await sleep(50); await page.evaluate(() => fetch('/tick')) }",
         &["--background"],
     ));
-    pause(700);
-    assert!(h.seen("GET /tick") > 0);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while h.seen("GET /tick") == 0 {
+        assert!(std::time::Instant::now() < end, "it never began");
+        pause(20)
+    }
     has!(h.cli("a", &["job", "cancel", &id]), "cancelled");
     let ticks = h.seen("GET /tick");
     pause(400);
@@ -100,11 +106,12 @@ fn a_cancelled_job_gives_up_its_place_in_the_queue() {
 #[test]
 fn a_job_someone_was_told_about_can_be_asked_for_later() {
     let h = Home::new(json!({}));
+    h.run("b", "1");
     std::thread::scope(|s| {
-        s.spawn(|| h.run("a", "await sleep(800); return 'made it'"));
-        pause(300);
+        s.spawn(|| h.run("a", "await sleep(2000); return 'made it'"));
+        h.until("the first job", |v| v["running"] == 1);
         let id = job(&h.run("a", "1"));
-        pause(900);
+        h.until("its end", |v| v["running"] == 0);
         has!(h.cli("a", &["job", "wait", &id]), "made it");
     });
 }
@@ -129,4 +136,50 @@ fn endless_output_is_cut_off() {
     let out = h.run_with("a", "const s = 'x'.repeat(1 << 20); for (let i = 0; i < 40; i++) console.log(s); return 'end'", &["--max", "20"]);
     let size = out.split("… ").nth(1).unwrap().split(' ').next().unwrap().parse::<usize>().unwrap();
     assert!((7 << 20..9 << 20).contains(&size), "{size}");
+}
+
+#[test]
+fn job_progress_and_saved_results_do_not_copy_the_script() {
+    let h = Home::new(json!({}));
+    let start = h.run_with("a", "const password = 'stand-in-secret'; await sleep(500); return 42", &["--background"]);
+    let id = job(&start);
+    let list = h.cli("a", &["job", "list"]);
+    has!(h.cli("a", &["job", "wait", &id]), "42");
+    let file = std::fs::read_to_string(h.dir.join("jobs").join(format!("{id}.json"))).unwrap();
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&file).unwrap()["code"], "", "older versions require this field");
+    for text in [start, list, file] {
+        assert!(!text.contains("stand-in-secret"), "{text}");
+    }
+}
+
+#[test]
+fn a_full_disk_does_not_lose_a_finished_job_or_repeat_its_work() {
+    let h = Home::new(json!({}));
+    h.run("a", "return 1");
+    let jobs = h.dir.join("jobs");
+    std::fs::remove_dir(&jobs).unwrap();
+    std::fs::write(&jobs, "").unwrap();
+    let id = job(&h.run_with("a", "await open('SITE/once'); await sleep(100); return 'saved answer'", &["--background"]));
+    common::until("request", || (h.seen("GET /once") == 1).then_some(()));
+    pause(1000);
+    let waiting = h.cli("a", &["job", "wait", &id, "--wait", "0"]);
+    has!(waiting, "waiting to save");
+    std::fs::remove_file(&jobs).unwrap();
+    std::fs::create_dir(&jobs).unwrap();
+    has!(h.cli("a", &["job", "wait", &id, "--wait", "10"]), "saved answer");
+    assert_eq!(h.seen("GET /once"), 1);
+    h.cli("", &["stop"]);
+    has!(h.cli("a", &["job", "wait", &id]), "saved answer");
+}
+
+#[test]
+fn cancelling_a_hung_chrome_job_finishes_before_the_cancel_reply() {
+    let h = Home::new(json!({}));
+    has!(h.cli("a", &["session", "--engine", "chrome"]), "Engine: chrome");
+    h.run("a", "await open('SITE');await page.evaluate(()=>localStorage.setItem('name','ready'))");
+    let id = job(&h.run_with("a", "await open('SITE/never')", &["--background"]));
+    common::until("hung navigation", || (h.seen("GET /never") > 0).then_some(()));
+    has!(h.cli("a", &["job", "cancel", &id]), "cancelled in");
+    h.cli("a", &["session", "stop"]);
+    has!(h.run("a", "return page.evaluate(()=>localStorage.name)"), "ready");
 }

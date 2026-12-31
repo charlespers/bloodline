@@ -48,7 +48,7 @@ fn mcp_keeps_codex_threads_in_one_process_apart_and_sends_pictures_as_pictures()
         tools.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>(),
         ["read", "run", "job", "session"]
     );
-    assert!(tools.to_string().len() < 5000, "descriptions cost every session tokens");
+    assert!(tools.to_string().len() < 3300, "descriptions cost every session tokens");
     for t in ["one", "two"] {
         c.run(&format!("await open('{}/{t}')", h.url), t);
     }
@@ -66,7 +66,7 @@ fn an_agent_outlives_the_daemon() {
     c.send("tools/call", json!({ "name": "run", "arguments": { "code": "await sleep(60000)" }, "_meta": { "threadId": "u" } }));
     pause(300);
     let pid = h.status()["pid"].to_string();
-    pause(1500); // saved a second after a job
+    pause(4000); // saved a second after a job, later on a busy machine
     Command::new("kill").args(["-9", &pid]).status().unwrap();
     has!(c.next().to_string(), "The bloodline daemon stopped. Try again.");
     has!(c.run("page.url()", "t")["content"][0]["text"].as_str().unwrap(), "/kept\nNote: This tab was reopened");
@@ -132,9 +132,18 @@ fn a_call_is_answered_once_when_the_daemon_is_replaced() {
     let mut c = h.mcp();
     let run = |code: &str| json!({ "name": "run", "arguments": { "code": code, "max": 900000 } });
     c.send("tools/call", run("'a'.repeat(800000)")); // more than a pipe holds, so its reader is stuck
+    while !h.cli("", &["status"]).starts_with('{') {
+        pause(20);
+    }
     pause(500);
+    let pid = h.status()["pid"].to_string();
     h.cli("a", &["stop", "--force"]);
-    pause(200); // until it is gone, or it takes the call and drops it
+    // Until it is gone, or it takes the call and drops it.
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while Command::new("kill").args(["-0", &pid]).stderr(std::process::Stdio::null()).status().unwrap().success() {
+        assert!(std::time::Instant::now() < end, "it never ended");
+        pause(10)
+    }
     let second = c.send("tools/call", run("await sleep(700); return 'second'"));
     pause(300);
     c.next();
@@ -151,7 +160,10 @@ fn only_a_newer_version_takes_over_and_only_when_nothing_is_under_way() {
     assert!(hello(&h, "0.0.9"));
     thread::scope(|s| {
         let read = s.spawn(|| h.cli("a", &["read", &format!("{}/slow", h.url)]));
-        pause(150);
+        // The page takes 400 ms. Its request says that the reading is under way.
+        while h.seen("GET /slow") == 0 {
+            pause(10);
+        }
         assert!(hello(&h, "99.0.0"));
         has!(read.join().unwrap(), "Here");
     });
@@ -213,4 +225,24 @@ fn a_person_signs_in_once_and_agents_start_signed_in() {
     has!(String::from_utf8(login.wait_with_output().unwrap().stdout).unwrap(), "Saved 1 cookies");
     h.cli("a", &["session", "--login", "shop"]);
     has!(h.run("a", "await open('SITE'); return page.evaluate(() => document.cookie + localStorage.token)"), "sid=7t\n");
+}
+#[test]
+fn an_agent_started_before_an_update_can_start_the_new_version() {
+    let h = Home::new(json!({}));
+    let (program, next) = (h.dir.join("bloodline"), h.dir.join("next"));
+    std::fs::copy(h.command(&[]).get_program(), &program).unwrap();
+    std::fs::copy(&program, &next).unwrap();
+    let mut m = h.mcp_of(&program);
+    std::fs::rename(&next, &program).unwrap();
+    has!(m.run("return 'still here'", "a"), "still here");
+}
+
+#[test]
+fn terminal_errors_lead_to_a_working_example() {
+    let h = Home::new(json!({}));
+    let unknown = h.cli("a", &["bogus"]);
+    assert!(unknown.contains("bloodline --help") && unknown.len() < 100);
+    has!(h.cli("a", &["run", "--help"]), "bloodline --help");
+    has!(h.cli("a", &["run"]), "await open", "return snap()");
+    has!(h.cli("a", &["help"]), "JavaScript", "return snap()", "approve(locator,reason)");
 }

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Bloodline panel
+Comment=Shows the panel beside your windows, or puts it away
+Exec=PROGRAM dock
+Icon=bloodline
+NoDisplay=true
+X-KDE-Shortcuts=Meta+KEY

@@ -1,0 +1,34 @@
+#!/bin/bash
+# In the disposable VM only. Run after Chrome and the shell have started.
+set -euo pipefail
+[[ $HOME == /home/test && $BLOODLINE_HOME == /home/test/bl && -e /session ]]
+snapshot() {
+  # All files in the install destinations, not Chrome's mutable profile, logs or the daemon's state.
+  for dir in /usr/share/bloodline /etc/bloodline /etc/opt/chrome/policies \
+    .config/google-chrome/NativeMessagingHosts .config/hypr .config/omarchy .local/share/applications; do
+    if [[ -d $dir ]]; then sudo -n find "$dir" -type f -exec sha256sum {} +; fi
+  done | sort
+}
+snapshot >prior
+# Kill the installer at the first successful step. Do not send a signal to sudo or Chrome.
+python - <<'PY'
+import subprocess
+p = subprocess.Popen(['bloodline','setup','--yes'],stdout=subprocess.PIPE,text=True)
+for line in p.stdout:
+    if 'Did panel.' in line:
+        p.kill()
+        break
+assert p.wait() == -9
+PY
+bloodline setup --yes
+test -z "$(hyprctl configerrors)"
+test -S .config/google-chrome/SingletonSocket
+for i in {1..100}; do test -d .config/google-chrome/Default/Extensions/"$(cat /usr/share/bloodline/id)" && break; sleep .1; done
+test -d .config/google-chrome/Default/Extensions/"$(cat /usr/share/bloodline/id)"
+snapshot >installed
+bloodline setup --yes
+snapshot >again
+diff installed again
+bloodline setup --remove
+snapshot >after
+diff prior after

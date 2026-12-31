@@ -1,0 +1,3 @@
+# Tests start whole daemons. This keeps their questions and alerts off the desktop of whoever runs them.
+[target.'cfg(target_os = "linux")']
+runner = "tests/apart.sh"

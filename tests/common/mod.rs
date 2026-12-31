@@ -41,6 +41,10 @@ fn answer(mut to: TcpStream, seen: &Mutex<Vec<String>>) -> Option<()> {
             (200, "<title>Slow</title><h1>Here</h1>".into())
         }
         "/links" => (200, "<a href=\"/slow\">Go</a> <form action=\"/slow\"><input name=\"q\"></form>".into()),
+        "/test/login" => (200, "<form method=post action=/test/session><input name=n value=alice><input type=password name=w></form>".into()),
+        "/test/session" if method == "POST" => {
+            return write!(to, "HTTP/1.1 303 See Other\r\nSet-Cookie: sid=fixture; Path=/; HttpOnly\r\nLocation: /orders\r\nConnection: close\r\n\r\n").ok();
+        }
         "/sign-in" => (200, "<script>document.cookie = 'sid=7'; localStorage.token = 't'; fetch('/done')</script>".into()),
         "/popup" => (200, "<a target=\"_blank\" href=\"/\">Open</a>".into()),
         "/tricky" => (200, "<button>Plain</button><fieldset disabled><input id=\"f\"></fieldset><button id=\"b\" aria-disabled=\"true\">Off</button><div aria-hidden=\"true\"><button>Hidden</button></div><div id=\"h\"></div><script>document.querySelector('#h').attachShadow({ mode: 'open' }).innerHTML = '<button>Shadow</button>'</script>".into()),
@@ -89,6 +93,11 @@ impl Home {
         command.args(args).env_clear().envs(["PATH", "HOME"].map(|k| (k, env::var(k).unwrap()))).env("BLOODLINE_HOME", &self.dir);
         command
     }
+    /// The Chrome on this machine. In a home without a panel, or doctor tries the panel's link and so starts the installed bloodline here.
+    pub fn chrome(&self) -> String {
+        let about = String::from_utf8(self.command(&["doctor"]).env("HOME", &self.dir).output().unwrap().stdout).unwrap();
+        about.lines().find_map(|l| l.strip_prefix("ok   chrome: ")).expect("a Chrome").into()
+    }
     pub fn cli(&self, thread: &str, args: &[&str]) -> String {
         let Output { stdout, stderr, .. } = self.command(args).args(["--thread", thread]).output().unwrap();
         [stdout, stderr].map(|b| String::from_utf8(b).unwrap()).concat().trim().into()
@@ -99,19 +108,32 @@ impl Home {
     pub fn run(&self, thread: &str, code: &str) -> String {
         self.run_with(thread, code, &[])
     }
+    // The client can see EOF before the dying daemon stops accepting new connections.
+    pub fn wait_for_stop(&self) {
+        until("the old daemon to stop listening", || UnixStream::connect(self.dir.join("bloodline.front")).err());
+    }
     pub fn status(&self) -> Value {
         serde_json::from_str(&self.cli("", &["status"])).unwrap()
     }
     /// Waits for the status to get there.
     pub fn until(&self, what: &str, test: impl Fn(&Value) -> bool) {
-        let end = Instant::now() + Duration::from_secs(20);
+        let end = Instant::now() + Duration::from_secs(60);
         while !test(&self.status()) {
             assert!(Instant::now() < end, "{what}: {}", self.status());
             pause(200);
         }
     }
     pub fn mcp(&self) -> Mcp {
-        let mut child = self.command(&["mcp"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        self.mcp_from(self.command(&["mcp"]))
+    }
+    /// The same from another copy of the program.
+    pub fn mcp_of(&self, program: &std::path::Path) -> Mcp {
+        let mut command = Command::new(program);
+        command.arg("mcp").env_clear().envs(self.command(&[]).get_envs().filter_map(|(k, v)| Some((k, v?))));
+        self.mcp_from(command)
+    }
+    fn mcp_from(&self, mut command: Command) -> Mcp {
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         Mcp { to: child.stdin.take().unwrap(), from: BufReader::new(child.stdout.take().unwrap()), child, last: 0 }
     }
 }
@@ -134,6 +156,26 @@ pub fn pause(ms: u64) {
 }
 pub fn job(text: &str) -> String {
     text.split([' ', '.', '\n']).find(|w| w.len() == 9 && w.starts_with('j')).unwrap_or_else(|| panic!("no job in {text}")).into()
+}
+/// He has the page of this agent in his own hands and clicks once in the middle of it.
+pub fn click(h: &Home, key: &str) {
+    let ws = |op: &str, arg: Value| serde_json::from_str::<Value>(&h.cli("", &["ws", op, &arg.to_string()])).unwrap();
+    until("the page in his hands", || {
+        ws("wall.list", json!({})).as_array()?.iter().find(|a| a["key"] == key && a["hand"] == "yours").map(drop)
+    });
+    let at = |what: &str| json!({"do":what,"x":400,"y":300,"button":"left","count":1,"mods":0});
+    ws("wall.hand", json!({"key":key,"does":[at("press"), at("release")]}));
+}
+/// The time is only for what never comes: on a busy machine everything takes longer.
+pub fn until<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
+    let end = Instant::now() + Duration::from_secs(60);
+    loop {
+        if let Some(found) = look() {
+            return found;
+        }
+        assert!(Instant::now() < end, "{what}");
+        pause(50);
+    }
 }
 #[macro_export]
 macro_rules! has {
@@ -160,6 +202,9 @@ impl Mcp {
     pub fn ask(&mut self, method: &str, params: Value) -> Value {
         self.send(method, params);
         self.next()
+    }
+    pub fn reply(&mut self, id: &Value, result: Value) {
+        writeln!(self.to, "{}", json!({ "jsonrpc": "2.0", "id": id, "result": result })).unwrap();
     }
     pub fn pid(&self) -> u64 {
         self.child.id().into()

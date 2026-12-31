@@ -1,0 +1,40 @@
+below	Please ping me if this desk costs less than £260
+below	notify me once it falls below 19.95
+below	tell me as soon as these boots are under €100
+below	let me know if the price goes below $62
+lower	Alert me when this gets cheaper
+lower	tell me if the price goes down
+lower	ping me when the price drops
+stock	say so when this is back in stock
+stock	notify me once they're in stock again
+stock	tell me when the kettle is available again
+time	every weekday at 7 check the new messages here
+time	at 2pm every day read this page to me
+time	every morning check localhost:9010/orders for changes
+time	weekdays at noon list outstanding issues on this site
+keep	please remember that I prefer miles
+keep	keep in mind that my email is alex@example.test
+keep	from now on, use metric units
+keep	My phone is 0165 321054 now, remember that.
+forget	forget my old phone number
+forget	please forget my email address
+-	tell me when the war ended
+-	remember the milk is a film, right?
+-	what is the price below 100
+-	tell me when this last changed
+-	tell me if the changes in here are important
+-	watch the video and describe the price graph
+-	notify me when the price drops and order one
+-	don't tell me if the price drops
+-	what happens if it gets cheaper
+-	tell me if stock prices rose yesterday
+-	how much does that desk cost here?
+-	how many open tickets are there here?
+-	I eat breakfast every morning
+-	how do I set up a daily watch?
+-	remember my birthday?
+-	remember to buy apples tomorrow
+-	keep in mind that this is hypothetical, what would happen?
+-	from now on is the title of a song
+-	don't forget my old address
+-	did you forget my phone number

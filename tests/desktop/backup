@@ -1,0 +1,33 @@
+#!/bin/bash
+set -eu
+[[ $HOME == /home/test && -e /session ]]
+# Use real split paths inside the guest, not on the host.
+unset BLOODLINE_HOME
+export HOME=$(mktemp -d)
+export XDG_CONFIG_HOME=$HOME/etc XDG_STATE_HOME=$HOME/state
+b=bloodline
+if [[ ${1:-} == restore ]]; then
+  cp /mnt/xdg.bloodline "$HOME/test.bloodline"
+  $b restore "$HOME/test.bloodline"
+  $b ws task.list | jq -e '.[0].title=="Migrated"'
+  $b ws memory.list | jq -e 'length==2'
+  grep -q Breakfast "$XDG_CONFIG_HOME/bloodline/routine-notes/test/MEMORY.md"
+  grep -q "Keep tea" "$XDG_CONFIG_HOME/bloodline/projects/menu/MEMORY.md"
+  test -s "$XDG_CONFIG_HOME/bloodline/privacy.toml"
+  grep -q "Prefer a short menu" "$XDG_CONFIG_HOME/bloodline/memory/global.md"
+  $b stop
+  exit
+fi
+$b ws task.new '{"title":"Migrated"}' >/dev/null
+$b ws memory.put '{"body":"Prefer a short menu"}' >/dev/null
+$b ws project.put '{"id":"menu","name":"Menu"}' >/dev/null
+$b ws memory.put '{"scope":"project","project":"menu","body":"Keep tea"}' >/dev/null
+mkdir -p $XDG_CONFIG_HOME/bloodline/routine-notes/test
+echo Breakfast >$XDG_CONFIG_HOME/bloodline/routine-notes/test/MEMORY.md
+echo 'paused = true' >$XDG_CONFIG_HOME/bloodline/privacy.toml
+$b backup "$HOME/test.bloodline"
+$b stop
+echo before
+find $XDG_CONFIG_HOME/bloodline -type f -printf '%P\n'|sort
+python -c 'import sqlite3,sys; print(list(sqlite3.connect(sys.argv[1]).execute("select name from file")))' "$HOME/test.bloodline"
+cp "$HOME/test.bloodline" /mnt/xdg.bloodline

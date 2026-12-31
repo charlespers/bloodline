@@ -1,6 +1,6 @@
 #[macro_use]
 mod common;
-use common::Home;
+use common::{Home, pause};
 use serde_json::json;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -76,18 +76,21 @@ fn decimals_typed_into_a_number_field_arrive_whole() {
 #[test]
 fn a_secret_goes_only_to_its_own_site_and_never_into_output() {
     let h = Home::new(json!({}));
-    let secret = |origin: &str| h.configure(json!({ "secrets": { "PW": { "origin": origin, "command": ["echo", "hunter2-value"] } } }));
+    let secret = |origin: &str| {
+        h.configure(json!({ "ask":["echo","yes"],"secrets": { "PW": { "origin": origin, "command": ["echo", "hunter2-value"] } } }))
+    };
     secret("http://127.0.0.1:1");
-    has!(h.run("a", "await open('SITE'); await fillSecret('[name=w]', 'PW')"), "It was not filled in");
+    has!(h.run("a", "await open('SITE/test/login'); await fillSecret('[name=w]', 'PW')"), "It was not filled in");
     secret(&h.url);
     let out = h.run(
         "a",
         "await fillSecret('[name=w]', 'PW'); const v = await page.inputValue('[name=w]'); console.log(v); throw new Error(v + v.length)",
     );
-    has!(out, "[PW]\nError: [PW]13");
+    has!(out, "Error: 0");
+    assert_eq!(h.seen("POST /test/session"), 1);
     assert!(!out.contains("hunter2"));
-    h.configure(json!({ "secrets": { "PW": { "origin": h.url, "command": ["sleep", "50"] } } }));
-    has!(h.run_with("a", "await fillSecret('[name=w]', 'PW')", &["--limit", "0.5"]), "cancelled");
+    h.configure(json!({ "ask":["echo","yes"],"secrets": { "PW": { "origin": h.url, "command": ["sleep", "50"] } } }));
+    has!(h.run_with("b", "await open('SITE/test/login');await fillSecret('[name=w]', 'PW')", &["--limit", "1.5"]), "cancelled");
 }
 #[test]
 fn read_only_blocks_what_changes_things() {
@@ -98,6 +101,57 @@ fn read_only_blocks_what_changes_things() {
         "blocked\nNote: Read-only: blocked POST"
     );
     assert_eq!(h.seen("POST"), 0);
+}
+#[test]
+fn a_signed_out_page_works_as_in_any_browser_until_it_acts_in_your_name() {
+    let h = Home::new(json!({"ask":["sh","-c","echo yes"]}));
+    h.configure(
+        json!({ "ask":["sh","-c","echo yes"], "secrets": { "PW": { "origin": h.url, "command": ["sh", "-c", "echo hunter2hunter"] } } }),
+    );
+    let post =
+        |path: &str| format!("page.evaluate(() => fetch('{path}', {{ method: 'POST', body: 'q' }}).then(() => 'sent', () => 'blocked'))");
+    for engine in ["blood", "chrome"] {
+        h.cli(engine, &["session", "--engine", engine]);
+        let search = format!("await open('SITE'); return {}", post(&format!("/search-{engine}")));
+        assert!(h.run(engine, &search).starts_with("sent"), "{engine}");
+        assert_eq!(h.seen(&format!("POST /search-{engine}")), 1);
+        // A tab of its own, and the page after that.
+        let out = h.run(engine, &format!("const p = await context.newPage(); await p.goto('SITE/two'); return p.{}", &post("/tab")[5..]));
+        assert!(out.starts_with("sent"), "{engine}: {out}");
+        // Once a secret is in it, it could be signed in as him. That lasts, also over another page and a restart.
+        let typed = format!("await open('SITE/test/login'); await fillSecret('[name=w]', 'PW'); return {}", post("/after"));
+        has!(h.run(engine, &typed), "blocked");
+        let later = format!("await open('SITE/x'); return {}", post("/after"));
+        has!(h.run(engine, &later), "blocked");
+        h.cli(engine, &["stop"]);
+        has!(h.run(engine, &later), "blocked");
+        assert_eq!(h.seen("POST /after"), 0, "{engine}");
+    }
+    // Tasks and routines never send without a yes.
+    has!(h.run("task-1", &format!("await open('SITE'); return {}", post("/task"))), "blocked");
+    assert_eq!(h.seen("POST /task"), 0);
+}
+#[test]
+fn what_agents_know_from_playwright_works_and_the_rest_says_what_to_do() {
+    let h = Home::new(json!({}));
+    for engine in ["blood", "chrome"] {
+        h.cli(engine, &["session", "--engine", engine]);
+        let code = r#"await open('SITE');
+await page.evaluate(() => {
+  document.body.insertAdjacentHTML('beforeend', '<i class=t>1</i><i class=t>2</i><p style="height:3000px"></p><input type=file id=f><b id=low>low</b>');
+  const f = document.querySelector('#f'); f.onchange = async () => { document.title = f.files[0].name + ':' + await f.files[0].text() } });
+await page.setInputFiles('#f', { name: 'a.txt', mimeType: 'text/plain', buffer: 'made up' });
+await page.waitForFunction(() => document.title.includes(':'));
+await page.locator('#low').scrollIntoViewIfNeeded();
+return [await page.title(), await page.$$eval('.t', e => e.length), await page.$eval('.t', e => e.textContent), (await page.$$('.t')).length,
+  await page.$('.none'), await page.evaluate(() => scrollY > 100)].join()"#;
+        has!(h.run(engine, code), "a.txt:made up,2,1,2,,true");
+        let his =
+            "await page.evaluate(() => { document.body.innerHTML = '<input type=file>' }); await page.setInputFiles('input', '/etc/hosts')";
+        has!(h.run(engine, his), "Only the user can choose");
+        has!(h.run(engine, "return document.title"), "use page.evaluate");
+    }
+    has!(h.run("blood", "await open('SITE/moody'); return 'x'"), "refused Blood Browser (status 403)", "chrome");
 }
 #[test]
 fn switching_to_chrome_keeps_cookies_storage_tabs_and_state() {
@@ -116,6 +170,20 @@ fn switching_to_chrome_keeps_cookies_storage_tabs_and_state() {
     has!(h.run("a", "await open('SITE/undrawn'); return snap()"), "Top", "Far below");
     has!(h.cli("a", &["session", "--engine", "blood"]), "Engine: blood\nTab main: http");
     has!(h.run("a", "page.evaluate(() => document.cookie + localStorage.y)"), "k=12\n");
+}
+#[test]
+fn without_a_key_cookies_of_a_site_stay_in_memory_and_the_rest_is_saved() {
+    let h = Home::new(json!({ "idleMinutes": 0.01 }));
+    let site = h.url.replace("127.0.0.1", "localhost");
+    h.run("a", &format!("await open('{site}/x'); await page.evaluate(() => {{ document.cookie = 'k=secret1; path=/' }}); state.kept = 1"));
+    has!(h.cli("a", &["session", "--engine", "chrome"]), "Engine: chrome\nTab main: http", "/x");
+    let file = || fs::read_dir(h.dir.join("threads")).unwrap().map(|f| fs::read_to_string(f.unwrap().path()).unwrap()).collect::<String>();
+    assert!(file().contains("kept") && !file().contains("secret1"), "{}", file());
+    // Put away and brought back.
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    assert_eq!(h.cli("a", &["status"]).matches("\"a\"").count(), 0, "still open");
+    has!(h.run("a", "[await page.evaluate(() => document.cookie), state.kept].join()"), "k=secret1,1\n");
+    assert!(!file().contains("secret1"));
 }
 #[test]
 fn stopping_saves_sessions_privately_and_the_next_call_brings_them_back() {
@@ -216,4 +284,47 @@ fn every_kind_of_element_is_found_by_its_role() {
         const roles = ['link', 'heading', 'combobox', 'listbox', 'button', 'radio', 'textbox', 'list', 'listitem', 'table', 'row', 'cell', 'main', 'paragraph', 'tab'];
         return (await Promise.all(roles.map(r => page.getByRole(r, { includeHidden: true }).count()))).join('')"#);
     has!(out, "112131111111110\n");
+}
+#[test]
+fn a_daemon_that_starts_slowly_is_waited_for() {
+    let h = Home::new(json!({}));
+    // As on a machine where everything takes long: one has the lock and doesn't listen yet, for longer than the usual six seconds.
+    let lock = std::fs::File::create(h.dir.join("daemon.lock")).unwrap();
+    lock.lock().unwrap();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            pause(8000);
+            drop(lock)
+        });
+        has!(h.cli("a", &["status"]), "running");
+        has!(h.run("a", "return 'here'"), "here");
+    });
+}
+
+#[test]
+fn a_configured_secret_is_not_visible_to_page_code_either() {
+    let h = Home::new(json!({}));
+    h.configure(json!({"ask":["sh","-c","echo no"],"secrets":{"PW":{"origin":h.url,"command":["echo","stand-in"]}}}));
+    let out = h.run("private", "await open('SITE/test/login');try { await fillSecret('[name=w]', 'PW') } catch {} return page.evaluate(()=>document.querySelector('[name=w]').value ? 'exposed' : 'safe')");
+    has!(out, "safe");
+    assert_eq!(h.seen("POST"), 0);
+}
+
+#[test]
+fn an_unreadable_config_does_not_turn_off_read_only() {
+    let h = Home::new(json!({"access":"read"}));
+    has!(h.cli("a", &["session", "--engine", "chrome"]), "read-only");
+    let file = h.dir.join("config.json");
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(file).unwrap();
+    let out = h.command(&["session", "--thread", "b", "--engine", "chrome"]).output().unwrap();
+    assert!(!out.status.success() || String::from_utf8_lossy(&out.stdout).contains("read-only"));
+}
+
+#[test]
+fn save_and_forget_are_not_the_same_command() {
+    let h = Home::new(json!({}));
+    let out = h.command(&["session", "stop", "--close"]).output().unwrap();
+    assert!(!out.status.success());
+    has!(String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr), "stop", "close");
 }
