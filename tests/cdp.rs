@@ -104,10 +104,11 @@ fn only_the_exact_local_address_and_no_origin_then_stop_revokes_it() {
     let url = h.cli("local", &["cdp"]);
     let (host, secret) = url.strip_prefix("ws://").unwrap().split_once('/').unwrap();
     assert!(secret.len() >= 32);
+    let port = host.parse::<std::net::SocketAddrV4>().unwrap().port();
+    assert!(port > 1023);
     // A successful loopback connection alone would not detect a wildcard bind.
     #[cfg(target_os = "linux")]
     {
-        let port = host.parse::<std::net::SocketAddrV4>().unwrap().port();
         let sockets = std::fs::read_to_string("/proc/net/tcp").unwrap();
         let addr = format!("0100007F:{port:04X}");
         assert!(sockets.lines().any(|l| l.split_whitespace().nth(1) == Some(&addr) && l.split_whitespace().nth(3) == Some("0A")));
