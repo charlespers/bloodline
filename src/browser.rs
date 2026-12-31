@@ -1512,7 +1512,9 @@ impl Browser {
         let timeout = Duration::from_secs(3);
         let check = r#"function({steps,x,y,before,hidden}) {
             if (!this.isConnected || (!steps[0]?.ref && bl.one(steps) !== this)) return false;
-            if (before && JSON.stringify(bl.facts(this)) !== before) return false;
+            // What comes back from Firefox has another order, and null for what isn't there.
+            const flat = o => JSON.stringify(Object.entries(o).filter(([, v]) => v != null).sort(([a], [b]) => a < b ? -1 : 1));
+            if (before && flat(bl.facts(this)) !== flat(JSON.parse(before))) return false;
             const now = bl.aim.call(this,true,false);
             return now.x === x && now.y === y && now.hidden === hidden;
         }"#;

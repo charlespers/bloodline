@@ -67,7 +67,8 @@ fn direct_download() {
                     if line.contains("Firefox/") {
                         "<h1>Firefox</h1><a href=/file>Save</a><p style='visibility:hidden'>Hidden</p>"
                     } else {
-                        "<h1>Other</h1>"
+                        // A plain fetch isn't enough for this one, so `read` needs the thread's browser.
+                        "<div id=root></div><script src=/app.js></script>"
                     },
                 )
             };
@@ -81,7 +82,7 @@ fn direct_download() {
     fox(&h, "a");
     let got = h.run("a", &format!("await open('{url}');return approve('a','Save this file',{{download:true}})"));
     has!(got, "demo.txt", "bytes");
-    has!(h.cli("a", &["read", &url]), "Firefox");
+    has!(h.cli("a", &["read", &url]), "# Firefox", "(read with Firefox: page script)");
     let outline = h.run("a", "return snap()");
     has!(outline, "Firefox");
     assert!(!outline.contains("Hidden"));
