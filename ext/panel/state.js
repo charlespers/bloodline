@@ -20,7 +20,7 @@ export const S = {
   locked: false, // whether the sign-ins he saved wait for him to unlock them
   away: false, // whether he keeps the pages of this Chrome from the workspace
   /** Which of them came from the daemon since we are connected. Without that, nobody may answer, and an empty list proves nothing. */
-  live: { tasks: false, asks: false },
+  live: { tasks: false, projects: false, asks: false, projects: false },
 }
 const LISTS = ['tasks', 'asks', 'threads', 'projects', 'routines']
 const listeners = new Set()
@@ -91,7 +91,7 @@ async function forget(at) {
   forgot = at
   cancelRetries()
   during = null
-  S.live.tasks = S.live.asks = false
+  S.live.tasks = S.live.asks = S.live.projects = false
   const erased = copies.erase((k, is) => k.startsWith('draft:') && is?.own)
   clearTimeout(keeping)
   keeping = 0
@@ -130,7 +130,7 @@ const lists = {
 // Changes that arrive while a list is on its way. The list may be older than they are, so they are done again after it.
 let during = null
 async function load() {
-  S.live.tasks = S.live.asks = false
+  S.live.tasks = S.live.asks = S.live.projects = false
   const mine = (during = [])
   const get = async name => {
     try {
@@ -278,7 +278,7 @@ export function start() {
   onState(({ on, why }) => {
     S.on = on
     S.why = why
-    if (!on) S.live.tasks = S.live.asks = false
+    if (!on) S.live.tasks = S.live.asks = S.live.projects = false
     touch()
     if (on) load()
   })

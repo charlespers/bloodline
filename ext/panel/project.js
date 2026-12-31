@@ -144,7 +144,7 @@ function one(box, id, screen) {
     title: line(p()?.name) || 'Project',
     draw() {
       const now = p()
-      if (!now) return S.live.tasks && void box.replaceChildren(h('p', { className: 'nothing' }, 'This project is gone.'))
+      if (!now) return S.live.projects && void box.replaceChildren(h('p', { className: 'nothing' }, 'This project is gone.'))
       screen.title = line(now.name)
       for (const [input, value] of [[name, now.name], [folder, now.folder]]) if (document.activeElement !== input && !missing) input.value = value ?? ''
       why.textContent = missing || (now.folder ? '' : 'Agents work without one too. With it they know where the project’s files are.')

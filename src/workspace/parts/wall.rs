@@ -333,10 +333,15 @@ impl Eye {
     }
     fn show(&self, ws: &Workspace, scope: &str, frame: &Value, url: &str) {
         // A frame may say that the page is half as large as it is, and his clicks go by this size.
-        let Ok(page) = self.browser.call(Some(&self.session), "Page.getLayoutMetrics", json!({}), SOON) else { return };
-        let size = &page["cssLayoutViewport"];
+        let page = self.browser.call(Some(&self.session), "Page.getLayoutMetrics", json!({}), Duration::from_secs(2)).unwrap_or_default();
+        let (size, said) = (&page["cssLayoutViewport"], &frame["metadata"]);
+        let side = |real: &str, told: &str| if size[real].is_number() { size[real].clone() } else { said[told].clone() };
         let url = url.split(['?', '#']).next();
-        show(ws, scope, json!({"picture":frame["data"],"w":size["clientWidth"],"h":size["clientHeight"],"url":url}));
+        show(
+            ws,
+            scope,
+            json!({"picture":frame["data"],"w":side("clientWidth","deviceWidth"),"h":side("clientHeight","deviceHeight"),"url":url}),
+        );
     }
     /// The page as it is now, or once it differs from `last`. Chrome copies every frame of a page that moves for as long as a cast is
     /// on, taken or not, so it is on only until there is a new picture. On a page that stands still it costs nothing to leave it on.

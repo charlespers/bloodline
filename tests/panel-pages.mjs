@@ -419,6 +419,7 @@ test('KIT-03 what a project allows its tasks have, until one of them says no', a
   await withCodex(d)
   const { id } = await d.call('project.put', { name: 'Shop' })
   const p = await c.open(`task.html?screen=project&of=${id}`, [360, 900])
+  await lacks(p, 'Looking')
   await push(p, 'Mail, chats and calendar')
   await until('the apps', () => p.run(`!!document.querySelector('[data-app=gmail] select')`))
   if (shots) await p.shot(join(shots, 'apps-project.png'))

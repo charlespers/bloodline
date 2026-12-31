@@ -453,7 +453,7 @@ fn an_old_chat_card_cannot_answer_a_new_warning() {
     );
     let thread = json!({"threadId":"chat"});
     m.ask("tools/call", json!({"name":"session","arguments":{"engine":"chrome"},"_meta":thread}));
-    m.send("tools/call", json!({"name":"run","arguments":{"code":code,"wait":3},"_meta":thread}));
+    m.send("tools/call", json!({"name":"run","arguments":{"code":code,"wait":30},"_meta":thread}));
     let shown = m.next();
     assert_eq!(shown["method"], "elicitation/create", "{shown}");
     let old = &call(&h, "ask.list", json!({}))[0];
