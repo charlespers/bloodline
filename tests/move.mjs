@@ -1,0 +1,228 @@
+// A fresh source, the first page, then the actual imported profile. Run on a private Xvfb.
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, readFileSync, readdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { Chrome, until } from './panel.chrome.mjs'
+import { Daemon, has, push, shots } from './panel.real.mjs'
+
+const home = mkdtempSync(join(tmpdir(), 'bl-move-'))
+Object.assign(process.env, { HOME: home, XDG_CONFIG_HOME: join(home, '.config'), XDG_DATA_HOME: join(home, 'data'), BLOODLINE_ROOT: home })
+process.env.CHROME ||= execFileSync('sh', ['-c', 'command -v google-chrome-stable || command -v google-chrome'], { encoding: 'utf8' }).trim()
+const source = join(home, '.config/google-chrome')
+const to = join(home, 'data/bloodline/browser')
+const args = ['--disable-background-networking', '--host-resolver-rules=MAP *.localhost 127.0.0.1']
+const daemon = new Daemon(home)
+const site = createServer((req, res) => {
+  if (req.url === '/renew') res.setHeader('Set-Cookie', 'sid=renewed; HttpOnly; Max-Age=86400')
+  if (req.url === '/seed') res.setHeader('Set-Cookie', 'sid=fixture; HttpOnly; Max-Age=86400')
+  res.setHeader('Content-Type', 'text/html').end('<title>Local shop</title>' + (req.headers.cookie?.includes('sid=fixture') ? 'Known' : req.headers.cookie?.includes('sid=renewed') ? 'Renewed' : 'New'))
+})
+await new Promise(r => site.listen(0, '127.0.0.1', r))
+const shops = Array.from({ length: 30 }, (_, i) => 'http://shop' + i + '.localhost:' + site.address().port)
+const sql = (dir, file, query) => {
+  const db = new DatabaseSync(join(dir, 'Default', file), { readOnly: true })
+  try { return db.prepare(query).get().n } finally { db.close() }
+}
+async function shot(p, name) {
+  if (!shots) return
+  for (const scheme of ['dark', 'light']) {
+    await p.look(['prefers-color-scheme', scheme])
+    await p.run('new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))')
+    await p.shot(join(shots, 'MOVE-' + name + '-' + scheme + '.png'))
+  }
+}
+let src, welcome, dest
+try {
+  // Capture the exact arguments of the launcher. Use the private pipe to install the test extension instead of machine policy.
+  const launcher = join(home, 'google-chrome-stable')
+  writeFileSync(launcher, '#!/bin/sh\nprintf "%s\\n" "$@" | tee "$HOME/launch"\n', {mode:0o700})
+  process.env.PATH = home + ':' + process.env.PATH
+  mkdirSync(join(home, 'usr/share/bloodline'), { recursive: true })
+  const policy = join(home, 'etc/opt/chrome/policies/managed')
+  mkdirSync(policy, { recursive: true })
+  writeFileSync(join(policy, 'bloodline.json'), JSON.stringify({ExtensionInstallForcelist:['opocjdfdcklncfmgjejejadimdfigcac;file://' + home + '/usr/share/bloodline/updates.xml']}) + '\n')
+  writeFileSync(join(home, 'usr/share/bloodline/id'), 'opocjdfdcklncfmgjejejadimdfigcac')
+  const first = daemon.run('browser').trim().split('\n').at(-1)
+  assert.match(first, /welcome\/bloodline-move.html/)
+  await daemon.start()
+  process.env.XDG_CONFIG_HOME = join(home, 'settings')
+  process.env.BLOODLINE_BROWSER = '1'
+  symlinkSync(join(home, 'data/bloodline/welcome'), join(home, 'chrome'))
+  welcome = await Chrome.start({ home, args: [...args, first] })
+  const p = await welcome.attach(t => t.url.includes('screen=move'))
+  await p.size(410, 1000)
+  await has(p, 'Start empty')
+  await shot(p, 'empty')
+  const donor = join(home, 'donor')
+  mkdirSync(donor)
+  mkdirSync(join(home,'.config'), { recursive: true })
+  mkdirSync(join(donor,'chrome'))
+  process.env.XDG_CONFIG_HOME = donor
+  symlinkSync(join(donor, 'chrome'), source)
+  src = await Chrome.start({ home: donor, host: false, args })
+  console.log('Filling profile')
+  const bookmarks = await src.tab('chrome://bookmarks/')
+  await bookmarks.run(`(async () => {
+    for(let i=0;i<10;i++) {
+      const parentId=(await chrome.bookmarks.create({parentId:"1",title:"Folder "+i})).id
+      for(let j=0;j<30;j++) await chrome.bookmarks.create({parentId,title:"Item "+j,url:"http://example.test/"+i+"/"+j})
+    }
+  })()`)
+  await bookmarks.close()
+  console.log('Bookmarks ready')
+  for (let i=0;i<10;i++) await src.worker.run(`Promise.all(Array.from({length:500},(_,j)=>chrome.history.addUrl({url:'http://example.test/history/${i}/'+j}))).then(()=>true)`)
+  console.log('History ready')
+  for (const shop of shops) {
+    const tab = await src.tab(shop + '/seed')
+    await tab.run(`localStorage.shop=location.hostname;new Promise(done=>{const r=indexedDB.open('shop');r.onupgradeneeded=()=>r.result.createObjectStore('name').put(location.hostname,1);r.onsuccess=()=>done(true)})`)
+    if (shop !== shops[0] && shop !== shops[1]) await tab.close()
+  }
+  await src.worker.run(`chrome.tabs.query({url:'http://*.localhost/*'}).then(t=>chrome.tabs.setZoom(t[0].id,1.25))`)
+  const passwords = await src.tab('chrome://password-manager/passwords')
+  await passwords.run(`chrome.passwordsPrivate.addPassword({url:'https://shop.example/',username:'fixture',password:'fake-for-test',note:'',useAccountStore:false})`)
+  const onePassword = page => page.run("chrome.passwordsPrivate.getSavedPasswordList().then(t=>t.length===1)")
+  await until('password saved',()=>onePassword(passwords))
+  const addresses = await src.tab('chrome://settings/addresses')
+  await addresses.run(`chrome.autofillPrivate.saveAddress({fields:[{type:'NAME_FULL',value:'Test Person'},{type:'ADDRESS_HOME_COUNTRY',value:'US'},{type:'ADDRESS_HOME_STREET_ADDRESS',value:'1 Test Lane'}]})`)
+  await until('saved address',()=>addresses.run("chrome.autofillPrivate.getAddressList().then(a=>a.length===1)"))
+  await src.close()
+  const web = new DatabaseSync(join(source, 'Default/Web Data'))
+  web.exec(`INSERT INTO keywords(short_name,keyword,favicon_url,url,safe_for_autoreplace,sync_guid,is_active)
+    VALUES('Local search','local.test','','http://local.test/?q={searchTerms}',0,'561c6e7c-44fe-426d-950c-b9dbe6f03065',1);
+`)
+  web.close()
+  const pref = join(source,'Default/Preferences')
+  const settings = JSON.parse(readFileSync(pref))
+  settings.profile.content_settings.exceptions.notifications = {'https://blocked.test:443,*':{setting:2},'https://allowed.test:443,*':{setting:1}}
+  writeFileSync(pref,JSON.stringify(settings))
+  src = await Chrome.start({ home: donor, host: false, args })
+  for(const shop of shops.slice(0,2)) await src.tab(shop + '/read')
+  await src.worker.run(`(async()=>{const t=await chrome.tabs.query({url:'http://*.localhost/*'});const g=await chrome.tabs.group({tabIds:t.map(t=>t.id)}); await chrome.tabGroups.update(g,{title:"Local shops",color:"purple"});await chrome.tabs.setZoom(t[0].id,1.25)})()`)
+  await src.tab(shops[0] + '/signin?code=secret')
+  await src.tab('data:text/html,not-a-web-tab')
+  const sessions = join(source, 'Default/Sessions')
+  await until('group saved',()=>readdirSync(sessions).filter(f=>f.startsWith('Session_')).some(f=>readFileSync(join(sessions,f)).includes(Buffer.from('Local shops','utf16le'))))
+  // Stand-in store records and local icons. No installation or store visit.
+  const addon = 'a'.repeat(32)
+  const folder = join(source,'Default/Extensions',addon,'1.0_0')
+  mkdirSync(folder,{recursive:true})
+  writeFileSync(join(folder,'icon.png'), readFileSync('ext/icons/48.png'))
+  writeFileSync(join(folder,'manifest.json'), JSON.stringify({name:'Local notes',icons:{48:'icon.png'}}))
+  const secure = join(source,'Default/Secure Preferences')
+  const inventory = JSON.parse(readFileSync(secure))
+  inventory.extensions = {settings:{
+    ['b'.repeat(32)]:{manifest:{name:'Spare tool'},disable_reasons:[1]},
+    [addon]:{path:addon+'/1.0_0',from_webstore:true},
+  }}
+  writeFileSync(secure, JSON.stringify(inventory))
+  console.log('Source open', home)
+  const broken = join(source,'Default/AccountBookmarks')
+  writeFileSync(broken, 'not JSON', { flag:'wx' })
+  await push(p, 'Check again')
+  await has(p,'account bookmarks could not be read')
+  await shot(p, 'error')
+  unlinkSync(broken)
+  await push(p, 'Check again')
+  await has(p, 'Bring it over')
+  await shot(p, 'preview')
+  writeFileSync(secure, JSON.stringify(inventory))
+  const t = Date.now()
+  await p.run('document.querySelector("#talk .go").focus()')
+  await p.key('Enter')
+  await has(p, 'What came over')
+  console.log('Enter to result', Date.now()-t,'ms')
+  await shot(p, 'result')
+  await has(p,'Local notes')
+  await has(p,'Open store')
+  await p.run('talk.scrollTop=talk.scrollHeight')
+  await until('extension icon',()=>p.run('document.querySelector("#talk img")?.naturalWidth===48'))
+  await shot(p, 'extensions')
+  assert.equal((await daemon.call('desk.move',{action:'extensions'}))[0].id, addon)
+  assert.equal(await p.run('document.querySelectorAll("#talk img").length'),1)
+  await push(p,'Open store')
+  await until('only a store page',()=>readFileSync(join(home,'launch'),'utf8').trim().endsWith('https://chromewebstore.google.com/detail/'+addon))
+  console.log(await p.text('#talk'))
+  assert.equal(sql(to,'Cookies',"select count(*) n from cookies where name='sid'" ),30)
+  assert.equal(sql(to,'History',"select count(*) n from urls where url like 'http://example.test/history/%'"),5000)
+  const prefs = JSON.parse(readFileSync(join(to, 'Default/Preferences')))
+  assert.deepEqual(Object.keys(prefs.profile.content_settings.exceptions.notifications),['https://blocked.test:443,*'])
+  assert.equal(prefs.vertical_tabs.enabled, true, 'its tabs stand at the side')
+  assert.equal(sql(to, 'Web Data', "select count(*) n from keywords where keyword='local.test'"),1)
+  assert.equal(sql(to, 'Web Data', 'select count(*) n from addresses'),1)
+  assert.equal(p.errors.length,0,p.errors.join('\n'))
+  const tabs = await daemon.call('desk.move', {action:'tabs'})
+  assert.equal(tabs.length,2,JSON.stringify(tabs))
+  assert.equal(tabs[0].group.style.name, 'Local shops')
+  await welcome.close()
+  await src.tab(shops[0] + '/renew')
+  await src.close()
+  unlinkSync(join(home, 'chrome'))
+  symlinkSync(to, join(home, 'chrome'))
+  dest = await Chrome.start({ home, args })
+  const review = await dest.open('task.html?screen=move&of=review%3A', [420,960])
+  await has(review,'Open tabs and groups')
+  await shot(review,'tabs')
+  assert.equal((await dest.targets()).filter(t=>t.url.includes('.localhost')).length,0)
+  await push(review, 'Open tabs and groups')
+  await has(review, 'Tabs opened in the background')
+  const groups = await dest.worker.run("chrome.tabGroups.query({title:'Local shops'})")
+  assert.equal(groups[0].color, 'purple')
+  assert.equal(await dest.worker.run('chrome.tabs.query({groupId:'+groups[0].id+'}).then(t=>t.length)'),2)
+  assert.deepEqual(await daemon.call('desk.move', {action:'tabs'}),[])
+  const search = await dest.tab('chrome://settings/searchEngines')
+  await until('search shortcut in Chrome',()=>search.run(`import('chrome://resources/js/cr.js')
+    .then(m=>m.sendWithPromise('getSearchEnginesList')).then(l=>Object.values(l).flat().some(e=>e.keyword==='local.test'))`))
+  const imported = await dest.tab('chrome://password-manager/passwords')
+  await until('password in Chrome',()=>onePassword(imported))
+  const saved = await dest.tab('chrome://settings/addresses')
+  await until('imported address',()=>saved.run("chrome.autofillPrivate.getAddressList().then(a=>a.length===1)"))
+  const tree = await dest.tab('chrome://bookmarks/')
+  assert.equal(await tree.run('chrome.bookmarks.getSubTree("1").then(([b])=>b.children.filter(f=>f.children?.length===30).length)'),10)
+  assert.equal(await dest.worker.run("chrome.history.search({text:'example.test/history',maxResults:6000}).then(t=>t.length)"),5000)
+  for(const shop of shops) {
+    const tab = await dest.tab(shop + '/read')
+    assert.match(await tab.text(),/Known/)
+    assert.equal(await tab.run('localStorage.shop'),new URL(shop).hostname)
+    assert.equal(await tab.run(`new Promise(done=>{const r=indexedDB.open('shop');r.onupgradeneeded=()=>done('missing');r.onsuccess=()=>{r.result.transaction('name').objectStore('name').get(1).onsuccess=e=>done(e.target.result)}})`),new URL(shop).hostname)
+    if(shop===shops[0]) assert.equal(await dest.worker.run(`chrome.tabs.query({active:true}).then(t=>chrome.tabs.getZoom(t[0].id))`),1.25)
+    await tab.close()
+  }
+  const again = await dest.open('task.html?screen=setup&of=browser', [410,920])
+  await push(again, 'Move to Bloodline')
+  await has(again, 'Bring in again')
+  await push(again, 'Bring in again')
+  await has(again, 'Quit Bloodline browser')
+  await shot(again, 'queued')
+  assert.match(await (await dest.tab(shops[0]+'/read')).text(), /Known/)
+  await dest.close()
+  process.env.XDG_CONFIG_HOME = join(home, '.config')
+  const launch = () => daemon.run('browser').trim().split('\n').at(-1)
+  const done = launch()
+  assert.match(done,/browser\/bloodline-move.html#review:/)
+  assert.equal((await daemon.call('desk.move')).changes.last.changed,1)
+  dest = await Chrome.start({home,args:[...args,done]})
+  assert.match(await (await dest.tab(shops[0]+'/read')).text(), /Renewed/)
+  const next = await dest.open('task.html?screen=move',[410,940])
+  await has(next, 'Undo last update')
+  await push(next, 'Undo the whole move')
+  await has(next, 'Set aside and start over')
+  await shot(next, 'undo')
+  await push(next, 'Undo last update')
+  await has(next, 'Quit Bloodline browser')
+  await dest.close()
+  launch()
+  assert.deepEqual((await daemon.call('desk.move')).changes.last,{undone:true,changed:1})
+  dest = await Chrome.start({home,args})
+  assert.match(await (await dest.tab(shops[0]+'/read')).text(), /Known/)
+  console.log('Newer cookie after restart, original after undo')
+  console.log('Read back sessions, localStorage and IndexedDB on 30 sites, 5000 pages, 300 bookmarks in 10 folders, address, zoom and group')
+} finally {
+  for(const c of [dest,src,welcome]) if(c?.p.exitCode===null) await c.close()
+  site.close()
+  daemon.stop()
+  rmSync(home,{recursive:true,force:true})
+}

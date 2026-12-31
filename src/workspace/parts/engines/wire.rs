@@ -267,7 +267,7 @@ pub fn receive(turn: &mut Turn, rx: &Inbox, mut steer: impl FnMut(&mut Turn, i64
             wait = wait.min(end.saturating_duration_since(Instant::now()))
         }
         let s = &turn.stream;
-        if s.message.is_some() && s.saved != s.text.len() {
+        if !s.hidden && s.message.is_some() && s.saved != s.text.len() {
             wait = wait.min(if s.sent != s.text.len() {
                 Duration::from_millis(50)
             } else {

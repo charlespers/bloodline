@@ -523,6 +523,7 @@ fn pause(ws: &Arc<Workspace>, caller: Caller, stop: bool) -> Reply {
             PAUSED.store(true, SeqCst);
         }
         ws.daemon()?.pause();
+        super::show::pause(ws)?;
         moved();
     }
     let state = json!({"paused":stop});
@@ -596,6 +597,10 @@ fn block(ws: &Arc<Workspace>, caller: Caller, a: Value) -> Reply {
         Ok(all)
     })?;
     *BLOCKS.lock().unwrap() = Some(all);
+    if let Ok(d) = ws.daemon() {
+        d.pages.clear();
+    }
+    moved();
     Ok(json!({}))
 }
 #[derive(Deserialize)]

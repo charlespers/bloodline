@@ -3,7 +3,15 @@ use crate::paths;
 use std::time::Duration;
 use wire::{Inbox, Wire};
 
-fn open(path: &str, model: Option<&str>, previous: Option<&str>, instructions: &str, mcp: Value) -> Result<(Wire, Inbox, Value)> {
+/// `own` is the one tool of Claude Code's that it may have, or none.
+pub(super) fn open(
+    path: &str,
+    model: Option<&str>,
+    previous: Option<&str>,
+    instructions: &str,
+    mcp: Value,
+    own: &str,
+) -> Result<(Wire, Inbox, Value)> {
     let dir = paths::state().join("empty");
     paths::private_dir(&dir)?;
     // Keep project and memory text out of the process list.
@@ -22,7 +30,7 @@ fn open(path: &str, model: Option<&str>, previous: Option<&str>, instructions: &
         "--replay-user-messages",
         "--restricted",
         "--tools",
-        "",
+        own,
         "--strict-mcp-config",
         "--mcp-config",
         &json!({"mcpServers":mcp}).to_string(),
@@ -67,11 +75,13 @@ fn open(path: &str, model: Option<&str>, previous: Option<&str>, instructions: &
 }
 
 pub fn models(path: &str) -> Reply {
-    let (_, _, init) = open(path, None, None, RULES, json!({}))?;
+    let (_, _, init) = open(path, None, None, RULES, json!({}), "")?;
     Ok(init["models"].as_array().ok_or(wire::LOST)?.iter().filter_map(|m| m["value"].as_str()).collect())
 }
 
 struct Recent {
+    engine: String,
+    session: String,
     instructions: String,
     thread: String,
     task: String,
@@ -82,15 +92,43 @@ struct Recent {
     wire: Wire,
     rx: Inbox,
 }
-static WARM: Mutex<Option<Recent>> = Mutex::new(None);
-pub fn binding(task: &str, thread: &str) -> Option<String> {
-    WARM.lock().unwrap().as_ref().filter(|r| r.task == task && r.thread == thread).map(|r| r.key.clone())
-}
+static WARM: Mutex<Vec<Recent>> = Mutex::new(Vec::new());
 pub fn sweep(pressure: bool) {
+    WARM.lock().unwrap().retain(|r| !pressure && r.at.elapsed() < Duration::from_secs(60) && !r.wire.closed());
+}
+/// One for his tasks and one for questions outside them on each plan, and WARM_PLANS in all.
+fn put_by(r: Recent) {
+    let mut slots = WARM.lock().unwrap();
+    slots.retain(|had| had.engine != r.engine || had.task.is_empty() != r.task.is_empty());
+    slots.insert(0, r);
+    slots.truncate(WARM_PLANS);
+    warm()
+}
+/// Starts the program for a question outside any task that is about to come: see plain.rs. Nothing is asked yet.
+pub(super) fn ready(engine: &str, path: &str, model: Option<&str>, rules: &str) -> Result<()> {
+    let now = take(engine, path, model, rules);
+    let (wire, rx) = match now {
+        Some(r) => r,
+        None => open(path, model, None, rules, json!({}), "").map(|(w, rx, _)| (w, rx))?,
+    };
+    let [engine, path, instructions] = [engine, path, rules].map(String::from);
+    let [session, thread, task, key] = [const { String::new() }; 4];
+    put_by(Recent { engine, session, instructions, thread, task, model: model.map(String::from), path, key, at: Instant::now(), wire, rx });
+    Ok(())
+}
+pub(super) fn take(engine: &str, path: &str, model: Option<&str>, rules: &str) -> Option<(Wire, Inbox)> {
     let mut warm = WARM.lock().unwrap();
-    if warm.as_ref().is_some_and(|r| pressure || r.at.elapsed() >= Duration::from_secs(60) || r.wire.closed()) {
-        warm.take();
-    }
+    let fits = |r: &Recent| {
+        r.task.is_empty()
+            && r.engine == engine
+            && r.path == path
+            && r.model.as_deref() == model
+            && r.instructions == rules
+            && !r.wire.closed()
+    };
+    let i = warm.iter().position(fits)?;
+    let r = warm.remove(i);
+    Some((r.wire, r.rx))
 }
 fn prepare(turn: &mut Turn) -> Result<(Wire, Inbox)> {
     let plan = plans::probe(&turn.engine)?;
@@ -104,21 +142,18 @@ fn prepare(turn: &mut Turn) -> Result<(Wire, Inbox)> {
     turn.verify(plan["account"].as_str().map(String::from))?;
     let recent = {
         let mut warm = WARM.lock().unwrap();
-        if warm.as_ref().is_some_and(|r| {
-            r.task == turn.task
-                && r.model == turn.model
-                && r.instructions == turn.instructions
-                && r.path == turn.path
-                && r.key == turn.scope.key
-                && r.at.elapsed() < Duration::from_secs(60)
-                && !r.wire.closed()
-        }) {
-            warm.take()
-        } else {
-            None
-        }
+        warm.iter().position(|r| r.engine == turn.engine && r.task == turn.task).map(|i| warm.remove(i))
     };
-    let (w, rx) = if let Some(r) = recent {
+    let (w, rx) = if let Some(r) = recent.filter(|r| {
+        turn.previous.as_ref() == Some(&r.session)
+            && r.thread == turn.run.thread
+            && r.model == turn.model
+            && r.instructions == turn.instructions
+            && r.path == turn.path
+            && r.at.elapsed() < Duration::from_secs(60)
+            && !r.wire.closed()
+    }) {
+        tools::Scope::reuse(&mut turn.scope, r.key)?;
         (r.wire, r.rx)
     } else {
         let (w, rx, _) = open(
@@ -126,7 +161,8 @@ fn prepare(turn: &mut Turn) -> Result<(Wire, Inbox)> {
             turn.model.as_deref(),
             turn.previous.as_deref(),
             &turn.instructions,
-            json!({"bloodline":turn.scope.config()?}),
+            json!({"bloodline":turn.scope.config(&turn.ws)?}),
+            "",
         )?;
         (w, rx)
     };
@@ -135,7 +171,9 @@ fn prepare(turn: &mut Turn) -> Result<(Wire, Inbox)> {
 pub fn run(turn: &mut Turn) -> Result<()> {
     let (w, rx) = plans::connect(turn, prepare)?;
     answer(turn, &w, &rx)?;
-    *WARM.lock().unwrap() = Some(Recent {
+    let recent = Recent {
+        engine: turn.engine.clone(),
+        session: turn.data["session"].as_str().ok_or(wire::LOST)?.into(),
         instructions: turn.instructions.clone(),
         thread: turn.run.thread.clone(),
         wire: w,
@@ -145,8 +183,8 @@ pub fn run(turn: &mut Turn) -> Result<()> {
         path: turn.path.clone(),
         key: turn.scope.key.clone(),
         at: Instant::now(),
-    });
-    warm();
+    };
+    put_by(recent);
     Ok(())
 }
 fn answer(turn: &mut Turn, w: &Wire, rx: &Inbox) -> Result<()> {
@@ -248,7 +286,7 @@ fn answer(turn: &mut Turn, w: &Wire, rx: &Inbox) -> Result<()> {
         }
     }
 }
-fn user(w: &Wire, text: &str) -> Result<String> {
+pub(super) fn user(w: &Wire, text: &str) -> Result<String> {
     let id = paths::random() + &paths::random();
     let uuid = format!("{}-{}-4{}-8{}-{}", &id[..8], &id[8..12], &id[13..16], &id[17..20], &id[20..]);
     w.send(json!({"type":"user","message":{"role":"user","content":text},"parent_tool_use_id":null,"uuid":uuid}))?;
@@ -256,7 +294,7 @@ fn user(w: &Wire, text: &str) -> Result<String> {
 }
 
 // Cached input is still part of the context and the run's token budget.
-fn inputs(usage: &Value) -> u64 {
+pub(super) fn inputs(usage: &Value) -> u64 {
     ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"]
         .into_iter()
         .filter_map(|k| usage[k].as_u64())

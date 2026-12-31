@@ -666,6 +666,17 @@ for after in ([read(other)],[press(('click','More')),read(other)],[]):
 }
 
 #[test]
+fn a_save_in_two_requests_sends_neither_before_his_yes() {
+    run(r##"
+url=site+'/prefs'
+pages['/prefs']="""<label>Footer note<input oninput="for(const to of ['/keep','/log'])for(const method of ['PATCH','PUT','POST'])fetch(to+method,{method,body:this.value})"></label>"""
+r=task('Change the footer note as we said at '+url,[read(url),press(('fill','Footer note','private words'))],answer=lambda q:dict(choice='no'))
+time.sleep(1)
+assert not writes(),(r,hits)
+"##);
+}
+
+#[test]
 fn what_is_missing_is_said_after_a_look() {
     run(r##"
 url=site+'/two'
@@ -734,5 +745,21 @@ for where,get in [(f'<input type=hidden id=wk value="{code}">','wk.value'),(f'<d
 pages['/wiki']='<label>Text<input id=t></label><button onclick="go()">Save</button><script>function go(){'+send%"'made-'+'up-'+t.value"+'}</script>'
 r=task('Save hello at '+url,[read(url),press(('fill','Text','hello'),button='Save')])
 assert not writes() and 'Cannot show the whole request' in r['task']['line'],r
+"##);
+}
+
+#[test]
+fn a_list_that_was_refused_is_not_an_empty_one() {
+    run(r##"
+url=site+'/mail'
+pages['/mail']="""<p id=a>No matches</p><button>More</button><script>fetch('/api/list?secret=1',{method:'POST',body:'{"page":1}'}).then(r=>r.json()).then(l=>a.textContent=l.join());
+fetch('/telemetry',{method:'POST'});fetch('http://127.0.0.1:9/collect',{method:'POST',mode:'no-cors'})</script>"""
+for access in ('read','guard'):
+    r=task('What mail is at '+url+'?',[read(url)],access=access)
+    said=str(r['answers'][0])
+    assert not writes() and 'Held back POST '+site+'/api/list,' in said and 'secret' not in said and 'telemetry' not in said,(access,r,hits)
+pages['/mail']='<p>No matches</p>'
+r=task('What mail is at '+url+'?',[read(url)])
+assert 'Held back' not in str(r['answers']),r
 "##);
 }

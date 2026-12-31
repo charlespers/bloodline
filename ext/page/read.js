@@ -398,6 +398,8 @@
 
   globalThis.__blRead = {
     isVisible,
+    isBoilerplate,
+    pickMainRoot,
     cleanStr,
     scrubUrl,
     extractPage,

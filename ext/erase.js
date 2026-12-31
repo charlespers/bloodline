@@ -1,5 +1,5 @@
 // Which entries of chrome.storage.local are copies of his words, and taking them off the disk.
-export const OURS = /^(kept$|talk:|draft:|out:)/
+export const OURS = /^(kept$|talk:|draft:|out:|home:|mark:|place:|reel:|bend[:-])/
 /** What is only removed can still be read in Chrome's files. So all is cleared, which deletes them, and what `keep(name, copy)` wants
  *  is written anew, with everything that is no copy. */
 export const erase = keep => navigator.locks.request('store', async () => {

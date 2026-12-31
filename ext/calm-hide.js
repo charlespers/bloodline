@@ -1,0 +1,1 @@
+globalThis.calmed = globalThis.calm()

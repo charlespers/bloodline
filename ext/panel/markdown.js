@@ -48,6 +48,7 @@ export function blocks(text) {
       while (blank(lines[j - 1])) j--
       cut('list', j)
     } else if (table(l, lines[j])) {
+      j++ // the rule below the head may have no "|"
       while (j < lines.length && lines[j].includes('|')) j++
       cut('table', j)
     } else {
@@ -69,7 +70,8 @@ export function markdown(parent, text) {
   parent._blocks = now
 }
 
-function draw({ kind, text }, deep) {
+/** One of the blocks, as a node. */
+export function draw({ kind, text }, deep) {
   if (deep > DEEP) return h('p', { dir: 'auto' }, text)
   switch (kind) {
     case 'head': {
@@ -225,17 +227,19 @@ function inline(text, deep = 0) {
       const mid = find('](', from)
       const label = mid > 0 && mid - from < 1000 ? text.slice(from, mid) : null
       if (label !== null && !label.includes('\n\n') && (label.match(/\[/g) || []).length === (label.match(/\]/g) || []).length) {
-        let end = mid + 2
+        // [name](address "words"): the words of the page that this rests on.
+        const cited = text.slice(mid + 2, mid + 4000).match(/^\s*<?(\S+?)>?\s+["“]([^\n]+?)["”]\)/)
+        let end = cited ? mid + 1 + cited[0].length : mid + 2
         for (let open = 1; end < text.length && end < mid + 4000; end++) {
           if (text[end] === '(') open++
           if (text[end] === ')' && --open === 0) break
         }
         if (text[end] === ')') {
-          const to = text.slice(mid + 2, end).trim().replace(/\s+["'(].*$/s, '').replace(/^<|>$/g, '')
+          const to = cited ? cited[1] : text.slice(mid + 2, end).trim().replace(/\s+["'(].*$/s, '').replace(/^<|>$/g, '')
           const url = address(to)
           // A picture would tell its server that he reads this. It is a link until he follows it.
           const said = c === '!' ? `Picture: ${line(label) || 'no name'}` : label
-          if (url) add(link(url, c === '!' ? [said] : inline(said, deep + 1), said), end + 1)
+          if (url) add(link(url, c === '!' ? [said] : inline(said, deep + 1), said, cited?.[2]), end + 1)
           else add(h('span', {}, `${label} (${to})`), end + 1)
           continue
         }
@@ -262,8 +266,8 @@ function inline(text, deep = 0) {
   return out
 }
 /** A link that says where it goes, unless its text does already. */
-export function link(url, kids, said) {
+export function link(url, kids, said, quote) {
   const to = url.protocol === 'mailto:' ? url.pathname : url.host
   const known = said && said.trim().toLowerCase().replace(/^https?:\/\//, '').split(/[/?#\s]/)[0] === to.toLowerCase()
-  return h('a', { href: url.href, title: url.href, rel: 'noreferrer', target: '_blank' }, kids, !known && h('span', { className: 'to' }, ` ${to}`))
+  return h('a', { href: url.href, title: quote ? `“${line(quote)}”\n${url.href}` : url.href, 'data-quote': quote, rel: 'noreferrer', target: '_blank' }, kids, !known && h('span', { className: 'to' }, ` ${to}`))
 }

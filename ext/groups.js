@@ -187,8 +187,9 @@ export function need(now) {
 }
 let using = 0
 /** For what the page tools send: connects for it, and stays a moment for what comes of it. */
-export async function reach(op, arg = {}) {
+export async function reach(op, arg = {}, capture) {
   const pages = await number()
+  if (capture && pages !== capture.pages) throw new Error('Your page settings changed.')
   using++
   connect()
   try {

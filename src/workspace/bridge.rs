@@ -18,7 +18,10 @@ pub fn connect() -> Result<UnixStream> {
         return Ok(link);
     }
     client::connect(None, true)?;
-    UnixStream::connect(socket()?).map_err(|e| format!("The workspace can't be reached: {e}"))
+    UnixStream::connect(socket()?).map_err(|e| match e.kind() {
+        io::ErrorKind::NotFound => "The workspace isn't ready. If you just updated, let running jobs finish and try again.".into(),
+        _ => format!("The workspace can't be reached: {e}"),
+    })
 }
 
 /// Between Chrome's frames, a length and then JSON, and the daemon's lines. It ends when either side does.

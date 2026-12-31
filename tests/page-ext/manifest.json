@@ -8,21 +8,11 @@
     "scripting",
     "contextMenus",
     "storage",
-    "tabs",
-    "declarativeNetRequest"
+    "tabs"
   ],
   "host_permissions": [
     "<all_urls>"
   ],
-  "declarative_net_request": {
-    "rule_resources": [
-      {
-        "id": "bloodline_adblock",
-        "enabled": true,
-        "path": "page/adblock-rules.json"
-      }
-    ]
-  },
   "background": {
     "service_worker": "sw.js",
     "type": "module"

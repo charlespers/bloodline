@@ -4,6 +4,7 @@ use crate::paths::{self, Result};
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
 use std::io::{self, BufRead, BufReader, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
@@ -34,16 +35,28 @@ fn connect_as(thread: Option<String>, start: bool, asks: bool) -> Result<BufRead
         return Err("The bloodline daemon is not running.".into());
     }
     paths::private_dir(&paths::state())?;
-    for i in 0..1500 {
-        if i % 200 == 0 {
-            launch(i / 200)?
-        } // harmless when one is starting already
+    let mut free = 0;
+    for i in 0..15_000 {
+        if i >= 1500 {
+            // On a busy machine it can take longer. While somebody has its lock there is something to wait for. Between one that ends
+            // and the next it is free for a moment.
+            free = if starting() { 0 } else { free + 1 };
+            if free > 50 {
+                break;
+            }
+        } else if i % 200 == 0 {
+            launch(i / 200)? // harmless when one is starting already
+        }
         thread::sleep(Duration::from_millis(4));
         if let Some(link) = dial(&hello) {
             return Ok(link);
         }
     }
     Err(format!("The bloodline daemon did not start. See {}", log().display()))
+}
+fn starting() -> bool {
+    let lock = fs::File::open(paths::state().join("daemon.lock"));
+    lock.is_ok_and(|l| unsafe { libc::flock(l.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } != 0)
 }
 fn log() -> std::path::PathBuf {
     paths::state().join("daemon.log")
@@ -87,6 +100,10 @@ fn launch(attempt: usize) -> Result<()> {
     {
         let out = format!("append:{}", log().display());
         let mut command = Command::new(run);
+        if attempt == 0 {
+            // Older systemd: retry without delegation.
+            command.args(["--property=Delegate=yes", "--property=DelegateSubgroup=main"]);
+        }
         command.args([
             "--user",
             "--quiet",
@@ -215,12 +232,27 @@ fn fail(open: &Open, why: &str) {
 }
 
 /// One call, for the command line.
-pub fn call(mut link: BufReader<UnixStream>, method: &str, params: Value) -> Result<Value> {
+pub fn call(mut link: BufReader<UnixStream>, method: &str, mut params: Value) -> Result<Value> {
+    if params["name"] == "read" && params["arguments"]["urls"].as_array().is_some_and(|v| v.len() > 1) {
+        params["_meta"] = json!({"progressToken":1,"bloodline/stream":true});
+    }
     let ask = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }).to_string() + "\n";
     link.get_mut().write_all(ask.as_bytes()).map_err(|e| e.to_string())?;
     let mut line = String::new();
-    link.read_line(&mut line).map_err(|e| e.to_string())?;
-    let mut answer: Value = serde_json::from_str(&line).map_err(|_| "The bloodline daemon stopped. Try again.")?;
+    let mut answer = loop {
+        line.clear();
+        link.read_line(&mut line).map_err(|e| e.to_string())?;
+        let answer: Value = serde_json::from_str(&line).map_err(|_| "The bloodline daemon stopped. Try again.")?;
+        if answer["method"] != "notifications/progress" {
+            break answer;
+        }
+        let page = &answer["params"];
+        let sep = if page["progress"] == 1 { "" } else { "\n\n---\n\n" };
+        let mut out = io::stdout().lock();
+        if write!(out, "{sep}{}", page["message"].as_str().unwrap_or_default()).and_then(|_| out.flush()).is_err() {
+            return Ok(json!({}));
+        }
+    };
     if let Some(message) = answer["error"]["message"].as_str() {
         return Err(message.into());
     }

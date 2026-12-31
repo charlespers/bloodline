@@ -1,11 +1,11 @@
 // The one page, as side panel, tab and small window. It shows his tasks, one of them, or the questions that wait.
-import { automatic, share, states, tools } from './page/tools.js'
+import { automatic, margin, share, states, tools } from './page/tools.js'
 import { call, connect, onChange, onState, watch as subscribe, unwatch } from './link.js'
 import { show as showAgent } from './panel/agent.js'
 import { card } from './panel/card.js'
-import { commands, hold, keep, page, routine, stop, watch } from './panel/commands.js'
+import { hold, keep, menu, page, routine, stop, watch } from './panel/commands.js'
 import * as composer from './panel/composer.js'
-import { $, h, line } from './panel/dom.js'
+import { $, h, line, paint } from './panel/dom.js'
 import { find, finding } from './panel/find.js'
 import * as list from './panel/list.js'
 import { close as unpop, pop, popped } from './panel/pop.js'
@@ -17,9 +17,13 @@ import { first } from './panel/terminals.js'
 import { read } from './panel/due.js'
 import { outcome } from './panel/facts.js'
 import { justSent } from './panel/undo.js'
+import { launcher } from './panel/launcher.js'
+import { like as sheetLike } from './panel/sheet-data.js'
 
 const query = new URLSearchParams(location.search)
 const panel = query.has('panel')
+// Where he puts it away and gets it back, it opens where he was.
+const keeps = panel || query.has('last')
 const box = $('box')
 const root = $('talk')
 let view = 'home'
@@ -32,7 +36,7 @@ function show(next, address) {
   unpop()
   // A page of a task is known by its address, which stays the same when Chrome restarts and tab numbers don't.
   if (!panel && !query.has('find')) history.replaceState(null, '', address)
-  if (panel) localStorage.last = JSON.stringify({ id: next === 'talk' ? S.now : null, at: Date.now() })
+  if (keeps) localStorage.last = JSON.stringify({ id: next === 'talk' ? S.now : null, at: Date.now() })
 }
 function home(write = true) {
   endDeck()
@@ -45,6 +49,7 @@ function home(write = true) {
 }
 function go(t, at) {
   if (t.far) return t.ask ? deck(t.ask) : screen('far', t.id)
+  if (t.eye) return screen('eye', t.eye)
   if (t.news) read(t.news, t.changed)
   if (t.routine) return screen('routines', t.news || t.id)
   if (t.loose || (t.outside && t.ask)) return deck(t.ask)
@@ -148,6 +153,7 @@ function deal() {
   const far = first.source?.startsWith('far:') && first.source.split(':')[2]
   dealt = card(first, {
     scroller: root,
+    wall: key => screen('wall', key),
     fresh: !!had,
     position,
     note: had?.ask.id === first.id ? 'The question changed. Look at it again.' : '',
@@ -232,7 +238,9 @@ function aloud() {
   if (fresh) $('aloud').textContent = `${line(who(fresh.source))} asks: ${line(fresh.title)}`
 }
 addEventListener('resize', touch)
-function draw() {
+function draw(only) {
+  // A piece of an answer changes nothing else on the page.
+  if (only === 'talk') return view === 'talk' && talk.draw()
   head()
   aloud()
   if (view === 'home' || innerWidth >= 820) list.draw(go, project)
@@ -248,14 +256,16 @@ onForgotten(() => {
   $('tip').replaceChildren()
   const shown = screens.screen()
   if (shown?.name === 'leaving') home()
-  else if (['safety', 'memory', 'agent', 'far'].includes(shown?.name)) screen(shown.name, shown.id)
+  else if (['safety', 'memory', 'agent', 'far', 'tide'].includes(shown?.name)) screen(shown.name, shown.id)
 })
 /** Said once for what he is writing, because Enter would do it now, and only once. */
 let hinted = false
 box.addEventListener('input', () => {
   const like = view === 'home' && /^\s*((every|each)\s+\S+\s+\S|(daily|hourly|weekly|monthly|weekdays)\b)/i.test(box.value)
   if (like && !hinted) composer.tip('This sounds like a routine.', 'Make it one (Alt+R)', routine)
-  hinted = like
+  const listed = view === 'home' && !like && sheetLike(box.value)
+  if (listed && !hinted) composer.tip('This could be a table that fills itself.', 'Make it one', () => screen('sheet', 'new'))
+  hinted = like || listed
 })
 
 // ---- keys
@@ -267,24 +277,28 @@ function leaves(on) {
   left = on
   document.body.toggleAttribute('data-keys', on)
 }
-const commanding = () => left || (view === 'deck' && !dealt?.field())
+const commanding = () => left || (view === 'deck' && !dealt?.field()) || (view === 'screen' && screens.screen()?.question?.())
 /** Where a letter goes when nothing has the cursor. */
 const field = () => (view === 'deck' ? dealt?.field() : view === 'screen' ? screens.screen()?.field?.() : box)
-const cardNow = () => (view === 'deck' ? dealt : view === 'talk' ? talk.keys() : null)
+const cardNow = () => (view === 'deck' ? dealt : view === 'talk' ? talk.keys() : view === 'screen' ? screens.screen()?.question?.() : null)
 addEventListener('keydown', e => {
-  if (e.defaultPrevented || document.querySelector('dialog[open]')) return
+  if (e.defaultPrevented || [...document.body.children].some(n => n.open)) return // a dialog
   const mod = e.ctrlKey || e.metaKey
   const take = f => (e.preventDefault(), f())
   if (e.altKey && e.shiftKey && e.code === 'KeyH' && !mod) return take(() => share())
+  if (e.altKey && e.shiftKey && /^Key[RMN]$/.test(e.code) && !mod) return take(() => margin({ KeyR: 'read', KeyM: 'mark', KeyN: 'note' }[e.code]))
+  if (e.altKey && e.shiftKey && e.code === 'KeyW' && !mod) return take(() => import('./panel/eye.js').then(m => m.point()))
   if (mod && e.shiftKey && e.key === 'Enter') return take(() => wide('tab'))
   if (mod && e.key === '.') return take(stop)
   if (mod && e.key.toLowerCase() === 'k') return take(seek)
   if (e.altKey && e.key.toLowerCase() === 'w' && view === 'talk') return take(watch)
+  if (e.altKey && e.key.toLowerCase() === 's' && view === 'talk') return take(() => screen('tape', S.now))
   // One key takes back what was just done, unless he is writing.
   const undo = $('tip').querySelector('button')
   if (mod && e.key === 'z' && undo && !(typing() && document.activeElement.value)) return take(() => undo.click())
   if (e.altKey && e.key.toLowerCase() === 'a') return take(() => deck())
   if (e.altKey && e.key.toLowerCase() === 'r') return take(routine)
+  if (e.altKey && e.key.toLowerCase() === 'v' && screens.screen()?.name !== 'wall') return take(() => screen('wall'))
   if (e.key === 'Escape') return take(back)
   // The page above scrolls also while the cursor is in the box, as long as the key has nothing to do there.
   const written = typing() && document.activeElement.value
@@ -326,7 +340,10 @@ $('back').onclick = () => (view === 'home' ? project(null) : (view === 'screen' 
 $('find').onclick = seek
 $('waiting').onclick = () => deck()
 $('stop').onclick = hold
-$('more').onclick = e => pop(commands().map(c => ({ ...c, right: c.key, key: true })), { under: e.currentTarget, label: 'Commands' })
+$('more').onclick = ({ currentTarget: under }) => {
+  const show = (all, label) => pop(all.map(c => ({ ...c, right: c.key, key: true })), { under, label })
+  show(menu(rest => show(rest, 'Everything else')), 'Commands')
+}
 
 /** From a key in some page the panel is opened only for this, and goes again once he has picked something. */
 function seek(passing) {
@@ -373,10 +390,11 @@ root.addEventListener('click', async e => {
   if (!a || e.button) return
   e.preventDefault()
   if (e.shiftKey) return tabs.beside({ url: a.href })
-  const [url, task, active] = [a.href, about(), !(e.ctrlKey || e.metaKey)]
+  const [url, task, active, quote] = [a.href, about(), !(e.ctrlKey || e.metaKey), a.dataset.quote]
   // Beside his windows, a tab would cover the page he has open in Chrome, or come where he can't see it.
-  if (active && (await ownWindow()) && (await call('desk.link', { url }).catch(() => false))) return
-  tabs.visit(url, { task, active })
+  const own = active && (await ownWindow())
+  if (own && !quote && (await call('desk.link', { url }).catch(() => false))) return
+  tabs.visit(url, { task, active, mark: { quote, own } })
 })
 root.addEventListener('auxclick', e => {
   const a = e.target.closest('a[href]')
@@ -386,19 +404,6 @@ root.addEventListener('auxclick', e => {
 })
 
 // ---- the theme of the desktop
-const paint = theme => {
-  const set = Object.entries(theme).filter(([k, v]) => /^(bg|fg|dim|accent|ask|bad)$/.test(k) && /^#[0-9a-f]{6}$/i.test(v))
-  if (!set.length) return
-  const css = document.documentElement
-  const all = Object.fromEntries(set)
-  for (const [k, v] of set) css.style.setProperty('--' + k, v)
-  if (all.bg) {
-    const [r, g, b] = [1, 3, 5].map(i => parseInt(all.bg.slice(i, i + 2), 16))
-    css.dataset.theme = r * 0.299 + g * 0.587 + b * 0.114 < 128 ? 'dark' : 'light'
-    css.style.colorScheme = css.dataset.theme
-  }
-  localStorage.theme = JSON.stringify(all)
-}
 onColours(paint)
 paint(JSON.parse(localStorage.theme || '{}'))
 
@@ -416,7 +421,7 @@ composer.setup(panel, (id, from) => {
   chrome.runtime.sendMessage({ need: true })
   if (from.startsWith('new') && view === 'home') go({ id })
 })
-const last = panel && JSON.parse(localStorage.last || 'null')
+const last = keeps && JSON.parse(localStorage.last || 'null')
 if (query.has('deck')) {
   deck(query.get('deck'))
   alone()
@@ -438,6 +443,8 @@ addEventListener('visibilitychange', available)
 available()
 start()
 if (panel) import('./panel/routine-alerts.js')
+if (!query.has('share') && !query.has('find')) launcher({ go, start: text => (project(null), composer.begin(text)), column: query.has('last') })
+if (panel) import('./panel/reel-offer.js')
 // Once: an agent runs in a terminal of his, and nothing here shows it.
 if (!query.has('share') && !query.has('find')) onState(({ on }) => on && first())
 if (query.has('share')) share(Number(query.get('share')))

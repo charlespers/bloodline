@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Table</title>
+<link rel="icon" href="icons/16.png">
+<link rel="stylesheet" href="task.css">
+<link rel="stylesheet" href="sheet.css">
+<body data-view="sheet">
+<header>
+  <h1 id="title">Table</h1>
+  <span id="how" role="status"></span>
+  <button id="go" type="button" hidden></button>
+  <button id="refresh" type="button" hidden>Refresh</button>
+  <button id="copy" type="button" hidden>Copy</button>
+  <button id="csv" type="button" hidden>Save as CSV</button>
+  <button id="drop" type="button" hidden>Delete</button>
+</header>
+<p id="off" role="status" hidden></p>
+<main id="talk" tabindex="-1"></main>
+<aside id="source" aria-label="Where this is from" hidden></aside>
+<form id="ask" hidden>
+  <input id="box" autocomplete="off" aria-label="Change the table" placeholder="Add a column or rows, or say which to show: only those in stock" dir="auto">
+  <button type="submit" class="btn">Do it</button>
+</form>
+<div id="tip" role="status"></div>
+<script type="module" src="sheet.js"></script>

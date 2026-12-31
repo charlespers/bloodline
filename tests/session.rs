@@ -1,6 +1,6 @@
 #[macro_use]
 mod common;
-use common::Home;
+use common::{Home, pause};
 use serde_json::json;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -281,4 +281,19 @@ fn every_kind_of_element_is_found_by_its_role() {
         const roles = ['link', 'heading', 'combobox', 'listbox', 'button', 'radio', 'textbox', 'list', 'listitem', 'table', 'row', 'cell', 'main', 'paragraph', 'tab'];
         return (await Promise.all(roles.map(r => page.getByRole(r, { includeHidden: true }).count()))).join('')"#);
     has!(out, "112131111111110\n");
+}
+#[test]
+fn a_daemon_that_starts_slowly_is_waited_for() {
+    let h = Home::new(json!({}));
+    // As on a machine where everything takes long: one has the lock and doesn't listen yet, for longer than the usual six seconds.
+    let lock = std::fs::File::create(h.dir.join("daemon.lock")).unwrap();
+    lock.lock().unwrap();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            pause(8000);
+            drop(lock)
+        });
+        has!(h.cli("a", &["status"]), "running");
+        has!(h.run("a", "return 'here'"), "here");
+    });
 }

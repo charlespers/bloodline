@@ -1,19 +1,13 @@
 //! Both recurring pages and one-shot waits are conditional GETs. Never accept a
 //! login challenge, missing selector or partial response as the new baseline.
+use super::super::read::{self, Chrome, Plain};
 use super::*;
 use regex::Regex;
 use scraper::{Html, Node, Selector};
-use std::process::Command;
 use std::sync::LazyLock;
 use std::time::Duration;
 
 const MAX: usize = 2 * 1024 * 1024;
-const LOGIN: &str = "This page needs a sign-in. Check the address and sign in before trying again.";
-const CONSENT: &str = "This page showed a consent wall instead of its content. The previous baseline was kept.";
-const CAPTCHA: &str = "This page showed a bot or CAPTCHA challenge instead of its content. The previous baseline was kept.";
-const MAINTENANCE: &str = "This page showed a maintenance notice instead of its content. The previous baseline was kept.";
-const ERROR_PAGE: &str = "This page showed an error or rate-limit page instead of its content. The previous baseline was kept.";
-
 #[derive(Serialize, Deserialize, Default, Clone)]
 #[serde(default)]
 struct SeenHash {
@@ -91,53 +85,30 @@ pub(super) fn check(ws: &Workspace, r: &Routine) -> Result<Page, Fault> {
     let direct = t["notify_only"] == true;
     let focus = t["focus"].as_str().filter(|_| product);
     let signed_out = || {
-        offer::render(url, |html| {
-            let text = extract(html, selector, focus)?;
-            let found = focus.map_or_else(|| !text.trim().is_empty(), |f| offer::reading(&text, f).is_some());
-            Ok(found.then_some(text))
-        })
+        let read = |html: &str| extract(html, selector, focus);
+        let there = |html: &str| read(html).is_ok_and(|t| focus.map_or(!t.trim().is_empty(), |f| offer::reading(&t, f).is_some()));
+        read(&Chrome::default().drawn(url, None, read::ALL, there)?)
     };
     let rendered = direct && t["render"] == true;
-    let body;
-    let [lm, tag, ty, dest, status, raw] = if rendered {
-        // A rendered watch needs no separate HTTP check: shell validators say nothing about the price.
-        body = signed_out()?;
-        ["", "", "text/html", url, "200", body.as_str()]
+    // A rendered watch needs no separate HTTP check: shell validators say nothing about the price.
+    let got = if rendered {
+        Plain { status: 200, body: signed_out()?, kind: "text/html".into(), etag: String::new(), modified: String::new() }
     } else {
-        let mut cmd = Command::new("curl");
-        // -q must come first: never load a user's curlrc, credentials or output paths.
-        cmd.args(["-q", "-gsSL", "--proto", "=http,https", "--max-redirs", "5", "--max-time", "15", "--max-filesize", "2097152"]);
-        cmd.args(["-w", "\n%{http_code}\n%{url_effective}\n%{content_type}\n%header{etag}\n%header{last-modified}"]);
-        if let Some((_, tag, lm, _)) = &prev {
-            for (name, value) in [("If-None-Match", tag), ("If-Modified-Since", lm)] {
-                if let Some(s) = value
-                    && !s.is_empty()
-                    && !s.chars().any(char::is_control)
-                {
-                    cmd.arg("-H").arg(format!("{name}: {s}"));
-                }
-            }
-        }
-        let out = cmd.arg("--").arg(url).output().map_err(|e| e.to_string())?;
-        if !out.status.success() {
-            let code = if matches!(out.status.code(), Some(5 | 6 | 7 | 28)) { "offline" } else { "page" };
-            return Err(Fault::new(code, String::from_utf8_lossy(&out.stderr).trim()));
-        }
-        body = String::from_utf8_lossy(&out.stdout).into_owned();
-        body.rsplitn(6, '\n').collect::<Vec<_>>().try_into().map_err(|_| "Incomplete HTTP response.")?
+        let (tag, lm) = prev.as_ref().map_or(("", ""), |p| (p.1.as_deref().unwrap_or(""), p.2.as_deref().unwrap_or("")));
+        read::plain(url, tag, lm)?
     };
-    redirect(url, dest)?;
-    if status == "401" {
-        return Err(LOGIN.into());
+    if got.status == 401 {
+        return Err(Fault::new("sign-in", read::LOGIN));
     }
+    let (status, raw, ty) = (got.status, got.body.as_str(), got.kind.as_str());
     let now = now_secs();
     let mut recent: RecentState = prev.as_ref().and_then(|p| serde_json::from_str(&p.3).ok()).unwrap_or_default();
     recent.seen.retain(|s| now - s.at <= 7.0 * 86_400.0);
     let mut page = Page {
         text: String::new(),
         rendered: false,
-        etag: tag.into(),
-        modified: lm.into(),
+        etag: got.etag.clone(),
+        modified: got.modified.clone(),
         baseline: prev.is_none(),
         diff: None,
         recent_json: String::new(),
@@ -145,7 +116,7 @@ pub(super) fn check(ws: &Workspace, r: &Routine) -> Result<Page, Fault> {
         changed: false,
     };
     let before = prev.as_ref().map(|p| p.0.as_str()).unwrap_or("");
-    if status == "304" && prev.is_some() {
+    if status == 304 && prev.is_some() {
         if recent.pending.take().is_some() {
             page.keep_baseline = true;
             page.recent_json = serde_json::to_string(&recent).unwrap_or_else(|_| "{}".into());
@@ -156,8 +127,8 @@ pub(super) fn check(ws: &Workspace, r: &Routine) -> Result<Page, Fault> {
         }
         page.text = before.into();
     } else {
-        let mut render = (!rendered && t["render"] == true) || matches!(status, "403" | "406" | "429" | "503");
-        if status != "200" && !render {
+        let mut render = (!rendered && t["render"] == true) || matches!(status, 403 | 406 | 429 | 503);
+        if status != 200 && !render {
             return Err(format!("Page returned HTTP {status}.").into());
         }
         let mut is_html = ty.is_empty() || ty.contains("html") || ty.contains("xml");
@@ -181,9 +152,9 @@ pub(super) fn check(ws: &Workspace, r: &Routine) -> Result<Page, Fault> {
                 is_html = true;
             } else {
                 let p = crate::markdown::fetch(url, selector, false)?;
-                redirect(url, &p.url)?;
+                read::redirect(url, &p.url)?;
                 if matches!(p.status, 401 | 403) {
-                    return Err(LOGIN.into());
+                    return Err(Fault::new("sign-in", read::LOGIN));
                 }
                 if p.status >= 400 || p.unsettled {
                     return Err("The page did not finish loading.".into());
@@ -206,7 +177,7 @@ pub(super) fn check(ws: &Workspace, r: &Routine) -> Result<Page, Fault> {
             return Err("No visible text. Check the page or selector.".into());
         }
         if !is_html {
-            gate(page.text.lines().next().unwrap_or_default())?;
+            read::gate(page.text.lines().next().unwrap_or_default())?;
         }
     }
     let new_hash = sha256_hex(page.text.as_bytes());
@@ -274,66 +245,11 @@ pub(super) fn check(ws: &Workspace, r: &Routine) -> Result<Page, Fault> {
         page.changed = true;
     }
     page.recent_json = serde_json::to_string(&recent).unwrap_or_else(|_| "{}".into());
-    if status == "304" {
+    if status == 304 {
         page.text.clear()
     }
     Ok(page)
 }
-pub(super) fn redirect(original: &str, dest: &str) -> Result<(), Fault> {
-    let Ok(url) = url::Url::parse(dest) else { return Ok(()) };
-    let path = url.path().to_ascii_lowercase();
-    let has = |parts: &str| path.split('/').any(|part| parts.split('|').any(|s| part == s));
-    if has("login|sign-in|signin|sign_in|log-in") {
-        return Err(LOGIN.into());
-    }
-    if url::Url::parse(original).is_ok_and(|old| old.host() == url.host() && old.path() == url.path()) {
-        return Ok(());
-    }
-    let host = url.host_str().unwrap_or_default();
-    if has("auth|oauth|oauth2|sso|saml|authorize|authenticate") || host.starts_with("accounts.") || host.starts_with("login.") {
-        return Err(LOGIN.into());
-    }
-    if host.starts_with("consent.") || has("consent|cookie-consent") {
-        return Err(CONSENT.into());
-    }
-    if has("captcha|challenge") || path.contains("cdn-cgi/challenge") {
-        return Err(CAPTCHA.into());
-    }
-    if has("maintenance|unavailable") {
-        return Err(MAINTENANCE.into());
-    }
-    Ok(())
-}
-
-// Look at the page's message, not every mention of an outage or sign-in.
-// This also works on the first line of rendered Markdown and plain text.
-fn gate(lead: &str) -> Result<(), Fault> {
-    let lead = lead.trim_start_matches(['#', ' ']).to_lowercase();
-    let says = |phrases: &str| phrases.split('|').any(|p| lead.contains(p));
-    if says("just a moment|verify you are human|checking your browser|security check|are you a robot|human verification|unusual traffic") {
-        return Err(CAPTCHA.into());
-    }
-    if says(
-        "session expired|session has expired|authentication required|sign in to|log in to|please sign in|please log in|must be signed in",
-    ) || matches!(lead.as_str(), "log in" | "sign in" | "login" | "authenticate")
-    {
-        return Err(LOGIN.into());
-    }
-    if says("before you continue|cookie consent|we value your privacy|accept cookies to continue|manage your privacy") {
-        return Err(CONSENT.into());
-    }
-    if lead == "maintenance" || says("under maintenance|down for maintenance|maintenance in progress|be right back|temporarily unavailable")
-    {
-        return Err(MAINTENANCE.into());
-    }
-    if says(
-        "page not found|internal server error|bad gateway|service unavailable|gateway timeout|too many requests|rate limit exceeded|access denied|403 forbidden|something went wrong",
-    ) {
-        return Err(ERROR_PAGE.into());
-    }
-    Ok(())
-}
-
 fn extract(html: &str, selector: Option<&str>, product: Option<&str>) -> Result<String, Fault> {
     let doc = Html::parse_document(html);
     let css = Selector::parse(selector.unwrap_or("body")).map_err(|_| bad("Check the CSS selector."))?;
@@ -411,7 +327,7 @@ fn extract(html: &str, selector: Option<&str>, product: Option<&str>) -> Result<
         }
     }
     for line in lead.join(" ").lines() {
-        gate(line.trim())?;
+        read::gate(line.trim())?;
     }
     if length < 1500 {
         let buttons = controls.join(" ").to_lowercase();
@@ -419,10 +335,10 @@ fn extract(html: &str, selector: Option<&str>, product: Option<&str>) -> Result<
             || identity
             || ["passkey", "magic link", "continue with", "sign in with", "log in with"].iter().any(|s| buttons.contains(s))
         {
-            return Err(LOGIN.into());
+            return Err(Fault::new("sign-in", read::LOGIN));
         }
         if !has_heading && let Some(s) = first {
-            gate(s)?
+            read::gate(s)?
         }
     }
     if let Some(focus) = product

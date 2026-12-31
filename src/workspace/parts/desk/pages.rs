@@ -14,7 +14,7 @@ impl Pages {
         json!({ "off": self.off, "number": self.number })
     }
 }
-fn read(db: &Connection) -> rusqlite::Result<Pages> {
+pub(crate) fn read(db: &Connection) -> rusqlite::Result<Pages> {
     let one = |name: &str| db.query_row("SELECT value FROM desk WHERE name = ?", [name], |r| r.get::<_, i64>(0)).optional();
     Ok(Pages { off: one("pages-off")?.unwrap_or(0) != 0, number: one("pages-number")?.unwrap_or(0) })
 }

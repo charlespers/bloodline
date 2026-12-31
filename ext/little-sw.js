@@ -44,15 +44,32 @@ async function keep(tab) {
   await chrome.windows.update(windowId, { focused: true });
   front(tab.title);
 }
-chrome.runtime.onMessage.addListener((message, { tab }, answer) => {
+/** The window that shows this address already comes forward, and the new one goes. Says whether there was one. */
+async function again(known, tab, url) {
+  for (const id of known) {
+    const old = await chrome.tabs.get(id).catch(() => null);
+    if (!old || old.id === tab.id || old.incognito !== tab.incognito || (old.pendingUrl || old.url) !== url) continue;
+    await chrome.windows.update(old.windowId, { focused: true });
+    front(old.title);
+    await chrome.tabs.remove(tab.id);
+    return true;
+  }
+  return false;
+}
+chrome.runtime.onMessage.addListener((message, { tab, url }, answer) => {
   if (!message?.little || !tab) return;
+  let there = true;
   (async () => {
     const known = await all();
     // Only our own page adds a tab here, and only a tab that is here is closed or moved.
-    if (message.little === "opened") await chrome.storage.session.set({ little: [...known, tab.id] });
+    if (message.little === "opened") {
+      if (!url?.startsWith(chrome.runtime.getURL("little.html"))) return;
+      if (await again(known, tab, message.url)) there = "open";
+      else await chrome.storage.session.set({ little: [...known, tab.id] });
+    }
     else if (!known.includes(tab.id)) return;
     else if (message.little === "keep") await keep(tab);
     else if (message.little === "close") await chrome.tabs.remove(tab.id);
-  })().finally(() => answer(true));
+  })().finally(() => answer(there));
   return true;
 });

@@ -10,7 +10,7 @@ addEventListener('click', e => {
 // Before page handlers can stop propagation. The isolated world only installs
 // the one-step reader on request. Never take the event away from the page.
 if (self === top) for (const type of ['pointerdown', 'keydown', 'wheel', 'touchstart']) {
-  addEventListener(type, e => e.isTrusted && globalThis.__blReclaim?.(), { capture: true, passive: true })
+  addEventListener(type, e => { if (e.isTrusted) { globalThis.__blUsed = true; globalThis.__blReclaim?.() } }, { capture: true, passive: true })
 }
 
 // A trusted chord can open a review window, never send a page.
@@ -19,3 +19,10 @@ if (self === top) addEventListener('keydown', e => {
   e.preventDefault()
   chrome.runtime.sendMessage({ sharePage: true })
 }, true)
+
+// In the isolated world, from document start. Keep a tab even if a site hides or removes the editor after a change.
+if (self === top) {
+  globalThis.__blQuiet = Date.now()
+  addEventListener('visibilitychange', () => { if (__blQuiet) globalThis.__blQuiet = Date.now() }, true)
+  for (const type of ['beforeinput', 'input', 'change', 'paste', 'drop']) addEventListener(type, () => { globalThis.__blQuiet = 0 }, true)
+}

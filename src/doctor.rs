@@ -22,6 +22,9 @@ use Found::{Broken, Fine, Not};
 pub fn command(fix: bool) -> Result<bool> {
     let place = Place::here();
     if fix && place.id().is_some() {
+        if matches!(crate::setup::desk::works(&place), Some(Err(Is::Todo(_)))) && mend("desktop").is_ok() {
+            println!("Repaired the key.")
+        }
         for step in STEPS.iter().filter(|s| !s.root && matches!((s.check)(&place), Is::Todo(_))) {
             match step.repair(&place) {
                 Ok(()) => println!("Repaired {}.", step.name),
@@ -55,7 +58,7 @@ pub fn seen() -> Value {
             Not(text) if name == "panel" || name == "system check" => ("not", text, Some("terminal")),
             Not(text) => ("not", text, None),
             Broken(text, _) => {
-                ("broken", text, if name == "hyprland" { Some("here") } else { root(name).map(|r| if r { "terminal" } else { "here" }) })
+                ("broken", text, if name == "desktop" { Some("here") } else { root(name).map(|r| if r { "terminal" } else { "here" }) })
             }
         };
         json!({"name":name,"state":state,"text":text,"mend":mend})
@@ -63,12 +66,11 @@ pub fn seen() -> Value {
     all.collect::<Vec<_>>().into()
 }
 pub fn mend(name: &str) -> Result<()> {
-    if name == "hyprland" {
-        let hyprctl = paths::which("hyprctl").ok_or("Hyprland isn't here.")?;
-        return if Command::new(hyprctl).arg("reload").output().is_ok_and(|o| o.status.success()) {
-            Ok(())
-        } else {
-            Err("Hyprland did not reload.".into())
+    if name == "desktop" {
+        crate::setup::desk::apply(&Place::here())?;
+        return match crate::setup::desk::works(&Place::here()) {
+            Some(Err(Is::Todo(why))) => Err(why),
+            _ => Ok(()),
         };
     }
     if name == "system check" {
@@ -135,6 +137,8 @@ fn checks(place: &Place) -> Vec<(&'static str, Found)> {
         all.push(("panel", Not("Not set up. Do it with: bloodline setup".into())));
         return all;
     }
+    let own = crate::workspace::parts::desk::own::engine(place).and_then(|app| app.required());
+    all.push(("browser program", or(own.map(|p| format!("Bloodline browser uses {}", p.display())), "")));
     for step in STEPS {
         all.push((
             step.name,
@@ -145,8 +149,12 @@ fn checks(place: &Place) -> Vec<(&'static str, Found)> {
             },
         ));
     }
-    if let Some(found) = pressed() {
-        all.push(("hyprland", found))
+    // Asked of the desktop. That a line stands in a file does not mean it took it.
+    match crate::setup::desk::works(place) {
+        Some(Ok(press)) => all.push(("desktop", Fine(press))),
+        Some(Err(Is::Todo(why))) => all.push(("desktop", Broken(why, "bloodline doctor --fix".into()))),
+        Some(Err(Is::Not(why))) => all.push(("desktop", Not(why))),
+        _ => {}
     }
     let answers = as_chrome(place);
     let called = answers.is_ok().then(|| bridge::once("desk.profiles", json!({}))).and_then(Result::ok);
@@ -155,7 +163,7 @@ fn checks(place: &Place) -> Vec<(&'static str, Found)> {
         let shown = profiles.as_array().into_iter().flatten().any(|p| p["allowed"] == true);
         all.push((
             "profile",
-            if shown { Fine("the panel has called".into()) } else { Not("The panel hasn't called yet. Open Chrome.".into()) },
+            if shown { Fine("the panel has called".into()) } else { Not("The panel hasn't called yet. Run bloodline open.".into()) },
         ));
         all.extend(keys(place))
     }
@@ -181,20 +189,6 @@ fn keys(place: &Place) -> Vec<(&'static str, Found)> {
             (name, there(command).unwrap_or(Not(format!("Not set. In Chrome, open chrome://extensions/shortcuts and press {key} there."))))
         })
         .into()
-}
-
-/// Whether Hyprland has the key. None when it isn't running here.
-fn pressed() -> Option<Found> {
-    let ask = |what: &[&str]| {
-        let out = Command::new("timeout").arg("3").arg(paths::which("hyprctl")?).args(what).stdin(Stdio::null()).output().ok()?;
-        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
-    };
-    let binds: Vec<Value> = serde_json::from_str(&ask(&["-j", "binds"])?).ok()?;
-    if binds.iter().any(|b| b["description"] == "Bloodline") {
-        return Some(Fine("has the key".into()));
-    }
-    let errors = ask(&["configerrors"]).filter(|e| !e.is_empty() && e != "no errors").unwrap_or_default();
-    Some(Broken(format!("It doesn't know the key. {errors}").trim().into(), "hyprctl reload".into()))
 }
 
 /// Starts what Chrome would start, says what the panel would say, and reads the answer.

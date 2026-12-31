@@ -210,7 +210,7 @@ impl Workspace {
             if op == "hello" {
                 let heard = parts::desk::profiles::hello(self, &out, &arg).and_then(|id| {
                     parts::desk::profiles::may(self, chrome.insert(id))?;
-                    Ok(json!({ "protocol": PROTOCOL }))
+                    Ok(json!({ "protocol": PROTOCOL, "own": arg["own"] == true }))
                 });
                 // The native host says it for a panel that doesn't, which would wonder about an answer.
                 if !id.is_null() {
@@ -259,7 +259,8 @@ fn error(id: Value, e: Fault) -> Value {
 impl hub::Line {
     fn answer(&self, id: Value, reply: Reply) {
         self.send(match reply {
-            Ok(value) => json!({ "id": id, "ok": value }),
+            // Move the answer. json! would copy the whole task list.
+            Ok(value) => Value::Object([("id".into(), id), ("ok".into(), value)].into_iter().collect()),
             Err(e) => error(id, e),
         })
     }

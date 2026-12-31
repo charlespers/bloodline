@@ -369,7 +369,9 @@ fn configure(ws: &Arc<Workspace>, caller: Caller, a: Value, edit: bool, proposal
         }
         Ok(())
     })?;
-    if proposal {
+    if let Some(ask) = r.proposal_ask.as_deref().filter(|_| proposal) {
+        // The card is there a moment before the routine. A yes in that moment counts too.
+        on_ask_closed(ws, ask)?;
         systemd::nudge()
     }
     let mut out = if r.deleted { json!({"id":r.id,"deleted":true}) } else { get(ws, caller, json!({"id":r.id}))? };

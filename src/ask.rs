@@ -81,8 +81,8 @@ fn open(ws: &Arc<Workspace>) -> Vec<Value> {
 struct Chat {
     jobs: Vec<String>,
     out: Out,
-    // Job, question and request ids. Never re-elicit after a chat declines to show it.
-    shown: Vec<(String, String, String)>,
+    // Job, question as shown and request id. Never re-elicit after a chat declines to show it.
+    shown: Vec<(String, Value, String)>,
 }
 fn send(out: &Out, message: Value) {
     let _ = out.lock().unwrap().write_all((message.to_string() + "\n").as_bytes());
@@ -91,7 +91,7 @@ impl Chat {
     fn show(&mut self, q: &Value) {
         let Some(job) = q["job"].as_str() else { return };
         let id = q["id"].as_str().unwrap();
-        if !self.jobs.iter().any(|j| j == job) || self.shown.iter().any(|(_, i, _)| i == id) {
+        if !self.jobs.iter().any(|j| j == job) || self.shown.iter().any(|(_, q, _)| q["id"] == id) {
             return;
         }
         let request = format!("ask-{}", paths::random());
@@ -101,10 +101,10 @@ impl Chat {
         let message = format!("{}\n\n{}{picture}\n\nApprove means \"{}\". Request {id}", field("title"), field("text"), field("yes"));
         let params = json!({"message":message,"requestedSchema":{"type":"object","properties":{}}});
         send(&self.out, json!({"jsonrpc":"2.0","id":request,"method":"elicitation/create","params":params}));
-        self.shown.push((job.into(), id.into(), request));
+        self.shown.push((job.into(), json!({"id":id,"hash":q["hash"]}), request));
     }
     fn withdraw(&mut self, id: Option<&str>) {
-        for (_, _, request) in self.shown.extract_if(.., |(_, i, _)| id.is_none_or(|id| id == i)) {
+        for (_, _, request) in self.shown.extract_if(.., |(_, q, _)| id.is_none_or(|id| q["id"] == id)) {
             if !request.is_empty() {
                 let params = json!({"requestId":request,"reason":"It was answered elsewhere, or is no longer needed."});
                 send(&self.out, json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":params}));
@@ -154,10 +154,10 @@ impl Asks {
         }
         for chat in self.chats.lock().unwrap().clone() {
             let mut chat = chat.lock().unwrap();
-            if let Some((_, id, r)) = chat.shown.iter_mut().find(|(_, _, r)| r == request) {
+            if let Some((_, q, r)) = chat.shown.iter_mut().find(|(_, _, r)| r == request) {
                 r.clear();
                 if matches!(result["action"].as_str(), Some("accept" | "decline")) {
-                    let _ = self.elicited(id, result["action"] == "accept");
+                    let _ = answer(&self.ws, q, if result["action"] == "accept" { "yes" } else { "no" });
                 }
                 return;
             }
@@ -170,13 +170,6 @@ impl Asks {
     // now answers on bloodline.front with the hash it actually displayed.
     pub fn answer(&self, _id: &str, _yes: bool) -> Result<()> {
         Err("Only the user can answer. Use bloodline approve.".into())
-    }
-    fn elicited(&self, id: &str, yes: bool) -> Result<()> {
-        let q = self.ws.call(Caller::Front, "ask.get", json!({"id":id})).map_err(|e| e.message)?;
-        if !q["job"].is_string() {
-            return Err("Review this question in the panel.".into());
-        }
-        answer(&self.ws, &q, if yes { "yes" } else { "no" })
     }
     pub fn ask(&self, thread: &str, job: &str, q: Ask, picture: Option<Vec<u8>>, over: impl Fn() -> bool) -> Option<bool> {
         self.question(thread, job, q, picture, over).map(|(_, a)| a.choice == "yes")
@@ -280,6 +273,8 @@ fn desktop(ws: Arc<Workspace>, tx: mpsc::Sender<Signal>, rx: mpsc::Receiver<Sign
             _ => {}
         }
         let mut all = open(&ws);
+        all.retain(|q| !q["job"].as_str().is_some_and(|s| s.starts_with("keys-")));
+        all.retain(|q| q["job"] != "cdp");
         if paths::config().is_ok_and(|c| !c.ask.is_empty()) {
             all.retain(|q| q["job"].is_null());
         }

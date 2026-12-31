@@ -1,8 +1,14 @@
-//! A browser we started, spoken to in the DevTools protocol over a socket pair. No port is open, so nobody else can reach it.
+//! Browsers we started. DevTools over a socket pair, or Firefox BiDi over loopback.
+//! A borrowed Chrome also has a separate, filtered client session.
+mod bidi;
+#[path = "cdp/bridge.rs"]
+pub mod cdp;
 mod jar;
+pub mod light;
+mod ready;
 mod undo;
 use crate::paths::{self, Result};
-use crate::workspace::parts::asks;
+use crate::workspace::parts::{asks, calm};
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
 use std::borrow::Cow;
@@ -13,7 +19,7 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, LazyLock, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -27,20 +33,27 @@ struct Waiting {
     token: u64,
     session: Option<String>,
 }
+type Arrival = (std::sync::Weak<mpsc::Sender<Event>>, u64);
 pub struct Browser {
+    pub cdp: std::sync::OnceLock<cdp::Bridge>,
+    bidi: Option<bidi::Bridge>,
     child: Mutex<Child>,
     gates: Mutex<Gates>,
     mirrors: Mutex<HashMap<String, mpsc::Sender<Value>>>,
     out: mpsc::Sender<String>,
     next: AtomicU64,
     waiting: Mutex<HashMap<u64, Waiting>>,
-    /// Count blocked attempts without retaining URLs, query strings or form values.
-    refused: Mutex<HashMap<String, (String, u64)>>,
+    /// Counts what was blocked, without query strings or form values.
+    refused: Mutex<HashMap<String, Refused>>,
     /// DevTools sessions whose pages are all empty, whatever their address.
     pub blank: Mutex<HashSet<String>>,
+    pub errors: Mutex<HashMap<String, bool>>,
     pub sources: Mutex<HashMap<String, String>>,
+    pub qa: std::sync::OnceLock<crate::workspace::parts::qa::Log>,
     /// Frames on their way to another page. A tab's main frame has the tab's own id.
-    moving: Mutex<HashSet<String>>,
+    moving: Mutex<HashMap<String, Vec<Arrival>>>,
+    pending: ready::Pending,
+    tops: calm::Tops,
     alive: AtomicBool,
     /// Chrome can hold a request for a question. In Blood what isn't a read is refused.
     pub holds: bool,
@@ -86,6 +99,7 @@ impl Browser {
         ]);
         // With a token set, Blood refuses pages local files.
         command.env("BLOOD_BROWSER_TOKEN", paths::random());
+        crate::session::room::headless(&mut command);
         let browser = Browser::start(command, false)?;
         browser.guard().inspect_err(|_| browser.stop())?;
         Ok(browser)
@@ -101,15 +115,20 @@ impl Browser {
         match window {
             Some(url) => command.arg(url),
             None => {
+                crate::session::room::headless(&mut command);
                 command.args([
                     "--headless=new",
                     "--disable-gpu",
                     "--mute-audio",
                     "--disable-background-networking",
+                    // Built-in extensions can start hidden pages even with --disable-extensions.
+                    "--disable-component-extensions-with-background-pages",
                     "--no-startup-window",
+                    // Otherwise every context runs built-in extensions and renders a separate address bar popup.
+                    "--disable-component-extensions-with-background-pages",
                     // Chrome sends a background fetch itself, where nothing can hold it. A sandboxed frame with a process of its own
                     // runs before we hear of it.
-                    "--disable-features=BackgroundFetch,IsolateSandboxedIframes",
+                    "--disable-features=BackgroundFetch,IsolateSandboxedIframes,WebUIOmniboxPopup",
                 ])
             }
         };
@@ -133,6 +152,10 @@ impl Browser {
             .arg(format!("--user-data-dir={}", profile.display()));
         Browser::start(command, true)
     }
+    pub fn deny_downloads(&self, context: &str) -> Result<()> {
+        let options = json!({"browserContextId":context,"behavior":"deny","eventsEnabled":true});
+        self.call(None, "Browser.setDownloadBehavior", options, crate::session::SOON).map(drop)
+    }
     /// Every page and worker is announced and waits until what it sends comes by us.
     pub fn guard(&self) -> Result<()> {
         self.catching.store(true, Relaxed);
@@ -141,6 +164,27 @@ impl Browser {
         let done = self.call(None, "Target.setAutoAttach", all, Duration::from_secs(5)).map(drop);
         self.catching.store(false, Relaxed);
         done
+    }
+    // Linux ties the child to its launching thread, not just the daemon.
+    // Always start on the writer thread, for both pipes and Unix sockets.
+    fn spawn(command: &mut Command) -> Result<Child> {
+        #[cfg(target_os = "linux")]
+        unsafe {
+            let parent = libc::getpid();
+            command.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 || libc::getppid() != parent {
+                    return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+                }
+                Ok(())
+            });
+        }
+        command
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("{}: {e}", command.get_program().display()))
     }
     fn start(mut command: Command, holds: bool) -> Result<Arc<Browser>> {
         if asks::paused() {
@@ -151,16 +195,13 @@ impl Browser {
         // When its pipe closes, Chrome lets go of what it held for a question: a beacon then arrives without a yes. So it keeps an
         // end of the pipe itself, never sees it close, and is killed with us.
         #[cfg(target_os = "linux")]
-        let (keep, parent) = (ours.as_raw_fd(), unsafe { libc::getpid() });
+        let keep = ours.as_raw_fd();
         // The protocol's fixed places are 3 for its input and 4 for its output.
         unsafe {
             command.pre_exec(move || {
                 let high = libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 10);
                 #[cfg(target_os = "linux")]
-                if libc::fcntl(keep, libc::F_DUPFD, 10) < 0
-                    || libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0
-                    || libc::getppid() != parent
-                {
+                if libc::fcntl(keep, libc::F_DUPFD, 10) < 0 {
                     return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
                 }
                 if high < 0 || libc::dup2(high, 3) < 0 || libc::dup2(high, 4) < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
@@ -171,8 +212,7 @@ impl Browser {
         let (started, start) = mpsc::channel();
         // It dies with the thread that started it, so that is the one that lasts as long as the pipe.
         thread::spawn(move || {
-            let child = command.process_group(0).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
-            let _ = started.send(child.map_err(|e| format!("{}: {e}", command.get_program().display())));
+            let _ = started.send(Self::spawn(&mut command));
             drop((command, theirs));
             for message in queue {
                 if writer.write_all(message.as_bytes()).is_err() {
@@ -181,7 +221,16 @@ impl Browser {
             }
         });
         let child = start.recv().map_err(|_| "The browser did not start.")??;
-        let browser = Arc::new(Browser {
+        let browser = Self::connected(child, out, holds, None);
+        let reader = browser.clone();
+        thread::spawn(move || reader.read(ours));
+        browser.call(None, "Browser.getVersion", json!({}), Duration::from_secs(15)).inspect_err(|_| browser.stop())?;
+        Ok(browser)
+    }
+    fn connected(child: Child, out: mpsc::Sender<String>, holds: bool, bidi: Option<bidi::Bridge>) -> Arc<Self> {
+        Arc::new(Browser {
+            cdp: Default::default(),
+            bidi,
             child: Mutex::new(child),
             gates: Mutex::default(),
             mirrors: Mutex::default(),
@@ -191,28 +240,32 @@ impl Browser {
             refused: Mutex::default(),
             blank: Mutex::default(),
             sources: Mutex::default(),
+            errors: Mutex::default(),
+            qa: Default::default(),
             moving: Mutex::default(),
+            pending: ready::Pending::default(),
+            tops: Mutex::default(),
             alive: AtomicBool::new(true),
             holds,
             catching: AtomicBool::new(false),
-        });
-        let reader = browser.clone();
-        thread::spawn(move || reader.read(ours));
-        browser.call(None, "Browser.getVersion", json!({}), Duration::from_secs(15)).inspect_err(|_| browser.stop())?;
-        Ok(browser)
+        })
     }
-
     fn read(&self, from: UnixStream) {
         let mut from = BufReader::with_capacity(1 << 16, from);
         let mut buffer = Vec::new();
         while let Ok(1..) = from.read_until(0, &mut buffer) {
             buffer.pop();
-            if let Ok(message) = serde_json::from_slice::<Message>(&buffer) {
+            if let Ok(message) = serde_json::from_slice::<Message>(&buffer)
+                && !self.cdp.get().is_some_and(|c| c.route(&message, &buffer))
+            {
                 self.take(message)
             }
             buffer.clear();
             buffer.shrink_to(1 << 20);
         }
+        self.disconnected();
+    }
+    fn disconnected(&self) {
         self.alive.store(false, Relaxed);
         self.gates.lock().unwrap().receipts.clear();
         crate::workspace::parts::asks::moved();
@@ -230,10 +283,19 @@ impl Browser {
             let _ = w.to.send(Event::Reply { token: w.token, body });
             return;
         }
+        self.pending.take(&m);
         let session = m.session.as_deref();
+        if let (Some(log), Some(s), Some(method), Some(data)) = (self.qa.get(), session, m.method.as_deref(), m.params) {
+            log.event(s, method, data);
+        }
         let params = || serde_json::from_str::<Value>(m.params.map_or("{}", |p| p.get())).unwrap_or_default();
         match m.method.as_deref() {
-            Some("Page.screencastFrame" | "Runtime.bindingCalled") => {
+            Some("Runtime.exceptionThrown") => {
+                if let Some(error) = self.errors.lock().unwrap().get_mut(session.unwrap_or_default()) {
+                    *error = true;
+                }
+            }
+            Some("Page.screencastFrame") => {
                 if let Some(dest) = self.mirrors.lock().unwrap().get(session.unwrap_or_default()) {
                     let _ = dest.send(params());
                 }
@@ -364,25 +426,27 @@ impl Browser {
                     }
                     p = binary;
                 }
+                let tab = session.map(|s| self.gates.lock().unwrap().targets.get(s).map_or(s.to_string(), |t| t.tab.clone()));
+                if calm::noise(&self.tops, &tab.unwrap_or_default(), &p) {
+                    return self.tell(session, "Fetch.failRequest", json!({"requestId":p["requestId"],"errorReason":"BlockedByClient"}));
+                }
                 if session.is_some_and(|s| self.intercept(s, &p)) {
                     return;
                 }
                 if session.is_some_and(|s| self.blank.lock().unwrap().contains(s)) {
                     return self.tell(session, "Fetch.fulfillRequest", json!({ "requestId": p["requestId"], "responseCode": 200 }));
                 }
-                let method = p["request"]["method"].as_str().unwrap_or_default();
                 let url = p["request"]["url"].as_str().unwrap_or_default();
                 if session.is_some_and(|s| self.gates.lock().unwrap().by_hand(s)) && !asks::paused() && !asks::blocked(url) {
                     return self.tell(session, "Fetch.continueRequest", json!({ "requestId": p["requestId"] }));
                 }
                 let unlisted = p["resourceType"] == "Document"
                     && self.sources.lock().unwrap().get(session.unwrap_or_default()).is_some_and(|u| u != url);
-                if !unlisted && !asks::paused() && !asks::blocked(url) && ["GET", "HEAD", "OPTIONS"].contains(&method) {
+                if !unlisted && !asks::paused() && !asks::blocked(url) && plain_read(&p["request"]) {
                     return self.tell(session, "Fetch.continueRequest", json!({ "requestId": p["requestId"] }));
                 }
-                let mut all = self.refused.lock().unwrap();
-                let (_, count) = all.entry(session.unwrap_or_default().into()).or_insert_with(|| (method.to_owned(), 0));
-                *count += 1;
+                let page = p["request"]["headers"]["Referer"].as_str().unwrap_or_default();
+                self.held_back(session.unwrap_or_default(), &p, page);
                 self.tell(session, "Fetch.failRequest", json!({ "requestId": p["requestId"], "errorReason": "BlockedByClient" }));
             }
             Some("Page.javascriptDialogOpening") => {
@@ -401,12 +465,15 @@ impl Browser {
                 }
             }
             Some("Page.frameStartedLoading") => {
-                self.moving.lock().unwrap().extend(params()["frameId"].as_str().map(String::from));
+                if let Some(id) = params()["frameId"].as_str() {
+                    self.moving.lock().unwrap().entry(id.into()).or_default();
+                }
             }
             Some("Page.frameNavigated") => {
                 let p = params();
                 let frame = p["frame"]["id"].as_str().unwrap_or_default();
-                self.moving.lock().unwrap().remove(frame);
+                calm::went(&self.tops, session.unwrap_or_default(), &p["frame"]);
+                self.arrived(frame);
                 let mut g = self.gates.lock().unwrap();
                 if g.stopped.get(frame) == Some(&true) {
                     g.stopped.remove(frame);
@@ -417,13 +484,15 @@ impl Browser {
                 }
             }
             Some("Page.frameStoppedLoading") => {
-                self.moving.lock().unwrap().remove(params()["frameId"].as_str().unwrap_or_default());
+                self.arrived(params()["frameId"].as_str().unwrap_or_default());
             }
             Some("Target.detachedFromTarget") => {
                 let gone = params()["sessionId"].as_str().map(String::from);
                 if let Some(s) = &gone {
+                    self.blank.lock().unwrap().remove(s);
                     self.mirrors.lock().unwrap().remove(s);
                     self.sources.lock().unwrap().remove(s);
+                    calm::left(&self.tops, s);
                     self.lost(s, None)
                 }
                 self.fail(|w| w.session == gone, "The page closed or crashed.");
@@ -441,15 +510,46 @@ impl Browser {
         }
     }
 
-    pub fn moving(&self, target: &str) -> bool {
-        self.moving.lock().unwrap().contains(target)
+    // Subscribe under the same lock as the check. A cancelled run
+    // doesn't leave a live channel on a page that never arrives.
+    pub fn landing(&self, target: &str, to: &Arc<mpsc::Sender<Event>>, token: u64) -> bool {
+        let mut moving = self.moving.lock().unwrap();
+        let Some(list) = moving.get_mut(target) else { return false };
+        list.retain(|(to, _)| to.strong_count() > 0);
+        list.push((Arc::downgrade(to), token));
+        true
     }
-    pub fn refusal(&self, session: &str) -> Option<String> {
-        self.refused
-            .lock()
-            .unwrap()
-            .remove(session)
-            .map(|(method, n)| if n == 1 { method } else { format!("{method} and {} more requests", n - 1) })
+    pub fn moving(&self, target: &str) -> bool {
+        self.moving.lock().unwrap().contains_key(target)
+    }
+    fn arrived(&self, target: &str) {
+        if let Some(list) = self.moving.lock().unwrap().remove(target) {
+            for (to, token) in list {
+                if let Some(to) = to.upgrade() {
+                    let _ = to.send(Event::Reply { token, body: Ok(RawValue::from_string("true".into()).unwrap()) });
+                }
+            }
+        }
+    }
+    /// `at` is the session, or the page where Chrome attached us with another one.
+    fn held_back(&self, at: &str, p: &Value, page: &str) {
+        let (method, url) = (p["request"]["method"].as_str().unwrap_or_default(), p["request"]["url"].as_str().unwrap_or_default());
+        let mut all = self.refused.lock().unwrap();
+        let r = all.entry(at.into()).or_insert_with(|| Refused { method: method.into(), count: 0, lists: vec![] });
+        r.count += 1;
+        let asked = matches!(p["resourceType"].as_str(), Some("Fetch" | "XHR")) && method != "GET" && !chatter(url) && own_site(page, url);
+        let path: String = url.split(['?', '#']).next().unwrap_or_default().chars().take(120).collect();
+        let what = format!("{method} {path}");
+        if asked && r.lists.len() < 3 && !r.lists.contains(&what) {
+            r.lists.push(what)
+        }
+    }
+    /// What was refused since this was last asked, and which of it the page may have wanted for a list.
+    pub fn refusal(&self, session: &str, page: &str) -> Option<(String, Vec<String>)> {
+        let mut all = self.refused.lock().unwrap();
+        let r = all.remove(session).or(all.remove(page))?;
+        let words = if r.count == 1 { r.method } else { format!("{} and {} more requests", r.method, r.count - 1) };
+        Some((words, r.lists))
     }
     pub fn alive(&self) -> bool {
         self.alive.load(Relaxed)
@@ -464,10 +564,13 @@ impl Browser {
         }
     }
     fn post(&self, id: u64, session: Option<&str>, method: &str, params: &str) {
+        if let Some(bridge) = &self.bidi {
+            return bridge.post(self, id, session.unwrap_or_default(), method, params);
+        }
         let session = session.map(|s| format!(",\"sessionId\":\"{s}\"")).unwrap_or_default();
         let _ = self.out.send(format!("{{\"id\":{id},\"method\":\"{method}\",\"params\":{params}{session}}}\0"));
     }
-    fn tell(&self, session: Option<&str>, method: &str, params: Value) {
+    pub fn tell(&self, session: Option<&str>, method: &str, params: Value) {
         self.post(self.next.fetch_add(1, Relaxed), session, method, &params.to_string());
     }
     pub fn call_raw(&self, session: Option<&str>, method: &str, params: Value, timeout: Duration) -> Result<Box<RawValue>> {
@@ -493,10 +596,16 @@ impl Browser {
         Err(format!("The browser did not answer {method} in time."))
     }
     pub fn call(&self, session: Option<&str>, method: &str, params: Value, timeout: Duration) -> Result<Value> {
+        if self.holds && self.bidi.is_none() && matches!(method, "Target.closeTarget" | "Target.disposeBrowserContext") {
+            self.hush(&params);
+        }
         serde_json::from_str(self.call_raw(session, method, params, timeout)?.get()).map_err(|e| e.to_string())
     }
     /// The reading thread holds on to the browser, so it doesn't stop by being dropped.
     pub fn stop(&self) {
+        if let Some(c) = self.cdp.get() {
+            c.end();
+        }
         let mut child = self.child.lock().unwrap();
         if child.try_wait().is_ok_and(|s| s.is_none()) {
             // Stop the network service too, before deleting its profile.
@@ -525,6 +634,8 @@ struct Gates {
     pressed: HashSet<String>,
     drafts: HashSet<String>,
     undo: HashMap<String, String>,
+    /// What may still go to a site to sign in there: its page, and a user name or password he saved for it.
+    enter: HashMap<String, Vec<(String, zeroize::Zeroizing<String>)>>,
     tasks: HashMap<String, TaskPage>,
     blocked: HashSet<(String, String)>,
     receipts: HashMap<(String, String), Expect>,
@@ -544,6 +655,24 @@ impl Gates {
     fn by_hand(&self, who: &str) -> bool {
         self.hands.get(who).is_some_and(|at| at.elapsed() < Duration::from_secs(5))
     }
+}
+/// Many sites ask for a list with a POST. The agent has to know that it was refused, or it takes the page for empty.
+struct Refused {
+    method: String,
+    count: u64,
+    lists: Vec<String>,
+}
+/// What pages report by themselves, by the last part of the address.
+fn chatter(url: &str) -> bool {
+    let last = url.split('?').next().unwrap_or("").trim_end_matches('/').rsplit('/').next();
+    matches!(last, Some("analytics" | "telemetry" | "autosave" | "seen" | "mark-seen" | "track"))
+}
+/// Whether an address is of the page's own site. Many sign in at another host of theirs.
+fn own_site(page: &str, url: &str) -> bool {
+    use crate::workspace::parts::logins::bring::site;
+    let (Ok(a), Ok(b)) = (url::Url::parse(page), url::Url::parse(url)) else { return false };
+    let of = |u: &url::Url| u.host_str().map(site);
+    a.origin() == b.origin() || a.scheme() == "https" && b.scheme() == "https" && of(&a).is_some() && of(&a) == of(&b)
 }
 /// Whether a request carries what was just entered.
 fn holds(body: &str, value: &str, same: bool) -> bool {
@@ -649,7 +778,57 @@ pub struct Held {
     pub mime: String,
     pub gone: Arc<AtomicBool>,
 }
+/// Sites ask their own server for a list with a POST too. Refused, they say that there is nothing: Gmail finds no mail.
+/// A path says nothing about an unknown site. These are the big ones, by exact host, and only what is known to read:
+/// what Gmail sends or files goes through `/i/s`, and a Slack message through `chat.postMessage`.
+fn known_read(url: &str) -> bool {
+    static READS: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"^https://(?:",
+            r"mail\.google\.com/sync/u/\d+/i/(?:bv|fd)",
+            r"|calendar\.google\.com/calendar/u/\d+/sync\.(?:prefetcheventrange|fetcheventrange)",
+            r"|drivefrontend-pa\.clients6\.google\.com/(?:v1/[A-Za-z]+:list",
+            r"|\$rpc/google\.internal\.apps\.drive\.driveway\.v1\.DriveFrontendService/(?:Search|List|Get|BatchGet)[A-Za-z]*)",
+            r"|[a-z0-9-]+(?:\.enterprise)?\.slack\.com/api/(?:api\.features|api\.getFlannelHttpUrl|bots\.info|activity\.feed|emoji\.list",
+            r"|client\.(?:init|boot|userBoot|counts|channels|extras|shouldReload)",
+            r"|conversations\.(?:view|history|replies|info|genericInfo|members|list)|experiments\.getByUser|features\.access\.policies\.list",
+            r"|files\.(?:info|list)|search\.(?:messages|files|all|modules(?:\.[a-z]+)?)|team\.info|users\.(?:info|list|prefs\.get|channelSections\.list))",
+            r"|edgeapi\.slack\.com/cache/[A-Z0-9]+(?:/[A-Z0-9]+)?/(?:users|channels)/(?:info|list|search)",
+            r")$"
+        ))
+        .unwrap()
+    });
+    READS.is_match(url.split('?').next().unwrap_or_default())
+}
+#[test]
+fn a_known_site_may_ask_for_its_lists_and_nothing_else() {
+    for yes in [
+        "https://mail.google.com/sync/u/1/i/bv?hl=en&c=3",
+        "https://calendar.google.com/calendar/u/0/sync.fetcheventrange",
+        "https://acme.slack.com/api/conversations.history?_x_id=1",
+        "https://drivefrontend-pa.clients6.google.com/$rpc/google.internal.apps.drive.driveway.v1.DriveFrontendService/SearchItems",
+    ] {
+        assert!(known_read(yes), "{yes}");
+    }
+    for no in [
+        "https://mail.google.com/sync/u/1/i/s?hl=en",
+        "https://mail.google.com.evil.example/sync/u/1/i/bv",
+        "https://evil.example/https://mail.google.com/sync/u/1/i/bv",
+        "http://mail.google.com/sync/u/1/i/bv",
+        "https://mail.google.com/sync/u/1/i/bv/../s",
+        "https://calendar.google.com/calendar/u/0/sync.sync",
+        "https://acme.slack.com/api/chat.postMessage",
+        "https://acme.slack.com/api/conversations.mark",
+        "https://slack.com.evil.example/api/users.list",
+        "https://drivefrontend-pa.clients6.google.com/$rpc/google.internal.apps.drive.driveway.v1.DriveFrontendService/DeleteItems",
+    ] {
+        assert!(!known_read(no), "{no}");
+    }
+}
 fn read_query(url: &str, body: &str) -> bool {
+    if known_read(url) {
+        return true;
+    }
     if !url.split('?').next().unwrap_or("").trim_end_matches('/').ends_with("/graphql") {
         return false;
     }
@@ -668,6 +847,14 @@ fn read_query(url: &str, body: &str) -> bool {
     (q.starts_with('{') || q.starts_with("query ") || q.starts_with("query{") || q.starts_with("query("))
         && !q.contains("mutation")
         && !q.contains("subscription")
+}
+fn overrides(r: &Value) -> bool {
+    r["headers"].as_object().is_some_and(|m| {
+        m.keys().any(|k| k.to_ascii_lowercase().contains("method") && !k.eq_ignore_ascii_case("access-control-request-method"))
+    })
+}
+fn plain_read(r: &Value) -> bool {
+    matches!(r["method"].as_str(), Some("GET" | "HEAD" | "OPTIONS")) && r["hasPostData"] != true && !overrides(r)
 }
 fn endpoint(method: &str, url: &str) -> String {
     format!("{} {}", method, url.split('?').next().unwrap_or(""))
@@ -709,6 +896,9 @@ impl Browser {
             }
             let nav = self.call_until(Some(&tab.session), "Page.navigate", json!({"url":url}), SOON, &over)?;
             let nav: Value = serde_json::from_str(nav.get()).map_err(|e| e.to_string())?;
+            if self.bidi.is_some() {
+                return self.fox_file(&temp.0, &nav, url, &rx, over);
+            }
             if nav["isDownload"] != true {
                 return Err("No file. The link opened a page.".into());
             }
@@ -802,11 +992,14 @@ impl Browser {
         } else {
             self.tell(Some(s), "Page.enable", json!({}));
             self.tell(Some(s), "Page.addScriptToEvaluateOnNewDocument", json!({"source":without,"runImmediately":true}));
+            if place.tab == place.target {
+                calm::hide(self, s)
+            }
         }
         // An embedded page of another site and a worker run apart from the page, and are only announced there.
         let within = json!({"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true,"filter":[{"type":"iframe"},{"type":"worker"}]});
         self.tell(Some(s), "Target.setAutoAttach", within);
-        if g.fenced.contains(&place.context) {
+        if g.fenced.contains(&place.context) || self.cdp.get().is_some() {
             self.sockets(s, false);
         }
         g.targets.insert(s.into(), place);
@@ -836,10 +1029,8 @@ impl Browser {
             self.tell(Some(s), "Fetch.failRequest", json!({"requestId":p["requestId"],"errorReason":"Aborted"}));
             return true;
         }
-        // What he presses himself needs no yes. Only what follows his hand at once: a script that waits for this gets nothing out.
-        // It goes for that tab and what it opens, not for the others of the agent. A shared worker may speak for it.
-        let his = |p: &Place| gates.by_hand(&p.tab) || gates.by_hand(&p.family);
-        if his(&place) || place.tab.is_empty() && gates.targets.values().any(|p| p.context == context && his(p)) {
+        // His click belongs to this tab and what it opens, never to an unattributed shared or service worker.
+        if gates.by_hand(&place.tab) || gates.by_hand(&place.family) {
             self.tell(Some(s), "Fetch.continueRequest", json!({"requestId":p["requestId"]}));
             return true;
         }
@@ -853,14 +1044,18 @@ impl Browser {
         let active = gates.active.contains_key(&context);
         let kind = p["resourceType"].as_str().unwrap_or_default();
         let whole = kind == "Document" && p["frameId"] == place.tab.as_str();
-        if !active && gates.is_stopped(&place) && !(whole && gates.stopped.get(&place.tab) == Some(&true)) {
+        if (!active || self.cdp.get().is_some()) && gates.is_stopped(&place) && !(whole && gates.stopped.get(&place.tab) == Some(&true)) {
             self.tell(Some(s), "Fetch.failRequest", json!({"requestId":id,"errorReason":"Aborted"}));
             return true;
         }
         // While he reads, a page may load what it runs on. "Other" is the script of a worker, or the page's icon.
         let icon = kind == "Other" && r["headers"]["Accept"].as_str().is_some_and(|a| a.starts_with("image/"));
         let runs = matches!(kind, "Script" | "Stylesheet" | "Font") || kind == "Other" && !icon;
-        if let Some(tab) = gates.undo.get(&context) {
+        if let Some(link) = self.cdp.get() {
+            if link.handled(self, &mut gates, &place, s, p) {
+                return true;
+            }
+        } else if let Some(tab) = gates.undo.get(&context) {
             if !active || tab != &place.target || p["frameId"] != *tab || !whole && !matches!(kind, "Fetch" | "XHR") {
                 self.tell(Some(s), "Fetch.failRequest", json!({"requestId":id,"errorReason":"Aborted"}));
                 return true;
@@ -907,25 +1102,16 @@ impl Browser {
                 self.tell(Some(s), "Fetch.failRequest", json!({"requestId":id,"errorReason":"Aborted"}));
                 return true;
             }
-            let override_method =
-                r["headers"].as_object().is_some_and(|headers| headers.keys().any(|k| k.to_ascii_lowercase().contains("method")));
             // Refusing background requests is safe even if a site uses the
             // path for something else. Never use a path to authorize a write.
-            let background = !top
-                && matches!(
-                    url.split('?').next().unwrap_or("").trim_end_matches('/').rsplit('/').next(),
-                    Some("analytics" | "telemetry" | "autosave" | "seen" | "mark-seen" | "track")
-                );
+            let background = !top && chatter(url);
             let reads = !task.sealed
                 && (!task.navigate || move_page)
                 && !background
-                && (method == "OPTIONS" || !override_method)
-                && match method {
-                    "GET" if top => move_page,
-                    "GET" => !matches!(kind, "Document" | "Other"),
-                    "HEAD" | "OPTIONS" => true,
-                    "POST" => !task.read_only && same && matches!(kind, "Fetch" | "XHR") && read_query(url, body.unwrap_or_default()),
-                    _ => false,
+                && if method == "POST" {
+                    !task.read_only && same && matches!(kind, "Fetch" | "XHR") && !overrides(r) && read_query(url, body.unwrap_or_default())
+                } else {
+                    plain_read(r) && (method != "GET" || move_page || !matches!(kind, "Document" | "Other"))
                 };
             if direct || reads {
                 if direct {
@@ -948,6 +1134,9 @@ impl Browser {
             let other = task.saves.as_ref().is_some_and(|v| top || method == "GET" || !holds(body.unwrap_or_default(), v, same));
             let again = other || task.previous.as_ref() == Some(&key.1);
             if !active || again || !(top || matches!(kind, "Fetch" | "XHR") && (!background || task.saves.is_some())) {
+                if !active && !task.sealed && place.target == place.tab {
+                    self.held_back(&place.tab, p, &task.origin);
+                }
                 self.tell(Some(s), "Fetch.failRequest", json!({"requestId":id,"errorReason":"Aborted"}));
                 return true;
             }
@@ -958,21 +1147,35 @@ impl Browser {
             }
             if !active
                 && gates.free.contains(&context)
-                && ![&gates.drafts, &gates.fenced, &gates.pressed].iter().any(|g| g.contains(&context))
+                && !gates.drafts.contains(&context)
+                && !gates.fenced.contains(&context)
+                && (method == "PATCH" || !gates.pressed.contains(&context))
                 && !gates.blocked.contains(&key)
             {
                 pass();
                 return true;
             }
-            if method == "POST" && read_query(url, body.unwrap_or_default()) {
+            if self.bidi.is_none() && method == "POST" && !overrides(r) && read_query(url, body.unwrap_or_default()) {
                 if active {
                     gates.queries.insert(context);
                 }
                 pass();
                 return true;
             }
+            // He saved it so that agents sign in with it. This one request, to the site it is for, needs no second yes.
+            if !active
+                && method == "POST"
+                && matches!(kind, "Document" | "Fetch" | "XHR")
+                && let Some(all) = gates.enter.get_mut(&context)
+                && let before = all.len()
+                && let () = all.retain(|(page, v)| !(own_site(page, url) && holds(body.unwrap_or_default(), v, false)))
+                && all.len() < before
+            {
+                pass();
+                return true;
+            }
             let free = !active || gates.prechecked.contains(&context) || runs;
-            if method == "OPTIONS" || matches!(method, "GET" | "HEAD") && free && !gates.blocked.contains(&key) {
+            if plain_read(r) && (method == "OPTIONS" || free && !gates.blocked.contains(&key)) {
                 pass();
                 return true;
             }
@@ -1000,7 +1203,7 @@ impl Browser {
             let gone = Arc::default();
             let held = Held {
                 context: context.clone(),
-                tab: String::new(),
+                tab: place.tab.clone(),
                 headers: paths::key(&r["headers"].to_string()),
                 extra: r["headers"].clone(),
                 session: s.into(),
@@ -1019,17 +1222,13 @@ impl Browser {
                 gates.pending.insert((s.into(), network), gone);
                 return true;
             }
-        } else if method == "PATCH" && !gates.drafts.contains(&context) && !gates.fenced.contains(&context) && !gates.blocked.contains(&key)
-        {
-            // Preserve unrelated background PATCH autosaves outside guarded sessions (see tests/asks.rs).
-            pass();
-            return true;
         }
         gates.blocked.insert((context, endpoint(method, url)));
         self.tell(Some(s), "Fetch.failRequest", json!({"requestId":id,"errorReason":"Aborted"}));
         true
     }
     fn lost(&self, s: &str, network: Option<&str>) {
+        self.pending.remove(s, network);
         let mut g = self.gates.lock().unwrap();
         if network.is_none() {
             if let Some(Place { context, target, tab, .. }) = g.targets.remove(s) {
@@ -1042,6 +1241,7 @@ impl Browser {
                     g.drafts.remove(&context);
                     g.pressed.remove(&context);
                     g.undo.remove(&context);
+                    g.enter.remove(&context);
                     g.tasks.remove(&context);
                     g.active.remove(&context);
                 }
@@ -1075,6 +1275,25 @@ impl Browser {
         task.file = Some(file);
         g.listen(&id);
         Ok(())
+    }
+    /// Chrome releases paused requests at teardown. Stop scripts and drain refusals before closing even a single tab.
+    /// Don't navigate away: that fires fetchLater.
+    fn hush(&self, closing: &Value) {
+        let pages: Vec<String> = {
+            let g = self.gates.lock().unwrap();
+            let closing = |p: &Place| !p.worker && (closing["targetId"] == p.tab || closing["browserContextId"] == p.context);
+            g.targets.iter().filter(|(_, p)| closing(p)).map(|(s, _)| s.clone()).collect()
+        };
+        for s in &pages {
+            let soon = Duration::from_secs(2);
+            let _ = self.call_raw(Some(s), "Emulation.setScriptExecutionDisabled", json!({"value":true}), soon);
+            let _ = self.call_raw(Some(s), "Page.setWebLifecycleState", json!({"state":"frozen"}), soon);
+        }
+        // The renderer can answer before Chrome has finished failing a keepalive request.
+        let until = Instant::now() + Duration::from_millis(250);
+        while Instant::now() < until && self.pending.requests.lock().unwrap().keys().any(|(s, _)| pages.contains(s)) {
+            thread::sleep(Duration::from_millis(5));
+        }
     }
     fn jar(&self, context: &str) -> Result<Vec<Value>> {
         let mut v = self.call(None, "Storage.getCookies", json!({"browserContextId":context}), crate::session::SOON)?;
@@ -1215,6 +1434,18 @@ impl Browser {
             g.drafts.insert(context);
         }
     }
+    /// One request that carries `value` may go to the site of `page`, to sign in there.
+    pub fn enter(&self, target: &str, page: &str, value: &str) {
+        let mut g = self.gates.lock().unwrap();
+        // Something short is in many requests by chance.
+        if value.chars().count() > 4
+            && let Some(context) = g.targets.values().find(|p| p.target == target).map(|p| p.context.clone())
+        {
+            let all = g.enter.entry(context).or_default();
+            all.retain(|(_, v)| v.as_str() != value);
+            all.push((page.into(), value.to_owned().into()));
+        }
+    }
     /// The agent goes elsewhere with this tab, after a no too.
     pub fn leave(&self, target: &str) {
         let mut g = self.gates.lock().unwrap();
@@ -1234,7 +1465,7 @@ impl Browser {
     }
     /// Dispatch input here: waiting for the JS click to settle would deadlock
     /// on a form navigation, which cannot finish until we answer Fetch.
-    pub fn press(&self, session: &str, target: &str, at: &Value, legacy: bool) -> Result<Option<Held>> {
+    pub fn press(&self, session: &str, target: &str, at: &Value, legacy: bool, world: Option<&Value>) -> Result<Option<Held>> {
         let (tx, rx) = mpsc::sync_channel(1);
         let (context, local, link) = {
             let mut g = self.gates.lock().unwrap();
@@ -1274,12 +1505,41 @@ impl Browser {
             let link = at["link"].is_string() && task.is_some_and(|t| t.sealed);
             (context, local, link)
         };
-        for kind in ["mouseMoved", "mousePressed", "mouseReleased"] {
-            self.tell(
-                Some(session),
-                "Input.dispatchMouseEvent",
-                json!({"type":kind,"x":at["x"],"y":at["y"],"button":"left","clickCount":1,"buttons":if kind=="mousePressed"{1}else{0}}),
-            );
+        let mouse = |kind: &str| json!({"type":kind,"x":at["x"],"y":at["y"],"button":"left","clickCount":1,"buttons":if kind=="mousePressed"{1}else{0}});
+        // Hover can replace the button, open a menu or even send a request.
+        // Keep it behind the same gate as the press. Check the original node
+        // in its isolated world *after* Chrome has dispatched the move.
+        let timeout = Duration::from_secs(3);
+        let check = r#"function({steps,x,y,before,hidden}) {
+            if (!this.isConnected || (!steps[0]?.ref && bl.one(steps) !== this)) return false;
+            if (before && JSON.stringify(bl.facts(this)) !== before) return false;
+            const now = bl.aim.call(this,true,false);
+            return now.x === x && now.y === y && now.hidden === hidden;
+        }"#;
+        // Chrome won't deliver a hover on a hidden opener until mouse
+        // down. Send no move in that case, and still check the target.
+        let hovered = at["hidden"] == true || self.call(Some(session), "Input.dispatchMouseEvent", mouse("mouseMoved"), timeout).is_ok();
+        let (method, args) = match world {
+            Some(id) => ("Runtime.evaluate", json!({"contextId":id,"expression":"checkShow()","returnByValue":true})),
+            None => (
+                "Runtime.callFunctionOn",
+                json!({"objectId":at["pinned"],"functionDeclaration":check,"arguments":[{"value":at}],"returnByValue":true}),
+            ),
+        };
+        if !hovered || !self.call(Some(session), method, args, timeout).is_ok_and(|r| r["result"]["value"] == true) {
+            let mut g = self.gates.lock().unwrap();
+            g.active.remove(&context);
+            g.prechecked.remove(&context);
+            g.queries.remove(&context);
+            g.stop(target);
+            if let Ok(h) = rx.try_recv() {
+                g.pending.remove(&(h.session.clone(), h.network));
+                self.tell(Some(&h.session), "Fetch.failRequest", json!({"requestId":h.id,"errorReason":"Aborted"}));
+            }
+            return Err("The page changed. Nothing was pressed. Open it again to continue.".into());
+        }
+        for kind in ["mousePressed", "mouseReleased"] {
+            self.tell(Some(session), "Input.dispatchMouseEvent", mouse(kind));
         }
         let mut held = self.receive(context, target, rx, local, legacy || link)?;
         if let Some(h) = &mut held
@@ -1323,7 +1583,7 @@ impl Browser {
             }
             named
         };
-        self.moving.lock().unwrap().insert(target.into());
+        self.moving.lock().unwrap().entry(target.into()).or_default();
         self.tell(Some(&h.session), "Page.navigate", json!({"url":h.url}));
         if named { Ok(None) } else { self.receive(h.context, target, rx, false, false) }
     }
@@ -1434,7 +1694,10 @@ impl Browser {
 }
 
 impl Browser {
-    pub fn revise(&self, s: &str, target: &str, draft: Value) -> Result<Held> {
+    pub fn revise(&self, s: &str, target: &str, mut draft: Value) -> Result<Held> {
+        // The text is about to change. Check the node and point again, and
+        // compare the entire new request with the approved edit before release.
+        draft["point"]["before"] = Value::Null;
         let timeout = Duration::from_secs(3);
         let world = self.call(Some(s), "Page.createIsolatedWorld", json!({"frameId":target}), timeout)?;
         let script = r#"({url,point,text,was})=>{
@@ -1455,133 +1718,36 @@ impl Browser {
         if result["result"]["value"] != true {
             return Err("The draft changed. Check the page and ask again.".into());
         }
-        self.press(s, target, &draft["point"], false)?.ok_or("No edited request.".into())
+        self.press(s, target, &draft["point"], false, None)?.ok_or("No edited request.".into())
     }
 }
 
-// An isolated window over a second private pipe. Only the pixels cross into
-// it. No page scripts run there, and no keystrokes go through the job.
-const MIRROR: &str = r#"(()=>{
- document.title='Take over • bloodline';
- document.body.innerHTML=`<style>
- body{margin:0;color:#eee;background:#181a1e;font:16px system-ui}
- header{display:flex;align-items:center;gap:20px;height:60px;padding:0 18px}
- strong{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
- button{background:#dbebdd;color:#142319;border:0;padding:9px 18px;border-radius:8px;font:inherit}
- img{display:block;max-height:calc(100vh - 60px);max-width:100%;margin:auto}
- </style><header><strong></strong>Do not type secrets.<button>Hand back</button></header><img draggable="false">`;
- const img=document.querySelector('img');
- const send=data=>forward(JSON.stringify(data));
- document.querySelector('button').onclick=()=>send({end:true});
- for(const type of ['mousedown','mouseup','mousemove','wheel']){
-  img.addEventListener(type,e=>{
-   e.preventDefault();
-   if(!e.isTrusted || (type==='mousemove'&&!e.buttons))return;
-   const r=img.getBoundingClientRect();
-   send({type,x:e.offsetX*img.naturalWidth/r.width,y:e.offsetY*img.naturalHeight/r.height,delta:e.deltaY});
-  },{passive:false});
- }
- onkeydown=e=>{if(e.isTrusted && !e.metaKey && !e.ctrlKey && !e.altKey){
-   e.preventDefault();send({key:e.key,code:e.keyCode});
- }};
- window.paint=(site,data)=>{document.querySelector('strong').textContent=site;img.src='data:image/jpeg;base64,'+data};
-})()"#;
 impl Browser {
-    pub fn take_over(&self, tab: &crate::session::Tab, over: impl Fn() -> bool) -> Result<bool> {
-        let profile = paths::TempDir::new()?;
-        let window = Browser::chrome(&profile.0, Some("about:blank"), "")?;
-        let result = self.reflect(tab, &window, over);
-        self.mirrors.lock().unwrap().remove(&tab.session);
-        self.tell(Some(&tab.session), "Page.stopScreencast", json!({}));
-        window.stop();
-        self.gates.lock().unwrap().hands.retain(|who, _| *who != tab.session && *who != tab.target);
-        result
-    }
-    /// Small pictures of a page, one whenever it has changed and the last was `shown`. One who looks or has it at a time.
-    pub fn frames(&self, tab: &crate::session::Tab) -> Result<mpsc::Receiver<Value>> {
+    /// The pictures that a session of its own on a page asks for.
+    pub fn mirror(&self, session: &str) -> mpsc::Receiver<Value> {
         let (tx, rx) = mpsc::channel();
-        {
-            let mut all = self.mirrors.lock().unwrap();
-            if all.contains_key(&tab.session) {
-                return Err("Someone has this page already.".into());
-            }
-            all.insert(tab.session.clone(), tx);
+        self.mirrors.lock().unwrap().insert(session.into(), tx);
+        rx
+    }
+    pub fn unmirror(&self, session: &str) {
+        self.mirrors.lock().unwrap().remove(session);
+    }
+    /// The sessions of the frames in a tab that run apart from it.
+    pub fn parts(&self, tab: &str) -> Vec<String> {
+        let g = self.gates.lock().unwrap();
+        g.targets.iter().filter(|(_, p)| p.tab == tab && p.target != tab && !p.worker).map(|(s, _)| s.clone()).collect()
+    }
+    /// Input of his on a page in his own hands. What he presses or types there needs no yes.
+    pub fn by_him(&self, tab: &crate::session::Tab, method: &str, params: Value, acts: bool) {
+        if acts {
+            self.gates.lock().unwrap().hands.extend([&tab.target, &tab.session].map(|who| (who.clone(), Instant::now())));
         }
-        let how = json!({"format":"jpeg","quality":60,"maxWidth":640,"maxHeight":640});
-        self.call(Some(&tab.session), "Page.startScreencast", how, Duration::from_secs(5)).inspect_err(|_| self.still(tab))?;
-        Ok(rx)
+        self.tell(Some(&tab.session), method, params)
+    }
+    pub fn hand_back(&self, tab: &crate::session::Tab) {
+        self.gates.lock().unwrap().hands.retain(|who, _| *who != tab.session && *who != tab.target);
     }
     pub fn shown(&self, tab: &crate::session::Tab, frame: &Value) {
         self.tell(Some(&tab.session), "Page.screencastFrameAck", json!({"sessionId":frame["sessionId"]}));
-    }
-    pub fn still(&self, tab: &crate::session::Tab) {
-        self.mirrors.lock().unwrap().remove(&tab.session);
-        self.tell(Some(&tab.session), "Page.stopScreencast", json!({}));
-    }
-    fn reflect(&self, tab: &crate::session::Tab, w: &Browser, over: impl Fn() -> bool) -> Result<bool> {
-        let timeout = Duration::from_secs(5);
-        let targets = w.call(None, "Target.getTargets", json!({}), timeout)?;
-        let target = targets["targetInfos"].as_array().and_then(|a| a.iter().find(|t| t["type"] == "page")).ok_or("No window opened.")?;
-        let link = w.call(None, "Target.attachToTarget", json!({"targetId":target["targetId"],"flatten":true}), timeout)?;
-        let session = link["sessionId"].as_str().ok_or("No window opened.")?;
-        let (tx, rx) = mpsc::channel();
-        w.mirrors.lock().unwrap().insert(session.into(), tx.clone());
-        self.mirrors.lock().unwrap().insert(tab.session.clone(), tx);
-        let page = Some(tab.session.as_str());
-        w.call(Some(session), "Runtime.addBinding", json!({"name":"forward"}), timeout)?;
-        let setup = w.call(Some(session), "Runtime.evaluate", json!({"expression":MIRROR}), timeout)?;
-        if !setup["exceptionDetails"].is_null() {
-            return Err("Could not show the page.".into());
-        }
-        // Someone may have been looking at it, in small.
-        self.tell(page, "Page.stopScreencast", json!({}));
-        self.call(page, "Page.startScreencast", json!({"format":"jpeg","quality":85}), timeout)?;
-        let end = Instant::now() + crate::ask::LONGEST;
-        while w.alive() && !over() && Instant::now() < end {
-            let Ok(p) = rx.recv_timeout(Duration::from_secs(1)) else {
-                if !w.mirrors.lock().unwrap().contains_key(session) || !self.mirrors.lock().unwrap().contains_key(&tab.session) {
-                    break;
-                }
-                continue;
-            };
-            if let Some(frame) = p["data"].as_str() {
-                let url = crate::session::url_of(self, &tab.target);
-                let site = crate::session::origin(&url).unwrap_or("Unknown site");
-                w.call(Some(session), "Runtime.evaluate", json!({"expression":format!("paint({},{})",json!(site),json!(frame))}), timeout)?;
-                self.tell(page, "Page.screencastFrameAck", json!({"sessionId":p["sessionId"]}));
-                continue;
-            }
-            if p["name"] != "forward" {
-                continue;
-            }
-            let Ok(event) = serde_json::from_str::<Value>(p["payload"].as_str().unwrap_or_default()) else { continue };
-            if event["end"] == true {
-                return Ok(true);
-            }
-            if event["key"].is_string() || matches!(event["type"].as_str(), Some("mousedown" | "mouseup")) {
-                let mut gates = self.gates.lock().unwrap();
-                gates.hands.insert(tab.target.clone(), Instant::now());
-                gates.hands.insert(tab.session.clone(), Instant::now());
-            }
-            if let Some(key) = event["key"].as_str() {
-                if key.chars().count() == 1 {
-                    self.tell(page, "Input.insertText", json!({"text":key}));
-                } else {
-                    for kind in ["keyDown", "keyUp"] {
-                        self.tell(page, "Input.dispatchKeyEvent", json!({"type":kind,"key":key,"windowsVirtualKeyCode":event["code"]}));
-                    }
-                }
-            } else {
-                let kind = match event["type"].as_str() {
-                    Some("mousedown") => "mousePressed",
-                    Some("mouseup") => "mouseReleased",
-                    Some("mousemove") => "mouseMoved",
-                    Some("wheel") => "mouseWheel",
-                    _ => continue,
-                };
-                self.tell(page,"Input.dispatchMouseEvent",json!({"type":kind,"button":"left","clickCount":1,"x":event["x"],"y":event["y"],"deltaX":0,"deltaY":event["delta"].as_f64().unwrap_or_default()}));
-            }
-        }
-        Ok(false)
     }
 }

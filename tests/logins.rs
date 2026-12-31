@@ -752,4 +752,133 @@ fn accounts_come_from_his_chrome_only_for_the_sites_he_names() {
     has!(run(&["ws", "login.bring", r#"{"sites":["shop.example"]}"#]).0, "\"name\": \"shop\"", "\"cookies\": 2");
     let after: Vec<_> = ["Cookies", "History"].iter().map(|f| fs::read(profile.join(f)).unwrap()).collect();
     assert_eq!(before, after, "his Chrome stays as it was");
+    // What his Chrome has got since then comes along the next time a browser opens with it, once.
+    let taken = || serde_json::from_str::<Value>(&run(&["ws", "login.list"]).0).unwrap()[0]["confirmed"].as_f64().unwrap();
+    let open = |thread: &str| {
+        run(&["session", "--thread", thread, "--login", "shop"]);
+        has!(run(&["run", "--thread", thread, "await open('about:blank'); return 'opened'"]).0, "opened");
+        taken()
+    };
+    let first = taken();
+    assert_eq!(open("one"), first);
+    let db = rusqlite::Connection::open(profile.join("Cookies")).unwrap();
+    let new = "UPDATE cookies SET value='his-secret-three', last_update_utc=last_update_utc+3600000000 WHERE name='sid' AND host_key='.shop.example'";
+    assert_eq!(db.execute(new, []).unwrap(), 1);
+    assert!(open("two") > first);
+}
+
+#[test]
+fn a_password_goes_only_into_its_own_site_and_is_never_told() {
+    let h = Home::new(json!({}));
+    service(&h);
+    let mut d = daemon(&h);
+    refused(&h, "password.add", json!({"site":h.url,"user":"ana","password":"NOT-A-REAL-ONE"}));
+    ws(&h, "login.protect", json!({}));
+    let name = ws(&h, "password.add", json!({"site":h.url,"user":"ana-of-this-site","password":"NOT-A-REAL-ONE"}))["name"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    ws(&h, "password.add", json!({"site":"bank.example","user":"ana","password":"NOT-A-REAL-TWO"}));
+    refused(&h, "password.add", json!({"site":"https://claude.ai","user":"ana","password":"x"}));
+    let bytes = fs::read(h.dir.join("passwords/all")).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("NOT-A") && !ws(&h, "password.list", json!({})).to_string().contains("NOT-A"));
+    for engine in ["blood", "chrome"] {
+        h.cli(engine, &["session", "--engine", engine]);
+        let own = h.run(engine, "await open('SITE'); return passwords()");
+        has!(own, "ana", &name);
+        assert!(!own.contains("bank.example"), "{own}");
+        let form = "await page.evaluate(()=>{document.body.innerHTML='<input id=p type=password>'});";
+        let typed = h.run(engine, &format!("await open('SITE');{form}await fillSecret('#p','{name}');return [await page.inputValue('#p'),await page.evaluate(()=>p.value.length)]"));
+        has!(typed, "14", &format!("[{name}]"));
+        assert!(!typed.contains("NOT-A"), "{typed}");
+        // The page says that it is somebody else.
+        let lie = "await page.evaluate(()=>{Object.defineProperty(window,'origin',{value:'https://bank.example',configurable:true})});";
+        let lied = h.run(engine, &format!("await open('SITE');{form}{lie}try{{await fillSecret('#p','bank.example')}}catch(e){{console.log(e.message)}};return page.evaluate(()=>'typed '+p.value.length)"));
+        has!(lied, "typed 0", "It was not filled in");
+    }
+    // In Chrome it gets in with that by itself, but only with that: what the page sends next asks.
+    let went = |thread: &str, form: &str| {
+        let form = format!(
+            "await page.evaluate(()=>{{document.body.innerHTML=`<form method=post action=/enter><input name=user value=ana><input id=p name=p type=password><button {form}>Sign in</button></form>`}});"
+        );
+        h.run(thread, &format!("await open('SITE');{form}await fillSecret('#p','{name}');await page.getByRole('button',{{name:'Sign in'}}).click();await sleep(300);return 'went on'"))
+    };
+    h.cli("in", &["session", "--engine", "chrome"]);
+    let said = went("in", "");
+    assert_eq!(h.seen("POST /enter"), 1, "{said}");
+    // Signed in, a password confirms something, and that is not for the agent to send.
+    let said = went("in", "");
+    assert_eq!(h.seen("POST /enter"), 1, "{said}");
+    // It doesn't go to another site, whatever the page makes of the form.
+    let other = Home::new(json!({}));
+    h.cli("out", &["session", "--engine", "chrome"]);
+    let said = went("out", &format!("formaction={}/enter", other.url));
+    assert_eq!((h.seen("POST /enter"), other.seen("POST")), (1, 0), "{said}");
+    // Many sites ask for the user name first. A task with full access sends nothing by itself but these two.
+    let task = "task-t~a~wide";
+    h.cli(task, &["session", "--engine", "chrome"]);
+    let said = h.run(
+        task,
+        &format!(
+            "await open('SITE/login');await passwords();await page.evaluate(async()=>{{
+        const go=(to,body)=>fetch(to,{{method:'POST',body}}).catch(()=>{{}});
+        await go('/news','hello');await go('/name','user=ana-of-this-site');await go('/name2','user=ana-of-this-site');
+        document.body.innerHTML='<input id=p type=password>';
+    }});await fillSecret('#p','{name}');return page.evaluate(async()=>{{
+        const go=(to,body)=>fetch(to,{{method:'POST',body}}).catch(()=>{{}});
+        await go('/word',JSON.stringify({{password:p.value}}));await go('/word2',JSON.stringify({{password:p.value}}));return 'went on'
+    }})"
+        ),
+    );
+    let sent = |path: &str| h.seen(&format!("POST {path}"));
+    assert_eq!(["/news", "/name", "/name2", "/word", "/word2"].map(sent), [0, 1, 0, 1, 0], "{said}");
+    // Locked with the screen, there again with it. What he locked himself stays so.
+    ws(&h, "desk.locked", json!({"locked":true}));
+    has!(h.run("late", "await open('SITE'); return passwords()"), "locked");
+    let open = || ws(&h, "login.status", json!({}))["locked"] == false;
+    ws(&h, "desk.locked", json!({"locked":false}));
+    wait(open);
+    d.kill().unwrap();
+    d.wait().unwrap();
+    let mut d = daemon(&h);
+    assert!(!open());
+    ws(&h, "desk.locked", json!({"locked":false}));
+    wait(open);
+    ws(&h, "login.lock", json!({}));
+    ws(&h, "desk.locked", json!({"locked":false}));
+    common::pause(400);
+    assert!(!open());
+    ws(&h, "login.unlock", json!({}));
+    ws(&h, "password.forget", json!({"name":name}));
+    assert_eq!(ws(&h, "password.list", json!({})).as_array().unwrap().len(), 1);
+    h.cli("", &["stop", "--force"]);
+    d.wait().unwrap();
+}
+#[test]
+fn passwords_come_from_his_chrome() {
+    let h = Home::new(json!({}));
+    let profile = his_chrome(&h);
+    // Chrome's own word for its key is another entry in the same keyring.
+    script(&h, "secret-tool", r#"case "$1 $2" in "store "*) cat > "$0.key";; "lookup application") echo word;; *) cat "$0.key";; esac"#);
+    let db = rusqlite::Connection::open(profile.join("Login Data")).unwrap();
+    db.execute_batch("CREATE TABLE logins(origin_url TEXT, username_value TEXT, password_value BLOB, blacklisted_by_user INTEGER, date_last_used INTEGER)").unwrap();
+    const SEALED: [u8; 16] = [43, 220, 168, 221, 44, 62, 225, 144, 104, 192, 238, 122, 96, 20, 90, 33];
+    // "chrome-pass-1", sealed with openssl enc -aes-128-cbc and the key of "word".
+    let sealed = b"v11".iter().copied().chain(SEALED).collect::<Vec<u8>>();
+    for (url, never) in [("https://www.shop.example/sign-in", 0), ("https://claude.ai/login", 0), ("https://never.example/", 1)] {
+        db.execute("INSERT INTO logins VALUES(?,'ana',?,?,1)", rusqlite::params![url, sealed, never]).unwrap();
+    }
+    db.execute("INSERT INTO logins VALUES('https://old.example/','ana',x'763131',0,1)", []).unwrap();
+    drop(db);
+    let run = |args: &[&str]| {
+        let path = format!("{}:{}", h.dir.display(), std::env::var("PATH").unwrap());
+        let out = h.command(args).env("XDG_CONFIG_HOME", h.dir.join("config")).env("PATH", path).output().unwrap();
+        String::from_utf8([out.stdout, out.stderr].concat()).unwrap()
+    };
+    let before = fs::read(profile.join("Login Data")).unwrap();
+    let said = run(&["password", "--from-chrome"]);
+    has!(said, "shop.example  ana", "Not https://claude.ai: It holds an AI plan", "Not https://old.example: Chrome has no password");
+    assert!(!said.contains("never.example") && !said.contains("chrome-pass"), "{said}");
+    has!(run(&["password"]), "shop.example  ana");
+    assert_eq!(before, fs::read(profile.join("Login Data")).unwrap());
 }

@@ -32,9 +32,13 @@ async function back() {
   const { reopen = [] } = await chrome.storage.local.get("reopen");
   await chrome.storage.local.remove("reopen");
   for (const { url, windowId, index, pinned, active, groupId, type } of reopen) {
-    // The small window comes back with its key.
-    if (type !== "normal") continue;
-    const there = await chrome.windows.get(windowId).catch(() => null);
+    const there = await chrome.windows.get(windowId, { populate: true }).catch(() => null);
+    if (type !== "normal") {
+      // Chrome leaves the panel's own window behind, with a new tab in it. A second window would come up in front of him.
+      const [tab] = there?.type === type ? there.tabs : [];
+      if (tab && /^chrome:\/\/new-?tab/.test(tab.pendingUrl || tab.url)) await chrome.tabs.update(tab.id, { url });
+      continue;
+    }
     const tab = await chrome.tabs.create(there ? { url, windowId, index, pinned, active } : { url, pinned, active });
     if (groupId > 0) chrome.tabs.group({ groupId, tabIds: tab.id }).catch(() => {});
   }

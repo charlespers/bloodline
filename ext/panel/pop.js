@@ -4,15 +4,17 @@ import { row } from './list.js'
 
 let open = null
 export const popped = () => open
+let last = ['', []] // the same words are looked for in thousands of texts
+const words = typed => (last[0] === typed ? last : (last = [typed, typed.toLowerCase().split(/\s+/).filter(Boolean)]))[1]
+const LETTER = /[\p{L}\p{N}]/u
 /** How well `text` answers to what was typed: 0 is not at all. Every word has to be somewhere in it. */
 export function fits(typed, text) {
   const t = text.toLowerCase()
   let all = 1
-  for (const w of typed.toLowerCase().split(/\s+/)) {
-    if (!w) continue
+  for (const w of words(typed)) {
     const at = t.indexOf(w)
     if (at < 0) return 0
-    all += at === 0 ? 4 : /[\p{L}\p{N}]/u.test(t[at - 1]) ? 1 : 3
+    all += at === 0 ? 4 : LETTER.test(t[at - 1]) ? 1 : 3
   }
   return all
 }

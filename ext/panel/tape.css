@@ -1,0 +1,62 @@
+/* What a task did, step by step. The pictures stand still and the steps go by below them. */
+body[data-view='screen'] #talk:has(> .tape) { padding: 0; overflow: hidden; }
+#talk:has(> .tape) > .nothing { padding: 14px var(--side); }
+#talk > .tape { max-width: none; height: 100%; display: grid; grid-template-rows: auto minmax(0, 1fr); font-size: 13px; }
+.tape > .show { border-bottom: 1px solid var(--line); padding: 10px var(--side) 8px; min-width: 0; }
+.tape .pair { display: flex; gap: 12px; max-width: 1100px; }
+.tape figure { flex: 1; min-width: 0; margin: 0; }
+.tape figcaption { display: flex; gap: 12px; height: 20px; font-size: 12px; color: var(--dim); }
+.tape figcaption button { color: var(--dim); }
+.tape figcaption button[aria-pressed='true'] { color: var(--fg); font-weight: 600; }
+.tape figcaption span { gap: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tape .frame { position: relative; aspect-ratio: 16 / 9; max-height: 38vh; border: 1px solid var(--line); background: var(--raise); overflow: hidden; display: grid; place-items: center; color: var(--dim); }
+.tape .frame img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; object-position: top left; background: var(--raise); }
+.tape .frame i { position: absolute; border: 2px solid #d4380d; box-shadow: 0 0 0 1px #fff; pointer-events: none; }
+.tape .says { margin: 8px 0 0; min-height: 40px; max-height: 9em; overflow-y: auto; overflow-wrap: anywhere; }
+.tape .says b { font-weight: 600; }
+.tape .says p { margin: 2px 0 0; color: var(--dim); }
+.tape .says .bad { color: var(--bad); }
+.tape .says .odd { color: var(--fg); }
+.tape .says details { color: var(--dim); }
+.tape .says dl { margin: 4px 0; }
+.tape .do { display: flex; flex-wrap: wrap; gap: 2px 16px; margin-top: 6px; min-height: 20px; }
+.tape .do button { color: var(--accent); }
+.tape .do button:hover { text-decoration: underline; }
+.tape .do button:disabled { color: var(--dim); text-decoration: none; }
+
+/* All steps in one line, so that the ones to look at are seen before anything is read. */
+.tape .all { display: flex; height: 14px; margin-top: 8px; cursor: pointer; }
+.tape .all span { flex: 1; min-width: 0; background: linear-gradient(var(--line), var(--line)) 0 50% / 100% 2px no-repeat; }
+.tape .all .odd { background: var(--edge); }
+.tape .all .sent { background: var(--accent); }
+.tape .all .bad { background: var(--bad); min-width: 3px; }
+.tape .all .here { box-shadow: 0 0 0 1px var(--bg), 0 0 0 3px var(--fg); z-index: 1; min-width: 3px; }
+
+.tape .film { overflow-y: auto; overscroll-behavior: contain; padding-bottom: 76px; }
+.tape .film:focus { outline: 0; }
+.tape .film:not(:focus) .row[aria-selected='true'] { background: var(--raise); }
+.tape .film .row { grid-template-columns: 26px minmax(0, 1fr) auto; column-gap: 6px; padding-block: 4px; contain-intrinsic-size: auto 27px; cursor: pointer; }
+.tape .film .row > span:not(.mark) { color: var(--dim); font-size: 12px; text-align: end; font-variant-numeric: tabular-nums; }
+.tape .film .row b { font-weight: 400; }
+.tape .film .row.bad b { color: var(--bad); }
+.tape .film .row small { grid-column: 2 / 4; }
+.tape .film .row small.said { margin: 0; color: var(--accent); }
+.tape .film .row small.bad { color: var(--bad); }
+.tape .film h2 { padding: 12px var(--side) 4px; }
+.tape .film h2 span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tape .rules { padding: 0 var(--side); }
+.tape .rules p { margin: 2px 0; overflow-wrap: anywhere; }
+.tape .rules button { color: var(--accent); margin-inline-start: 8px; }
+
+dialog.say { height: fit-content; margin: 14vh auto 0; border: 1px solid var(--line); padding: 14px var(--side); max-width: min(440px, calc(100% - 28px)); width: 100%; }
+dialog.say h3 { font-size: 15px; margin: 0 0 6px; overflow-wrap: anywhere; }
+dialog.say p { margin: 0 0 10px; color: var(--dim); }
+dialog.say textarea { width: 100%; min-height: 64px; border: 1px solid var(--edge); background: var(--bg); padding: 7px 9px; resize: vertical; }
+dialog.say .acts { margin-top: 10px; }
+
+dialog.file { width: 100%; height: 100%; max-width: none; max-height: none; border: 0; padding: 0; margin: 0; grid-template-rows: auto minmax(0, 1fr); }
+dialog.file[open] { display: grid; }
+dialog.file > div:first-child { padding: 10px var(--side); border-bottom: 1px solid var(--line); }
+dialog.file p { margin: 0 0 8px; }
+dialog.file label { display: flex; gap: 7px; align-items: baseline; margin: 0 0 8px; }
+dialog.file .paper { overflow-y: auto; background: #fff; }

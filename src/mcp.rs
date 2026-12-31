@@ -77,6 +77,7 @@ pub fn serve(caller: UnixStream, daemon: Arc<Daemon>) {
                 Ok(mut result) => {
                     if method == "tools/list" {
                         apps::external(&daemon.workspace, &hello, &mut result);
+                        crate::workspace::parts::show::tools(&daemon.workspace, &mut result);
                     }
                     send(&out, reply(id.get(), "result", result))
                 }
@@ -98,7 +99,10 @@ pub fn serve(caller: UnixStream, daemon: Arc<Daemon>) {
             let answer = if let Some(live) = live.filter(|_| params["name"] == "app") {
                 apps::invoke(&daemon.workspace, &thread, args, live)
             } else {
-                daemon.tool(params["name"].as_str().unwrap_or_default(), args, &thread, hello.asks.then_some(&out))
+                let meta = &params["_meta"];
+                let progress = matches!(meta["progressToken"], Value::Number(_) | Value::String(_))
+                    .then_some(crate::daemon::read::Progress { out: &out, meta });
+                daemon.tool_progress(params["name"].as_str().unwrap_or_default(), args, &thread, hello.asks.then_some(&out), progress)
             };
             let (text, images, failed) = match answer {
                 Ok(a) => (a.text, a.images, a.failed),
@@ -126,16 +130,7 @@ fn answer(daemon: &Daemon, method: &str, params: &Value) -> Result<Value> {
         }
         "ping" => json!({}),
         "tools/list" => {
-            let mut tools: Vec<Value> = serde_json::from_str(include_str!("tools.json")).expect("tools.json");
-            // Some clients show tool descriptions but not server instructions.
-            for tool in &mut tools {
-                if tool["name"] == "session" {
-                    let description = tool["description"].as_str().unwrap();
-                    tool["description"] = json!(format!(
-                        "Ask the user via the panel, not chat. If only they can supply a missing fact or decision, call with action='ask' and text. {description}"
-                    ));
-                }
-            }
+            let tools: Vec<Value> = serde_json::from_str(include_str!("tools.json")).expect("tools.json");
             json!({"tools":tools})
         }
         "bloodline/status" => daemon.status(),
@@ -190,6 +185,9 @@ pub fn arguments(name: &str, words: Vec<String>, arg: &mut serde_json::Map<Strin
 }
 
 pub fn control(daemon: &Arc<Daemon>, name: &str, arg: Value, thread: &str) -> Result<Answer> {
+    if let Some(job) = name.strip_prefix("show_") {
+        return crate::workspace::parts::show::propose(&daemon.workspace, job, arg);
+    }
     let action = match name {
         "read" | "memory" | "history" | "session" => arg["action"].as_str().unwrap_or_default(),
         "memory_search" | "memory_get" | "history_search" | "memory_propose" | "ask" | "steer" | "check" => name,
@@ -255,11 +253,17 @@ fn local(daemon: &Daemon, thread: &str, action: &str, arg: &Value) -> Result<Ans
         "id" => json!({"id":text,"agent":thread}),
         _ => json!({"body":text,"propose":true,"source":format!("thread:{thread}")}),
     };
-    let result = daemon.workspace.call(Caller::Agent, op, data).map_err(|e| match e.code {
+    let mut result = daemon.workspace.call(Caller::Agent, op, data).map_err(|e| match e.code {
         "unknown" => format!("{op} is not connected."),
         "forbidden" => "Access denied.".into(),
         _ => e.message,
     })?;
+    // Where the project of its folder lets agents read what he marked.
+    if op == "memory.search"
+        && let Ok(marks) = daemon.workspace.call(Caller::Agent, "margin.list", json!({"query":text,"agent":thread}))
+    {
+        result["marks"] = marks;
+    }
     let text = json!({"source":op,"data_only":true,"data":result}).to_string();
     Ok(Answer { text, ..Default::default() })
 }

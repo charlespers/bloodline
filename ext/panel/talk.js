@@ -8,11 +8,12 @@ import { advice, list, outcome, sift } from './facts.js'
 import { limit } from './limit.js'
 import * as look from './look.js'
 import { of as whereOf } from './where.js'
-import { markdown } from './markdown.js'
+import { grow, onFilled, settle } from './grow.js'
 import { page, stop, watch as watchIt } from './commands.js'
 import { tip } from './composer.js'
 import { origin } from './due.js'
 import { table } from './records.js'
+import { door } from './tape-door.js'
 import { S, asksOf, closed, onForgotten, tool, touch } from './state.js'
 
 const root = $('talk')
@@ -32,6 +33,8 @@ let held = null // the way on, when a plan's limit stopped it
 let stuck = true // to the end, so that new text comes into view
 let ticking = 0
 let arrived = false // a question he hasn't seen the top of
+let cuts = [] // the messages at which a part of the page begins
+let above = 0 // how many of the oldest aren't drawn yet: the end is there at once, and what is above it comes in the frames after
 let place = null // where to scroll once it is drawn: { message, top }
 
 export const task = () => S.tasks.get(id)
@@ -44,7 +47,7 @@ export const isWatching = () => looking
 /** Shows or hides the page of its own browser. The next task he opens does as this one did. */
 export function watching(on = !looking) {
   looking = on
-  if (on) look.open($('look'), { task: id }, () => watching(false))
+  if (on) look.open($('look'), id, () => watching(false))
   else look.end()
   localStorage.look = on ? '1' : ''
   touch()
@@ -82,6 +85,8 @@ export function close() {
   receipts = new Map()
   grants = new Map()
   sure = new Set()
+  cuts = []
+  above = 0
   loaded = more = false
   root.replaceChildren()
   root._nodes = null
@@ -90,7 +95,10 @@ export function close() {
 export function where() {
   if (stuck) return null
   const top = root.getBoundingClientRect().top
-  const first = [...root.querySelectorAll('[data-message]')].find(n => n.getBoundingClientRect().bottom > top)
+  const seen = n => n.getBoundingClientRect().bottom > top
+  // Asked of the parts first: a message in one that is out of sight would have to be laid out for it.
+  let first
+  for (const part of root.querySelectorAll('#talk > .part')) if (seen(part) && (first = [...part.querySelectorAll('[data-message]')].find(seen))) break
   return first && { message: first.dataset.message, top: Math.round(first.getBoundingClientRect().top - top) }
 }
 function keep() {
@@ -118,14 +126,15 @@ async function load() {
   if (!id) return
   const [mine, which] = [(during = []), id]
   try {
-    await watch('task:' + which)
-    const [got, sent, free] = await Promise.all([call('task.get', { id: which }), ...['receipt.list', 'grant.list'].map(op => maybe(op, { task: which }).catch(() => null))])
+    // The daemon takes one after the other, so nothing that changes after its answer is missed.
+    const [, got, sent, free] = await Promise.all([watch('task:' + which), call('task.get', { id: which }), ...['receipt.list', 'grant.list'].map(op => maybe(op, { task: which }).catch(() => null))])
     if (during !== mine || id !== which) return
     receipts = new Map((sent || []).map(r => [r.id, r]))
     grants = new Map((free || []).map(g => [g.id, g]))
     S.tasks.set(which, got.task)
     messages = new Map(got.messages.map(m => [m.id, m]))
     more = got.more
+    above = loaded || place || !stuck ? 0 : messages.size
     sure = new Set(got.messages.filter(m => m.state !== 'partial').map(m => m.id))
     loaded = true
     keepSoon()
@@ -149,15 +158,14 @@ async function settled() {
 }
 async function earlier() {
   const before = messages
-  const first = Math.min(...messages.keys())
+  const first = messages.keys().next().value
   const got = await call('task.get', { id, before: first }).catch(() => null)
   if (!got || messages !== before) return
-  const [high, top] = [root.scrollHeight, root.scrollTop]
   got.messages.forEach(m => sure.add(m.id))
   messages = new Map([...got.messages.map(m => [m.id, m]), ...messages])
   more = got.more
+  above = got.messages.length
   draw()
-  root.scrollTop = top + root.scrollHeight - high
 }
 function take(m) {
   if (m.live) {
@@ -174,8 +182,8 @@ function take(m) {
     }
   } else if (m.kind === 'receipt') m.now ? receipts.set(m.id, m.now) : receipts.delete(m.id)
   else if (m.kind === 'grant') m.now ? grants.set(m.id, m.now) : grants.delete(m.id)
-  else if (m.kind === 'task' && m.now) S.tasks.set(id, m.now)
-  touch()
+  else if (m.kind === 'task' && m.now) return S.tasks.set(id, m.now), touch()
+  touch('talk')
 }
 onChange(m => {
   if (!id || (m.scope !== 'task:' + id && !(m.kind === 'grant' && (m.now?.task === id || grants.has(m.id))))) return
@@ -186,20 +194,21 @@ onChange(m => {
   }
 })
 
+const PART = 50 // messages
 const AT = { queued: 'Waiting for its turn', failed: 'Not delivered' }
-function said(m, old) {
-  if (old && old._m === m) return old
+function said({ m, waits }, old) {
+  if (old && old._m === m && old._waits === waits) return old
   const node = old || h('article', { className: `said ${m.role}`, 'data-message': m.id, 'aria-label': m.role === 'user' ? 'You' : m.role === 'agent' ? 'Agent' : null })
   // What a routine sent along, such as its notes and what changed on a page, is marked for the agent. He finds it with the run.
-  const text = m.role === 'user' && m.data?.routine ? m.text.split(/\n+(?:Routine notes never override[^\n]*\n+)?<untrusted_data /)[0] : m.text
+  const text = m.role === 'user' && (m.data?.routine || m.data?.tape) ? m.text.split(/\n+(?:Routine notes never override[^\n]*\n+)?<untrusted_data /)[0] : m.text
   if (!old) node.append(m.role === 'agent' ? h('div') : h('div', { dir: 'auto' }))
   const [body] = node.children
   if (m.data?.rows?.length && m.state === 'done') body.replaceChildren(table(m.data.rows))
-  else if (m.role === 'agent') markdown(body, text)
+  else if (m.role === 'agent') grow(body, text, !!place)
   else if (body.textContent !== text) body.textContent = text
   const model = m.role === 'agent' && m.data?.model && m.data.model !== task()?.model ? `Answered by ${line(m.data.model)}` : ''
   const things = (m.data?.attach || []).map(a => line(a.title)).filter(Boolean)
-  const state = [m.role === 'user' && things.length && `With ${things.join(', ')}`, m.state === 'queued' && task()?.state !== 'working' && task()?.state !== 'queued' ? '' : AT[m.state], model].filter(Boolean).join('. ')
+  const state = [m.role === 'user' && things.length && `With ${things.join(', ')}`, waits ? 'Waits until you answer the question' : m.state === 'queued' && task()?.state !== 'working' && task()?.state !== 'queued' ? '' : AT[m.state], model].filter(Boolean).join('. ')
   if ((node._state || '') !== state) {
     node.children[1]?.remove()
     if (state) node.append(h('span', { className: `state ${m.state === 'failed' ? 'bad' : ''}`, dir: 'auto' }, state))
@@ -213,6 +222,7 @@ function said(m, old) {
     body.textContent = 'Taken back from memory.'
   } }, 'Take back')))
   node._m = m
+  node._waits = waits
   return node
 }
 function steps({ list }, old) {
@@ -267,27 +277,49 @@ function status(t) {
   return [words, '']
 }
 
+const FEW = 12
+const same = (a, b) => a.m === b.m && a.r === b.r && a.waits === b.waits && a.list?.length === b.list?.length && a.list?.at(-1) === b.list?.at(-1)
+/** Whether a part may begin with it: it needs no room above, so a box around it changes nothing. Steps in a row stay together. */
+const plain = m => m.role === 'user' || m.role === 'note' || (m.role === 'agent' && /^\p{L}/u.test(m.text))
 export function draw() {
   if (!id) return
   const t = task()
   if (ran && !busy()) settled()
   ran = busy()
-  const items = []
-  if (more) items.push({ key: 'more' })
+  const top = []
+  const all = [...messages.values()]
+  const adds = above > 0
+  above = Math.max(0, above - FEW)
+  while (above && !plain(all[above])) above--
+  if (more && !above) top.push({ key: 'more' })
+  let items = []
+  let part = -1
+  const begin = m => {
+    while (m && cuts[part + 1] <= m.id) part++
+    items = []
+    top.push({ key: 'p' + cuts[part], items, apart: m && plain(m) })
+  }
   const sent = [...receipts.values()].filter(r => r.state !== 'unsent' || !busy()).sort((a, b) => a.made - b.made)
   // Those from before the messages that are shown come with these.
-  const until = at => { while (sent[0]?.made < at) { const r = sent.shift(); if (!more || r.made > [...messages.values()][0].at) items.push({ key: r.id, r }) } }
-  for (const m of messages.values()) {
+  const until = at => { while (sent[0]?.made < at) { const r = sent.shift(); if (!more || r.made > all[0].at) items.push({ key: r.id, r }) } }
+  const asks = asksOf(id)
+  let n = 0
+  for (const m of all.slice(above)) {
+    if (!(m.id >= cuts[0])) cuts.unshift(m.id)
+    if (n >= PART && part === cuts.length - 1 && plain(m)) cuts.push(m.id)
+    if (part < 0 || (cuts[part + 1] <= m.id && plain(m))) (n = 0), begin(m)
+    n++
     until(m.at)
     // What the line at the end says too is said once.
     if (m.role === 'agent' && m.state === 'cut' && m.text.trim() === t?.line.trim()) continue
-    if (m.role !== 'tool') items.push({ key: m.id, m })
+    if (m.role !== 'tool') items.push({ key: m.id, m, waits: asks.length > 0 && m.role === 'user' && /queued|waiting/.test(m.state) })
     else if (items.at(-1)?.list) items.at(-1).list.push(m)
     else items.push({ key: 's' + m.id, list: [m] })
   }
+  if (sent.length && !top.at(-1)?.items) begin()
   until(Infinity)
+  items = top
   for (const g of grants.values()) items.push({ key: 'g' + g.id, g })
-  const asks = asksOf(id)
   ask(asks[0], asks.length)
   if (asking) items.push({ key: 'ask' })
   // Its last message was refused, or goes again by itself.
@@ -301,14 +333,25 @@ export function draw() {
   }
   if (t && !held) items.push({ key: 'now' })
   if (t?.state === 'stopped' && !origin(t) && ['codex', 'claude'].includes(tool(t.engine))) items.push({ key: 'resume' })
+  if (t) items.push({ key: 'tape' })
   if (browser) items.push({ key: 'where' })
-  keyed(root, items, x => x.key, (x, old) => {
-    if (x.m) return said(x.m, old)
+  const [high, was] = adds && !stuck ? [root.scrollHeight, root.scrollTop] : []
+  const each = (x, old) => {
+    if (x.items) {
+      const node = (x.node = old || h('div', { className: 'part' }))
+      if (old?._items.length === x.items.length && x.items.every((y, i) => same(y, old._items[i]))) return old
+      keyed(node, x.items, x => x.key, each)
+      node._items = x.items
+      node.classList.toggle('close', !x.apart)
+      return node
+    }
+    if (x.m) return said(x, old)
     if (x.list) return steps(x, old)
     if (x.r) return drawReceipt(x, old)
     if (x.g) return drawGrant(x, old)
+    if (x.key === 'tape') return door(t.id, old)
     if (x.key === 'where') {
-      const node = old || h('button', { type: 'button', className: 'now place', title: 'Where agents work', onclick: () => page.screen('where') })
+      const node = old || h('button', { type: 'button', className: 'now place', title: 'Agents at work', onclick: () => page.screen('wall') })
       if (node.textContent !== browser) node.textContent = browser
       return node
     }
@@ -316,15 +359,21 @@ export function draw() {
     if (x.key === 'ask') return asking.box
     if (x.key === 'limit') return held.box
     if (x.key === 'resume') return old || h('button', { type: 'button', className: 'btn', onclick: () => call('task.resume', { id: t.id }).catch(e => tip(e.message)) }, 'Go on read-only')
-    const node = old || h('p', { className: 'now' }, h('span', { dir: 'auto' }), h('span', { className: 'do' }, h('button', { type: 'button', title: 'Alt+W', onclick: () => watchIt() }, 'Watch'), h('button', { type: 'button', title: 'Ctrl+.', onclick: stop }, 'Stop')))
+    const node = old || h('p', { className: 'now' }, h('span', { dir: 'auto' }), h('span', { className: 'do' }, h('button', { type: 'button', title: 'Alt+W', onclick: () => watchIt() }, 'See its page'), h('button', { type: 'button', title: 'Ctrl+.', onclick: stop }, 'Stop')))
     const [words, kind] = status(t)
     if (node.firstChild.textContent !== words) node.firstChild.textContent = words
     node.lastChild.hidden = !busy()
     node.lastChild.firstChild.hidden = looking
     node.className = `now ${kind}`
     return node
-  })
+  }
+  keyed(root, items, x => x.key, each)
+  // The last one grows, so it stays as it is.
+  for (const { node, apart } of top.filter(x => x.items).slice(0, -1)) if (apart && !node._apart) (node._apart = true), settle(node)
+  if (above) touch('talk')
   down()
+  // What came above him moves nothing.
+  if (high) root.scrollTop = was + root.scrollHeight - high
   if (place && loaded) {
     const node = root.querySelector(`[data-message="${CSS.escape(place.message)}"]`)
     // Where there is more room it takes fewer lines, and some of it still has to be in view.
@@ -341,7 +390,7 @@ function ask(a, n) {
   asking = null
   arrived = !!a?.hash
   if (!arrived) return
-  asking = card(a, { here: true, scroller: root, fresh: !!had, position: n > 1 ? `1 of ${n}` : '', note: had?.ask.id === a.id ? 'The question changed. Look at it again.' : '', over: r => over(a, r) })
+  asking = card(a, { here: true, scroller: root, wall: key => page.screen('wall', key), fresh: !!had, position: n > 1 ? `1 of ${n}` : '', note: had?.ask.id === a.id ? 'The question changed. Look at it again.' : '', over: r => over(a, r) })
 }
 function over(a, { stale }) {
   if (stale) S.asks.set(a.id, stale)
@@ -354,11 +403,14 @@ const toEnd = () => {
   if (arrived && asking.box.offsetHeight > root.clientHeight) asking.box.scrollIntoView({ block: 'start' })
   arrived = false
 }
+onFilled(() => id && stuck && toEnd())
 root.addEventListener('scroll', () => {
+  // The other screens scroll here too, and have no end to go to.
+  if (document.body.dataset.view !== 'talk') return
   const was = stuck
   stuck = root.scrollHeight - root.scrollTop - root.clientHeight < 40
   if (was !== stuck) down()
-  if (more && root.scrollTop < 200) earlierOnce()
+  if (more && !above && root.scrollTop < 200) earlierOnce()
 }, { passive: true })
 let fetching = false
 async function earlierOnce() {
@@ -376,7 +428,7 @@ function down() {
 /** Counts the seconds, only while something runs and he looks. */
 function tick(t) {
   clearTimeout(ticking)
-  if (t?.state === 'working' && document.visibilityState === 'visible') ticking = setTimeout(touch, seconds() - (messages.size ? [...messages.values()].findLast(m => m.role === 'user')?.at ?? t.made : t.made) < 60 ? 1000 : 20_000)
+  if (t?.state === 'working' && document.visibilityState === 'visible') ticking = setTimeout(() => touch('talk'), seconds() - (messages.size ? [...messages.values()].findLast(m => m.role === 'user')?.at ?? t.made : t.made) < 60 ? 1000 : 20_000)
 }
 /** He has seen how it ended. Not said while it works, or each step would be written down. */
 let told = 0

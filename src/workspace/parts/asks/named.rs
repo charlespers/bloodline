@@ -55,6 +55,9 @@ pub struct Named {
     pub exact: bool,
     pub attached: bool,
     pub live: bool,
+    /// He says its name, "Vanta" for app.vanta.com. That is no address, so it only counts with full access.
+    #[allow(dead_code)] // tests/through.rs takes this file alone
+    pub called: bool,
 }
 impl Named {
     pub fn add(&mut self, url: &Url, text: &str, data: &Value, current: bool) {

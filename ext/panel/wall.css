@@ -1,0 +1,53 @@
+/* Six in a row on a wide screen, two where it is a tile of 400. */
+#talk > .wall, #talk > .wall-one { max-width: none; }
+body[data-view='screen']:has(.wall, .wall-one) #talk { padding: var(--side) var(--side) 24px; }
+.wall.off .picture, .wall-one.off .view { opacity: 0.45; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(clamp(164px, 15vw, 300px), 1fr)); gap: 18px 14px; }
+.tile { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; align-content: start; min-width: 0; font-size: 13px; line-height: 1.4; }
+.tile:focus-visible { outline-offset: 3px; }
+.picture { grid-column: 1 / -1; position: relative; display: grid; place-items: center; aspect-ratio: 16 / 9; overflow: hidden; background: var(--raise); border: 1px solid var(--line); margin-bottom: 6px; }
+.tile:hover .picture { border-color: var(--edge); }
+/* The same line as at the left of everything else: amber waits for him, blue runs, red went wrong. */
+.tile:is(.working, .asking, .stuck) .picture { box-shadow: inset 0 var(--bar) var(--is); }
+.tile:is(.working, .asking, .stuck) .picture::before { content: ''; position: absolute; z-index: 1; inset: 0 0 auto; height: var(--bar); background: var(--is); }
+.tile.working { --is: var(--accent); }
+.tile.asking { --is: var(--ask); }
+.tile.stuck { --is: var(--bad); }
+.picture img { width: 100%; height: 100%; object-fit: cover; object-position: top; display: block; }
+.picture small { color: var(--dim); font-size: 12px; padding: 0 12px; text-align: center; overflow-wrap: anywhere; }
+.picture small.host { position: absolute; inset: auto auto 0 0; max-width: 100%; padding: 1px 6px; background: var(--bg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.picture small:empty { display: none; }
+.tile b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tile time { color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; }
+.tile .says { grid-column: 1 / -1; color: var(--dim); font-size: 12px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.tile.asking .says { color: var(--ask); }
+.tile.stuck .says { color: var(--bad); }
+.wall section h2 { padding: 22px 0 5px; }
+.wall section .row { margin-inline: calc(-1 * var(--side)); width: calc(100% + 2 * var(--side)); }
+
+.wall-one { display: grid; gap: 14px; }
+.wall-one figure { margin: 0; min-width: 0; }
+.view { position: relative; display: grid; place-items: center; aspect-ratio: 1280 / 713; background: var(--raise); border: 1px solid var(--line); }
+.view img { width: 100%; height: 100%; display: block; }
+.view .why { padding: 0 20px; color: var(--dim); text-align: center; }
+/* The cursor of the page itself is in the picture. */
+.view .hands { position: absolute; inset: 0; width: 100%; height: 100%; max-height: none; min-height: 0; padding: 0; opacity: 0; cursor: default; }
+.yours .view { outline: 2px solid var(--accent); }
+.wall-one figcaption { display: flex; gap: 14px; align-items: center; justify-content: space-between; padding-top: 8px; font-size: 12px; color: var(--dim); min-height: 42px; }
+.wall-one figcaption span { min-width: 0; overflow-wrap: anywhere; }
+.wall-one figcaption .btn { flex: none; font-size: 13px; }
+.wall-one .about { display: grid; gap: 14px; align-content: start; min-width: 0; }
+.wall-one .now { margin: 0; overflow-wrap: anywhere; }
+.wall-one .now.asks { color: var(--ask); }
+.wall-one .nudge { margin: 0; }
+.wall-one h2 { padding: 0 0 5px; }
+.wall-one ol { list-style: none; margin: 0; padding: 0; font-size: 13px; }
+.wall-one li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; padding: 3px 0; overflow-wrap: anywhere; }
+.wall-one li:not(:first-child) { color: var(--dim); }
+.wall-one li time { color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; }
+.acts:empty { display: none; }
+@media (min-width: 900px) {
+  .wall-one { grid-template-columns: minmax(0, 1fr) 320px; gap: 24px; }
+  /* All of the page and the button under it without scrolling. */
+  .wall-one figure { max-width: calc((100vh - 130px) * 1.795); }
+}

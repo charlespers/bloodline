@@ -7,8 +7,9 @@ use crate::paths::{self, Result};
 use crate::session::{self, Engines, Secrets, Session, Tab};
 use crate::workspace::parts::{
     asks::{self, Kind},
-    logins::{bring, check, human, lost},
-    receipts,
+    engines,
+    logins::{bring, check, human, lost, passwords, who},
+    receipts, wall,
 };
 use rquickjs::{CatchResultExt, Context, Function, Module, Runtime, Value as Js, WriteOptions, prelude::MutFn};
 use serde::{Deserialize, Serialize};
@@ -24,7 +25,8 @@ use std::time::{Duration, Instant};
 /// page.js, compiled once. Every run needs it, and parsing it took longer than all else in a short run.
 static PAGE: LazyLock<Vec<u8>> = LazyLock::new(|| {
     let context = Context::full(&Runtime::new().expect("a JavaScript engine")).expect("a JavaScript engine");
-    context.with(|ctx| Module::declare(ctx, "page.js", include_str!("page.js"))?.write(WriteOptions::default())).expect("page.js compiles")
+    let source = concat!(include_str!("browser/ready.js"), include_str!("actions.js"), include_str!("page.js"));
+    context.with(|ctx| Module::declare(ctx, "page.js", source)?.write(WriteOptions::default())).expect("page.js compiles")
 });
 
 pub struct Script {
@@ -91,6 +93,12 @@ struct Ask {
 }
 /// Of what one run logs, and of the pictures it holds.
 const MOST_TEXT: usize = 8 << 20;
+/// Ends the name of the browser a task with full access writes scripts for, as agents in a terminal do.
+pub const WIDE: &str = "~wide";
+/// Whether a task works on this page in steps only, with every request of the page held to what reading needs.
+fn stepwise(thread: &str) -> bool {
+    (thread.starts_with("task-") || thread.starts_with("routine:")) && !thread.ends_with(WIDE)
+}
 const MOST_PICTURES: usize = 64 << 20;
 const CANCELLED: &str = "This job was cancelled.";
 
@@ -189,7 +197,7 @@ fn attempt(
         s.hide_cookies();
         (browser, id, tab, reopen, s.saved.state.clone(), s.secrets.clone(), s.free())
     };
-    let task = script.thread.starts_with("task-") || script.thread.starts_with("routine:");
+    let task = stepwise(&script.thread);
     if reopen.is_some() && task {
         return Err("The task page closed. Read it again.".into());
     }
@@ -197,11 +205,11 @@ fn attempt(
     let setup = {
         let s = session.lock().unwrap();
         let login = s.saved.login.as_ref().map(|l| &l.name);
-        let guard = (login.is_some() || s.engine() == "chrome") && paths::config()?.guard;
-        if (s.temporary || login.is_some()) && guard && s.engine() == "chrome" {
+        let guard = (login.is_some() || browser.holds) && paths::config()?.guard;
+        if (s.temporary || login.is_some()) && guard && browser.holds {
             browser.draft(&tab.target)?;
         }
-        json!({ "target": tab.target, "session": tab.session, "state": state, "reopen": reopen, "blood": s.engine() == "blood", "login": login, "guard": guard, "task":task, "free": free }).to_string()
+        json!({ "target": tab.target, "session": tab.session, "state": state, "reopen": reopen, "blood": s.engine() == "blood", "firefox": s.engine()=="firefox", "login": login, "guard": guard, "task":task, "free": free }).to_string()
     };
 
     let runtime = Runtime::new().map_err(|e| e.to_string())?;
@@ -246,8 +254,11 @@ fn attempt(
                 session::url_of(&on, &target)
             }),
         )?;
-        let on = browser.clone();
-        give(&ctx, "__moving", Function::new(ctx.clone(), move |target: String| on.moving(&target)))?;
+        let requests = browser.clone();
+        give(&ctx, "__pending", Function::new(ctx.clone(), move |loader: String| requests.pending(&loader)))?;
+        let whose = script.thread.clone();
+        let step = move |n: u32, label: String, spot: String| engines::reached(&whose, n as usize, &label, &spot);
+        give(&ctx, "__step", Function::new(ctx.clone(), step))?;
         let (log, mut room) = (script.log.clone(), MOST_TEXT);
         let say = move |text: String| {
             let had = room;
@@ -285,7 +296,6 @@ fn attempt(
         made: RefCell::new(std::mem::take(made)),
         tab: RefCell::new(tab),
         finished: Arc::default(),
-        his: Arc::default(),
     };
     let answer = |id: u64, result: Result<String>| {
         let (ok, text) = match result {
@@ -296,6 +306,7 @@ fn attempt(
             let _ = ctx.globals().get::<_, Function>("__answer").and_then(|f| f.call::<_, Js>((id as f64, ok, text)));
         });
     };
+    let arrival = Arc::new(tx.clone());
     let mut timers: BTreeMap<(Instant, u64), ()> = BTreeMap::new();
     // The question under way, and the time the run had left when it was put. Waiting for the user doesn't count.
     let mut question: Option<(u64, Duration)> = None;
@@ -313,6 +324,18 @@ fn attempt(
         if !batch.is_empty() {
             for ask in batch {
                 match ask.op.as_str() {
+                    "secret" | "signIn" | "signedIn" | "guest" | "hold"
+                        if session.lock().unwrap().engine() == crate::browser::light::NAME =>
+                    {
+                        answer(ask.id, Err(crate::browser::light::PUBLIC.into()))
+                    }
+                    "landing" => {
+                        if browser.landing(&ask.a, &arrival, ask.id) {
+                            timers.insert((Instant::now() + Duration::from_secs(15), ask.id), ());
+                        } else {
+                            answer(ask.id, Ok("false".into()));
+                        }
+                    }
                     "settled" => {
                         browser.begin(&context_id, session.lock().unwrap().free());
                         answer(ask.id, Ok(String::new()));
@@ -356,8 +379,6 @@ fn attempt(
                             Ok(Event::Reply { body, .. }) => body.map(|v| v.get().to_string()),
                             _ => Err("The window closed.".into()),
                         });
-                        let his = work.his.load(Relaxed).then(|| session.lock().unwrap().now_his(&work.tab.borrow()));
-                        let result = his.unwrap_or(Ok(())).and(result);
                         *script.end.lock().unwrap() = Instant::now() + left;
                         script.asking.store(false, Relaxed);
                         answer(ask.id, result);
@@ -417,9 +438,18 @@ fn attempt(
         out.notes.push("state holds something that isn't plain data, so its changes were not kept.".into())
     }
     let tab = work.tab.borrow();
-    if let Some(what) = browser.refusal(&tab.session) {
-        if s.read_only() {
+    if let Some((what, lists)) = browser.refusal(&tab.session, &tab.target) {
+        if stepwise(&script.thread) {
+            if !lists.is_empty() {
+                out.notes.push(format!(
+                    "Held back {}, as it could change something. If a list here is empty or short, that may be why: say so, and don't call it empty.",
+                    lists.join(", ")
+                ))
+            }
+        } else if s.read_only() {
             out.notes.push(format!("Read-only: blocked {what}"))
+        } else if s.engine() == "firefox" {
+            out.notes.push(format!("Blocked {what}. Use approve for writes."))
         } else {
             out.notes.push(format!("Blocked {what}. Use Chrome and approve for writes."))
         }
@@ -484,8 +514,6 @@ struct Work<'a> {
     made: RefCell<Vec<Tab>>,
     tab: RefCell<Tab>,
     finished: Arc<AtomicBool>,
-    /// He had the page in his own hands, on a site where he may have signed in.
-    his: Arc<AtomicBool>,
 }
 #[derive(Deserialize)]
 struct Look {
@@ -531,7 +559,8 @@ impl Work<'_> {
         let target =
             if ask.b.is_empty() || !matches!(ask.op.as_str(), "hold" | "ask") { self.tab.borrow().target.clone() } else { ask.b.clone() };
         let chrome = self.session.lock().unwrap().engine() == "chrome";
-        let over = move || stopped.load(Relaxed) || cancelled.load(Relaxed) || !browser.alive() || chrome && !browser.has_page(&target);
+        let over =
+            move || stopped.load(Relaxed) || cancelled.load(Relaxed) || !browser.alive() || browser.holds && !browser.has_page(&target);
         let secrets = self.session.lock().unwrap().secrets.clone();
         let work: Box<dyn FnOnce() -> Result<Option<bool>> + Send> = if matches!(ask.op.as_str(), "ask" | "hold") {
             let q: Question = serde_json::from_str(&ask.a).map_err(|e| e.to_string())?;
@@ -551,13 +580,14 @@ impl Work<'_> {
                     (redact(&secrets, k), redact(&secrets, v))
                 })
                 .collect();
+            let pin = self.session.lock().unwrap().saved.login.as_ref().map(|l| (l.name.clone(), l.generation.clone()));
+            if pin.is_some() || ask.op == "hold" {
+                card.facts.push(("Account".into(), who::caption(&pin)?));
+            }
             if ask.op == "hold" {
                 if self.session.lock().unwrap().read_only() {
                     return Err("This session is read-only.".into());
                 }
-                let account =
-                    self.session.lock().unwrap().saved.login.as_ref().map(|l| l.name.clone()).unwrap_or_else(|| "Thread session".into());
-                card.facts.push(("Account".into(), account));
                 let (target, s) = (ask.b.clone(), ask.c.clone());
                 let log = self.script.log.clone();
                 Box::new(move || {
@@ -567,9 +597,9 @@ impl Work<'_> {
                     // A page that is moving on already can't be asked anything until it may.
                     let follow = q.point["follow"] == true;
                     let probe = receipts::undo::Probe::before(&on, &s, &target, &thread, !follow);
-                    let task = thread.starts_with("task-") || thread.starts_with("routine:");
+                    let task = stepwise(&thread);
                     let mut replies = if task && !follow { on.replies(&target) } else { vec![] };
-                    let Some(h) = on.press(&s, &target, &q.point, q.legacy)? else {
+                    let Some(h) = on.press(&s, &target, &q.point, q.legacy, None)? else {
                         // Most steps of a task send nothing, which is no news.
                         if q.point["local"] != true {
                             log.lock().unwrap().push("No write response. Check the page before repeating this step.".into());
@@ -605,7 +635,7 @@ impl Work<'_> {
                         return Err(e.message);
                     }
                     let multipart = h.mime.starts_with("multipart/form-data");
-                    let offer = if multipart { None } else { offer(&card, &h, &thread) };
+                    let offer = if multipart { None } else { offer(&card, &h, &thread, &pin) };
                     let granted = offer.as_ref().and_then(|o| asks::permitted(&asks.ws, &o["fixed"]));
                     // One field of the page has to hold the message, for his words to go in there.
                     let flat = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -665,7 +695,10 @@ impl Work<'_> {
                             (h, facts)
                         };
                         let checked = check::web(said, || over() || h.gone.load(Relaxed)).map_err(crate::workspace::Fault::from);
-                        match checked.and_then(|_| receipts::named(&asks.ws, &id, &facts, granted.is_some())) {
+                        match checked
+                            .and_then(|_| Ok(who::caption(&pin)?))
+                            .and_then(|_| receipts::named(&asks.ws, &id, &facts, granted.is_some()))
+                        {
                             Ok((receipt, tx)) => {
                                 // The durable receipt keeps listening even when the script stops waiting.
                                 let (report, status) = mpsc::channel();
@@ -778,7 +811,7 @@ impl Work<'_> {
                     return Ok(Some(false));
                 }
                 on.draft(&tab.target)?;
-                if thread.starts_with("task-") || thread.starts_with("routine:") {
+                if stepwise(&thread) {
                     on.upload(&tab.target, session::upload::File::new(&before, name, &data))?;
                 }
                 let args = json!([{"value":before},{"value":name},{"value":crate::workspace::parts::blobs::encode(&data)}]);
@@ -789,27 +822,20 @@ impl Work<'_> {
             })
         } else if ask.op == "takeOver" {
             let tab = self.tab.borrow().clone();
-            if self.session.lock().unwrap().engine() != "chrome" {
-                return Err("Takeover needs a Chrome session.".into());
-            }
             let url = session::url_of(&on, &tab.target);
             let mut q = ask::card(Kind::Takeover, "Take over this page?", &redact(&secrets, &ask.a), "Open the page");
             q.facts = vec![
                 ("Site".into(), session::origin(&url).ok_or("Open the site first.")?.into()),
-                ("Access".into(), "The agent can read what stays on the page. Do not type secrets.".into()),
+                ("Access".into(), "The agent waits. Then it sees what you leave on the page.".into()),
             ];
-            let his = self.his.clone();
+            if !matches!(self.session.lock().unwrap().engine(), "chrome" | "blood") {
+                return Err("Takeover needs a session in Chrome or Blood.".into());
+            }
             Box::new(move || {
                 if asks.ask(&thread, &job, q, None, &over) != Some(true) || over() {
                     return Ok(Some(false));
                 }
-                asks.ws.hub.live("asks", json!({"takeover":job}));
-                let result = on.take_over(&tab, || {
-                    his.fetch_or(session::others(&on, &tab), Relaxed);
-                    over()
-                });
-                asks.ws.hub.live("asks", json!({"takeover":null}));
-                result.map(Some)
+                Ok(Some(wall::lend(&asks.ws, &thread, on, tab, over)?))
             })
         } else {
             let (name, url) = (ask.a.clone(), ask.b.clone());
@@ -826,22 +852,22 @@ impl Work<'_> {
                 let card = |title: String, text: String, yes: &str| ask::card(Kind::SignIn, &title, &text, yes);
                 let site = session::origin(&url).unwrap_or(&url).to_string();
                 let text = format!("An agent needs you to sign in to {site}. A window opens for it, and the login is saved as \"{name}\".");
-                let mut from_chrome = false;
+                let mut from_chrome = None;
                 // A name he gave to an account of another kind stays his.
                 let free = login::load(&name).map_or(true, |l| l.from.is_some() && l.serves(&site));
-                if free && bring::has(&asks.ws, &url) {
-                    let text = "You are signed in there in your Chrome. Agents get a copy of that sign-in, and no window opens.";
-                    let mut q = card(format!("Let agents use your account on {site}?"), text.into(), "Use it");
+                if free && let Some(profile) = bring::offer(&url) {
+                    let text = profile.offer();
+                    let mut q = card(format!("Let agents use your account on {site}?"), text, "Use it");
                     q.choices.push(asks::Choice { key: "window".into(), label: "Sign in another way".into(), danger: false });
                     q.facts = share.iter().map(|t| ("Replace login in thread".into(), t.clone())).collect();
                     match asks.question(&thread, &job, q, None, &over).filter(|_| !over()).map(|(_, a)| a.choice).as_deref() {
-                        Some("yes") => from_chrome = true,
+                        Some("yes") => from_chrome = Some(profile),
                         Some("window") => {}
                         _ => return Ok(Some(false)),
                     }
                 }
-                let window = if from_chrome {
-                    bring::take(&asks.ws, &name, &url)?;
+                let window = if let Some(profile) = from_chrome {
+                    bring::take(&asks.ws, &name, &url, &profile)?;
                     None
                 } else {
                     let mut first = card(format!("Sign in to {name}?"), text, "Open the window");
@@ -1003,6 +1029,20 @@ impl Work<'_> {
                 Ok(String::new())
             }
             "secret" => self.secret(a, b),
+            "passwords" => {
+                let all = passwords::here(a)?;
+                // Many sites ask for the user name first, on a page of its own.
+                let (target, new) = (self.tab.borrow().target.clone(), self.signs_in());
+                let page = session::url_of(self.browser, &target);
+                if new && session::origin(&page).is_some() && session::origin(&page) == session::origin(a) && paths::sign_in(&page) {
+                    all.as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|e| e["user"].as_str())
+                        .for_each(|u| self.browser.enter(&target, &page, u))
+                }
+                Ok(all.to_string())
+            }
             other => Err(format!("unknown operation {other}")),
         }
     }
@@ -1013,10 +1053,13 @@ impl Work<'_> {
     }
     fn outline(&self, look: Look, target: &str, session: &str) -> Result<String> {
         let mut lines = Vec::new();
+        let mut stamp = None;
+        let task = crate::workspace::parts::owner(&self.script.thread) != self.script.thread;
         let page = look.frames.first().map(|f| f.1.clone()).unwrap_or_default();
         for (i, (frame, url)) in look.frames.iter().enumerate() {
             if i > 0 && (session::origin(&page).is_none() || session::origin(&page) != session::origin(url)) {
-                lines.push(format!("frame {} (use snap({{frame:'iframe'}}) to review)", session::origin(url).unwrap_or("unknown")));
+                let hint = if task { "not included" } else { "use snap({frame:'iframe'}) to review" };
+                lines.push(format!("frame {} ({hint})", session::origin(url).unwrap_or("unknown")));
                 continue;
             }
             let raw = match look.root {
@@ -1028,6 +1071,15 @@ impl Work<'_> {
                 Err(_) if i > 0 => continue,
                 r => r?,
             };
+            if look.frames.len() == 1 && look.root.is_none() {
+                stamp = Some(outline::stamp(raw.get(), look.urls.unwrap_or(true)));
+                if let Some((_, cached, _)) =
+                    self.session.lock().unwrap().outlines.get(target).filter(|(at, _, key)| *at == page && *key == stamp)
+                {
+                    lines = cached.clone();
+                    break;
+                }
+            }
             let tree: outline::Tree = serde_json::from_str(raw.get()).map_err(|e| e.to_string())?;
             let part = outline::lines(&tree, session::origin(url).unwrap_or_default(), look.urls.unwrap_or(true));
             if i == 0 {
@@ -1042,8 +1094,8 @@ impl Work<'_> {
             lines = outline::find(&lines, text)
         } else if look.root.is_none() {
             let mut s = self.session.lock().unwrap();
-            let before = s.outlines.insert(target.into(), (page.clone(), lines.clone()));
-            if let Some((_, before)) = before.filter(|(url, _)| *url == page && !look.full)
+            let before = s.outlines.insert(target.into(), (page.clone(), lines.clone(), stamp));
+            if let Some((_, before, _)) = before.filter(|(url, ..)| *url == page && !look.full)
                 && let Some(changes) = outline::diff(&before, &lines)
             {
                 if changes.is_empty() {
@@ -1058,13 +1110,26 @@ impl Work<'_> {
         if lines.is_empty() {
             return Ok(if look.find.is_some() { "No line has that text." } else { "The page has no text or controls yet." }.into());
         }
-        Ok(outline::limit(&lines, max, "Narrow it with snap({find:\"text\"}) or snap({selector:\"main\"}), or raise max."))
+        let hint = if task {
+            "Partial page. Use visible filters if allowed."
+        } else {
+            "Narrow it with snap({find:\"text\"}) or snap({selector:\"main\"}), or raise max."
+        };
+        Ok(outline::limit(&lines, max, hint))
     }
 
     fn secret(&self, name: &str, origin: &str) -> Result<String> {
         let config = paths::config()?;
-        let secret =
-            config.secrets.get(name).ok_or_else(|| format!("There is no secret \"{name}\" in {}.", paths::config_file().display()))?;
+        let Some(secret) = config.secrets.get(name) else {
+            let missing = || format!("There is no secret \"{name}\". Names for this page: await passwords().");
+            let value = passwords::fill(name, origin)?.ok_or_else(missing)?;
+            let new = self.signs_in();
+            let typed = self.typed(name, &value)?;
+            if new {
+                self.browser.enter(&self.tab.borrow().target, origin, &value)
+            }
+            return Ok(typed);
+        };
         let local =
             ["http://localhost", "http://127.0.0.1"].iter().any(|l| secret.origin == *l || secret.origin.starts_with(&format!("{l}:")));
         if secret.origin != origin || !(secret.origin.starts_with("https://") || local) {
@@ -1080,11 +1145,19 @@ impl Work<'_> {
         if value.is_empty() {
             return Err(format!("The secret \"{name}\" is empty."));
         }
+        self.typed(name, &value)
+    }
+    /// Whether nobody is signed in here yet. Where somebody is, a password confirms something, and that he is asked about.
+    fn signs_in(&self) -> bool {
+        let s = self.session.lock().unwrap();
+        !(s.saved.his || s.saved.login.is_some() || s.temporary || s.read_only())
+    }
+    fn typed(&self, name: &str, value: &str) -> Result<String> {
         // Whoever types a password is signed in as him from then on.
         let mut s = self.session.lock().unwrap();
         s.now_his(&self.tab.borrow())?;
-        s.secrets.lock().unwrap().extend(forms(&value).into_iter().map(|v| (v, name.into())));
-        Ok(value)
+        s.secrets.lock().unwrap().extend(forms(value).into_iter().map(|v| (v, name.into())));
+        Ok(value.into())
     }
 }
 fn told(tab: &Tab) -> Value {
@@ -1129,7 +1202,7 @@ fn unquote(text: &str) -> String {
     }
     String::from_utf8(v).unwrap_or_else(|_| text.into())
 }
-fn sensitive(key: &str) -> bool {
+pub(crate) fn sensitive(key: &str) -> bool {
     let k = key.to_ascii_lowercase().replace(['_', '-', ' '], "");
     // What a token is called, and what it may do, is no secret. Whole names only: "csrf_test_name" holds a code.
     let last = k.rsplit('.').next().unwrap_or_default();
@@ -1386,7 +1459,7 @@ struct Message {
     text: String,
     thread: Option<Value>,
 }
-fn offer(q: &asks::Ask, h: &crate::browser::Held, thread: &str) -> Option<Value> {
+fn offer(q: &asks::Ask, h: &crate::browser::Held, thread: &str, pin: &Option<(String, String)>) -> Option<Value> {
     let origin = session::origin(&h.url)?;
     if h.method != "POST" || !matches!(h.url.strip_prefix(origin)?, "/send" | "/api/send" | "/reply" | "/api/reply") {
         return None;
@@ -1419,7 +1492,7 @@ fn offer(q: &asks::Ask, h: &crate::browser::Held, thread: &str) -> Option<Value>
             })
             .collect();
         // Each page of a task gets a Chrome session of its own. Which sign-in it uses is the "Account" fact.
-        paths::key(&json!([crate::workspace::parts::owner(thread), h.headers, h.mime, fixed, m.to, m.thread]).to_string())
+        paths::key(&json!([crate::workspace::parts::owner(thread), h.headers, h.mime, fixed, m.to, m.thread, pin]).to_string())
     };
     Some(json!({"fixed":[key(false),key(true)],"to":to,"max":10,"except":"text"}))
 }

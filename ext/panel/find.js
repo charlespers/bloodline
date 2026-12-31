@@ -3,7 +3,7 @@ import { reading } from '../pages.js'
 import { maybe } from '../link.js'
 import { commands, page } from './commands.js'
 import { tip } from './composer.js'
-import { ago, cursor, h, line } from './dom.js'
+import { ago, cursor, h, keyed, line, steady } from './dom.js'
 import { mark, row } from './list.js'
 import { back, saved } from './sets.js'
 import { fits } from './pop.js'
@@ -24,6 +24,8 @@ export async function find({ go, start, alone = false, leave = () => {} }) {
   let found = []
   let all = []
   let open = [] // the addresses of his tabs, which aren't shown a second time as pages from before
+  const named = i => (i.names ??= `${i.title} ${i.also || ''}`.toLowerCase())
+  let hits = {} // what of `all` fits what he had typed, for the next letter
   let past = [] // from the daemon's memory of pages and chats, for the letters he typed last
   const input = h('input', { type: 'text', role: 'combobox', 'aria-expanded': 'true', 'aria-controls': 'found', 'aria-label': 'Find', placeholder: 'Tabs, tasks, projects, commands', autocomplete: 'off', dir: 'auto', spellcheck: false })
   const list = h('div', { className: 'found', id: 'found', role: 'listbox', 'aria-label': 'Found' })
@@ -52,6 +54,7 @@ export async function find({ go, start, alone = false, leave = () => {} }) {
       ...closed.filter(c => c.tab?.url && !c.tab.incognito && !c.tab.url.startsWith(chrome.runtime.getURL(''))).map((c, i) => ({ key: 'x' + c.tab.sessionId, sign: '', title: line(c.tab.title) || c.tab.url, right: 'closed', past: true, url: c.tab.url, also: c.tab.url, more: -i / 1000, run: then(() => chrome.sessions.restore(c.tab.sessionId)), beside: then(() => tabs.beside({ url: c.tab.url })) })),
     ]
     draw()
+    requestIdleCallback(() => all.forEach(named))
     for (const [p, n] of await sets) {
       if (n) all.push({ key: 's' + p.id, sign: '/', title: `Open the tabs of ${line(p.name)}`, right: `${n} tabs`, more: 1.5, run: then(() => back(p)) })
     }
@@ -99,25 +102,45 @@ export async function find({ go, start, alone = false, leave = () => {} }) {
     if (kept) i.around = kept.around
     return kept ? 0.5 : 0
   }
+  // What it does is looked up when he presses: the same row may stand for a page that was found again.
+  const rows = steady(i => [i.title, i.right, i.small || (!i.past && i.around) || '', i.sign?.call ? i.sign().className : i.sign].join('\n'), i => row({ sign: i.sign?.call ? i.sign() : i.sign, title: i.title, right: i.right, small: i.small || (!i.past && i.around), role: 'option', tabIndex: -1, onclick: e => {
+    const now = found.find(x => x.key === i.key)
+    e.shiftKey && now.beside ? now.beside() : now.run()
+  } }))
   function draw() {
     if (!mine.open) return
     const selected = moved && found[at]?.key
     const typed = input.value.trim()
-    const ranked = [...all, ...past].map(i => [((i.around = i.past ? i.around : null), typed ? fits(typed, `${i.title} ${i.also || ''}`) || within(typed, i) : 1), i]).filter(x => x[0]).sort((a, b) => b[0] + b[1].more / 10 - a[0] - a[1].more / 10)
+    // More letters never find what fewer didn't, so only that is looked at again, and the tabs, whose text comes in later.
+    const known = hits.among === all.length && hits.typed && typed.startsWith(hits.typed)
+    const same = known && typed === hits.typed
+    const pool = known ? hits.rows : all
+    const now = []
+    const rank = i => {
+      if (!i.past) i.around = null
+      const fit = typed ? (same && !i.tab && !i.past ? i.fit : fits(typed, named(i))) || within(typed, i) : 1
+      i.fit = fit
+      if (fit || i.tab) now.push(i)
+      return fit
+    }
+    const ranked = pool.filter(rank)
+    hits = { among: all.length, typed, rows: now.slice() }
+    ranked.push(...past.filter(rank))
+    ranked.sort((a, b) => b.fit + b.more / 10 - a.fit - a.more / 10)
     // The same page, open and in the past: once.
     const seen = new Set(open)
-    found = ranked.map(x => x[1]).filter(i => !(i.past && seen.has(i.url)) && seen.add(i.url)).slice(0, MOST)
+    found = ranked.filter(i => !(i.past && seen.has(i.url)) && seen.add(i.url)).slice(0, MOST)
     // The number of a job, as agents write it down.
     const [job] = typed.match(/\bj[0-9a-f]{8}\b/) || []
     if (job) found.unshift({ key: job, sign: '#', title: `Job ${job}`, right: 'what came of it', run: () => (box.close(), page.screen('where', job)) })
     if (typed) found.push({ key: '+', sign: '+', title: `New task: ${typed}`, run: () => (box.close(), start(typed)) })
     if (selected && !found.some(i => i.key === selected)) moved = false
     at = moved ? found.findIndex(i => i.key === selected) : 0
-    list.replaceChildren(...found.map((i, n) => row({ sign: typeof i.sign === 'function' ? i.sign() : i.sign, title: i.title, right: i.right, small: i.small || (!i.past && i.around), id: `f${n}`, role: 'option', tabIndex: -1, onclick: e => (e.shiftKey && i.beside ? i.beside() : i.run()) })))
+    keyed(list, found, i => i.key, rows)
     pick()
   }
   function pick() {
-    ;[...list.children].forEach((r, n) => r.setAttribute('aria-selected', String(n === at)))
+    ;[...list.children].forEach((r, n) => ((r.id = `f${n}`), r.setAttribute('aria-selected', String(n === at))))
     list.children[at]?.scrollIntoView({ block: 'nearest' })
     input.setAttribute('aria-activedescendant', `f${at}`)
   }
@@ -132,17 +155,21 @@ export async function find({ go, start, alone = false, leave = () => {} }) {
     // Chrome knows every page he opened, by name and address. The daemon knows what was in those it kept.
     const [own, kept] = await Promise.all([
       chrome.history.search({ text, startTime: 0, maxResults: 20 }).catch(() => []),
-      text.length < 3 ? null : maybe('history.search', { query: text, prefix: true, limit: 20 }).catch(() => null),
+      text.length < 3 ? null : maybe('history.search', { kinds: ['history', 'bookmark', 'snapshot', 'shelf'], query: text, prefix: true, limit: 20 }).catch(() => null),
     ])
     if (mine !== asked || !box) return
     const all = [...own, ...(kept?.hits || [])].filter(p => /^https?:/.test(p.url))
-    past = [...new Map(all.map(p => [p.url, { ...p, title: p.title || place(p.url) }])).values()].map((p, i) => ({ key: 'h' + p.url, past: true, url: p.url, sign: '', title: line(p.title), around: p.snippet && line(p.snippet), right: `before, ${place(p.url)}`, also: `${p.url} ${text}`, more: -1 - i / 1000, run: then(() => tabs.visit(p.url)), beside: then(() => tabs.beside({ url: p.url })) }))
+    const pages = new Map(all.map(p => [p.url, p]))
+    for (const p of all.filter(p => p.kind === 'shelf').reverse()) pages.set(p.url, p)
+    past = [...pages.values()].map((p, i) => ({ key: 'h' + p.url, past: true, url: p.url, sign: '', title: line(p.title || place(p.url)), around: p.snippet && line(p.snippet), right: `${p.kind === 'shelf' ? 'put away' : 'before'}, ${place(p.url)}`, also: `${p.url} ${text}`, more: -1 - i / 1000,
+      run: then(() => p.kind === 'shelf' ? chrome.runtime.sendMessage({ tide: p.id }).then(r => r.error && tip(r.error)) : tabs.visit(p.url)), beside: then(() => tabs.beside({ url: p.url })) }))
     draw()
   }
   async function shut(i) {
     if (!i?.tab) return
     await chrome.tabs.remove(i.tab.id)
     all = all.filter(x => x !== i)
+    hits = {}
     draw()
     tip(`Closed ${i.title.slice(0, 60)}.`, 'Undo', async () => {
       const [last] = await chrome.sessions.getRecentlyClosed({ maxResults: 1 })

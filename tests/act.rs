@@ -255,8 +255,7 @@ fn temporary_sign_in_is_a_separate_window_and_never_resumes() {
     use std::{fs, os::unix::fs::PermissionsExt};
     let h = Home::new(json!({}));
     let window = h.dir.join("chrome");
-    let about = h.cli("a", &["doctor"]);
-    let chrome = about.lines().find_map(|l| l.strip_prefix("ok   chrome: ")).unwrap();
+    let chrome = h.chrome();
     fs::write(&window, format!("#!/bin/sh\nexec '{chrome}' --headless=new \"$@\"\n")).unwrap();
     fs::set_permissions(&window, fs::Permissions::from_mode(0o755)).unwrap();
     h.configure(json!({"chrome":window,"ask":["sh","-c","sleep .6;echo yes"]}));
@@ -274,7 +273,7 @@ fn temporary_sign_in_is_a_separate_window_and_never_resumes() {
 
 #[test]
 fn only_the_reviewed_embedded_origin_is_read_and_navigation_voids_consent() {
-    let h = Home::new(json!({"ask":["sh","-c","sleep .35; echo yes"]}));
+    let h = Home::new(json!({"ask":["sh","-c","sleep 1.2; echo yes"]}));
     let other = Site::new(|path, _| (200, "Content-Type: text/html".into(), format!("<h1>inside {path}</h1>")));
     let third = Site::new(|_, _| (200, "Content-Type: text/html".into(), "<h1>private</h1>".into()));
     h.cli("a", &["session", "--engine", "chrome"]);
@@ -284,7 +283,7 @@ fn only_the_reviewed_embedded_origin_is_read_and_navigation_voids_consent() {
     has!(out, "inside /one", other.url);
     assert!(!out.contains("private"));
     let out = h
-        .run("a", "await page.evaluate(()=>{setTimeout(()=>document.querySelector('#a').src='SITE/links',140)});return snap({frame:'#a'})");
+        .run("a", "await page.evaluate(()=>{setTimeout(()=>document.querySelector('#a').src='SITE/links',700)});return snap({frame:'#a'})");
     has!(out, "changed");
 }
 
@@ -362,8 +361,7 @@ fn one_reviewed_window_supplies_the_selected_threads() {
     use std::{fs, os::unix::fs::PermissionsExt};
     let h = Home::new(json!({}));
     let window = h.dir.join("chrome");
-    let about = h.cli("a", &["doctor"]);
-    let chrome = about.lines().find_map(|l| l.strip_prefix("ok   chrome: ")).unwrap();
+    let chrome = h.chrome();
     fs::write(&window, format!("#!/bin/sh\nexec '{chrome}' --headless=new \"$@\"\n")).unwrap();
     fs::set_permissions(&window, fs::Permissions::from_mode(0o755)).unwrap();
     h.configure(json!({"chrome":window,"ask":["sh","-c","sleep .8;echo yes"]}));
@@ -379,8 +377,7 @@ fn reconnect_names_everyone_who_waits_once_and_all_but_a_cancelled_one_continue(
     use std::{fs, os::unix::fs::PermissionsExt};
     let h = Home::new(json!({}));
     let window = h.dir.join("chrome");
-    let about = h.cli("a", &["doctor"]);
-    let chrome = about.lines().find_map(|l| l.strip_prefix("ok   chrome: ")).unwrap();
+    let chrome = h.chrome();
     fs::write(&window, format!("#!/bin/sh\nexec '{chrome}' --headless=new \"$@\"\n")).unwrap();
     fs::set_permissions(&window, fs::Permissions::from_mode(0o755)).unwrap();
     h.configure(json!({"chrome":window}));

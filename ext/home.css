@@ -1,0 +1,46 @@
+/* The first page of his browser. Colours, rows, cards and answers are those of task.css. Here is only where they stand. */
+body { display: block; }
+#all { height: 100%; overflow-y: auto; scrollbar-gutter: stable; }
+/* Not seen before the lists are there, a few milliseconds later. The cursor is in the line all the same. */
+.soon { opacity: 0; }
+#page { --side: 14px; max-width: 700px; margin: 0 auto; padding: clamp(48px, 11vh, 110px) 20px 60px; }
+#ask { position: relative; border: 1px solid var(--edge); }
+#ask:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+#line { min-height: 0; padding: 11px var(--side); font-size: 16px; line-height: 24px; max-height: 40vh; }
+/* In the empty space above, so that it moves nothing when it comes. */
+#off { position: absolute; bottom: 100%; inset-inline: 0; border: 0; padding: 0 var(--side) 7px; }
+#ways { padding-top: 6px; }
+#lists { display: grid; column-gap: 48px; align-items: start; }
+#lists h2 { padding-top: 26px; }
+#lists h2 button { margin-inline-start: auto; }
+#lists .column:empty { display: none; }
+#lists .row { content-visibility: visible; padding-block: 7px; }
+.row.open small { display: none; }
+.row.open b { white-space: normal; font-weight: 650; }
+/* The question says itself what it asks. Above it stands who asks, which it doesn't have to say again. */
+.item:has(.card) > .row b, .inside .card .from { display: none; }
+.item:has(.card) > .row small { display: block; grid-area: 1 / 1; }
+.item { position: relative; }
+/* Takes the place of the time while he points at the row. */
+.away { position: absolute; top: 0; inset-inline-end: 0; padding: 7px var(--side); font-size: 15px; line-height: 19px; color: var(--dim); opacity: 0; }
+.away:hover { color: var(--fg); }
+.item:is(:hover, :focus-within) > .away { opacity: 1; }
+.item:has(> .away):is(:hover, :focus-within) > .row time { visibility: hidden; }
+/* What is read or answered in place. */
+.inside { position: relative; padding: 2px var(--side) 16px; font-size: 14px; line-height: 1.55; }
+.inside .said { max-width: 74ch; margin: 0 0 12px; }
+.inside .btn { text-decoration: none; color: inherit; }
+.inside > .card { margin: 0; }
+.inside .card::before { inset-inline-start: calc(-1 * var(--side)); }
+.inside .card h3 { font-size: 15px; }
+.more-rows { color: var(--dim); padding: 6px var(--side); }
+.more-rows:hover { color: var(--fg); }
+#said { position: fixed; inset-inline: 0; bottom: 20px; width: fit-content; max-width: min(520px, calc(100% - 40px)); margin: 0 auto; background: var(--fg); color: var(--bg); padding: 7px 12px; }
+#said:empty { display: none; }
+#said button { text-decoration: underline; margin-inline-start: 14px; }
+.calm-line { color: var(--dim); padding: 22px var(--side); margin: 0; max-width: 60ch; }
+@media (min-width: 1080px) {
+  #page { max-width: 1080px; }
+  #lists { grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); }
+}
+@media (max-width: 420px) { #page { padding-inline: 6px; } }

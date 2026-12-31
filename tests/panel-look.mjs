@@ -63,7 +63,7 @@ test('KEYS a sentence typed without a click does nothing, wherever he is, and la
     ['the routines', '?screen=routines', '#talk .row'],
     ['one routine', '?screen=routines&of=r1', '.acts .btn', false],
     ['the limits', '?screen=limits', '#talk', false], ['memory', '?screen=memory', '#talk', false], ['history', '?screen=history', '#talk', false], ['skills', '?screen=skills', '#talk', false], ['safety', '?screen=safety', '#talk', false],
-    ['set-up', '?screen=setup', '#talk', false], ['where agents work', '?screen=where', '#talk', false], ['another machine', '?screen=far', '#talk', false], ['projects', '?screen=project', '#talk', false],
+    ['set-up', '?screen=setup', '#talk', false], ['agents at work', '?screen=wall', '#talk', false], ['another machine', '?screen=far', '#talk', false], ['projects', '?screen=project', '#talk', false],
     ['what leaves', '?screen=leaving', '#talk', false], ['branches', '?screen=branches', '#talk', false], ['lending', '?screen=lend', '#talk', false],
   ]) {
     const p = await c.open('task.html' + path, [380, 740])

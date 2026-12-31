@@ -1,0 +1,6 @@
+{
+  "uuid": "bloodline@bloodline.io",
+  "name": "Bloodline",
+  "description": "The panel beside your windows",
+  "shell-version": ["46", "47", "48", "49", "50", "51"]
+}

@@ -376,6 +376,8 @@ for line in sys.stdin:
     has!(card["facts"].to_string(), "goes below 80", "Price: 99.00 EUR");
     let low = card["source"].as_str().unwrap().strip_prefix("routine:").unwrap().to_owned();
     f.ok("ask.answer", json!({"id":card["id"],"hash":card["hash"],"choice":"yes"}));
+    // As with the first watch, let the routine see the answer before advancing the clock.
+    f.until("routine.list", json!({}), |v| v.as_array().is_some_and(|a| a.iter().any(|r| r["id"] == low && r["enabled"] == true)));
     for (n, now, told) in [(6, 89, 0), (7, 79, 1), (8, 75, 1)] {
         price.store(now, Ordering::SeqCst);
         set_clock(start + n * 900);

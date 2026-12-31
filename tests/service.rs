@@ -66,7 +66,7 @@ fn an_agent_outlives_the_daemon() {
     c.send("tools/call", json!({ "name": "run", "arguments": { "code": "await sleep(60000)" }, "_meta": { "threadId": "u" } }));
     pause(300);
     let pid = h.status()["pid"].to_string();
-    pause(1500); // saved a second after a job
+    pause(4000); // saved a second after a job, later on a busy machine
     Command::new("kill").args(["-9", &pid]).status().unwrap();
     has!(c.next().to_string(), "The bloodline daemon stopped. Try again.");
     has!(c.run("page.url()", "t")["content"][0]["text"].as_str().unwrap(), "/kept\nNote: This tab was reopened");

@@ -366,6 +366,18 @@ fn pack_long(index: usize, body: &str, query: &str, budget: usize) -> (String, V
     (out, sections, merge_ranges(shown))
 }
 
+/// A text that came with a page the task has read, such as what is said in its video. A long one is read in parts, as attachments are.
+pub fn found(scope: &tools::Scope, label: &str, source: &str, body: String, query: &str) -> String {
+    let mut list = scope.attachments.lock().unwrap();
+    let index = 1 + list.iter().map(|a| a.index).max().unwrap_or(0);
+    let total_bytes = body.len();
+    let (text, sections, shown) =
+        if total_bytes > ITEM { pack_long(index, &body, query, ITEM - 256) } else { (body.clone(), vec![], vec![(0, total_bytes)]) };
+    let backing = Backing::Inline(body);
+    list.push(Attachment { index, label: label.into(), source: source.into(), backing, total_bytes, sections, shown });
+    tools::mark(source, &text)
+}
+
 pub fn read_more(ws: &Workspace, scope: &tools::Scope, input: &Value) -> Result<String> {
     let index = input["attachment"].as_u64().filter(|&n| n >= 1).ok_or("Give an attachment number (1 or higher).")? as usize;
     let mut list = scope.attachments.lock().unwrap();

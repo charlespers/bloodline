@@ -57,6 +57,11 @@ impl Desk {
             .env("HOME", self.root.join("home"))
             .env("XDG_CONFIG_HOME", self.root.join("home/.config"))
             .env("XDG_RUNTIME_DIR", self.root.join("run"))
+            // Not the desktop of whoever runs the tests.
+            .env("XDG_CURRENT_DESKTOP", "Hyprland")
+            .env_remove("XDG_SESSION_TYPE")
+            .env_remove("SWAYSOCK")
+            .env_remove("NIRI_SOCKET")
             .env(
                 "PATH",
                 format!("{}:{}:{}/.local/bin", self.root.join("bin").display(), env::var("PATH").unwrap(), env::var("HOME").unwrap()),
@@ -241,14 +246,16 @@ fn hyprland_can_read_our_file() {
     d.good(&["setup", "--yes"]);
     // Hyprland as our file sees it: what it asks for is written down, and a move is done.
     let script = r#"
-        local on, later, keys, rules, space = {}, {}, {}, {}, { id = 3, name = "3", monitor = { x = 0, y = 0, width = 1920, height = 1200, scale = 1, reserved = { top = 26, right = 0, bottom = 0, left = 0 } } }
+        local on, later, keys, rules, space = {}, {}, {}, {}, { id = 3, name = "3", monitor = { x = 0, y = 0, id = 0, name = "big", width = 1920, height = 1200, scale = 1, reserved = { top = 26, right = 0, bottom = 0, left = 0 } } }
         local windows, ran = {}, nil
         local function find(name) for _, w in ipairs(windows) do if "address:" .. w.address == name then return w end end end
         local act = {
           move = function(o) return function() local w = find(o.window)
             if o.workspace == 3 then w.workspace = space elseif o.workspace then w.workspace = { id = -98, name = o.workspace, special = true } else w.at = { x = o.x, y = o.y } end end end,
           resize = function(o) return function() find(o.window).size = { x = o.x, y = o.y } end end,
+          float = function(o) return function() find(o.window).floating = true end end,
           fullscreen = function(o) return function() assert(o.action == "unset"); find(o.window).fullscreen = 0 end end,
+          close = function(o) return function() for i, w in ipairs(windows) do if w == find(o.window) then table.remove(windows, i) break end end end end,
         }
         hl = {
           on = function(event, f) local had = on[event]; on[event] = function(...) if had then had(...) end; f(...) end end, timer = function(f) table.insert(later, f) end, dispatch = function(f) f() end,
@@ -261,7 +268,8 @@ fn hyprland_can_read_our_file() {
             toggle = function(o) return function() local w = find(o.window); w.group = { locked = false, members = { w } }
               w.group.add = function(g, new) assert(not g.locked); new.group = g; table.insert(g.members, new) end end end,
             lock = function(o) return function() local g = find(o.window).group; g.locked = not g.locked end end,
-          }, window = act, focus = function(o) return function() for _, w in ipairs(windows) do w.focus_history_id = w.focus_history_id + 1 end; find(o.window).focus_history_id = 0 end end },
+          }, window = act, focus = function(o) return function() for _, w in ipairs(windows) do w.focus_history_id = w.focus_history_id + 1 end; find(o.window).focus_history_id = 0 end end,
+            send_shortcut = function(o) return function() assert(find(o.window).focus_history_id == 0); sent = o.mods .. o.key end end },
         }
         o = { bind = function(k, d, f) print(k, d); keys[k] = f end, window = function(m, r) print(m, r.float) end }
         dofile(arg[1])
@@ -269,18 +277,21 @@ fn hyprland_can_read_our_file() {
         wait()
         keys["SUPER + B"]()
         print("ran " .. ran)
-        local his = { address = "1", class = "foot", title = "", workspace = space, focus_history_id = 0, fullscreen = 2, floating = false }
-        local panel = { address = "2", class = "chrome-" .. arg[2] .. "__task.html-Default", title = "Tasks", workspace = { id = -98, name = "special:bloodline", special = true }, focus_history_id = 1, fullscreen = 0, floating = true }
-        windows = { his, panel }
+        local his = { address = "1", class = "foot", title = "", workspace = space, focus_history_id = 0, fullscreen = 2, floating = false, at = { x = 0, y = 0 }, size = { x = 1920, y = 1200 } }
+        local panel = { address = "2", class = "chrome-" .. arg[2] .. "__task.html-Default", title = "Tasks", workspace = { id = -98, name = "special:bloodline", special = true }, focus_history_id = 1, fullscreen = 0, floating = true, at = { x = 0, y = 0 }, size = { x = 480, y = 720 } }
+        local loose = { address = "3", class = "mail", title = "", workspace = space, focus_history_id = 2, fullscreen = 0, floating = true, at = { x = 900, y = 100 }, size = { x = 900, y = 600 } }
+        windows = { his, panel, loose }
         local function side(what)
           wait()
           local rule = rules[#rules]
+          print(what .. " beside", loose.at.x, loose.size.x)
           print(what, panel.workspace.name, panel.at.x, panel.at.y, panel.size.x, panel.size.y, rule.workspace, rule.gaps_out.right, rule.off and "off" or "on")
         end
         keys["SUPER + B"](); side("shown")
         assert(his.fullscreen == 0 and panel.focus_history_id == 0)
         keys["SUPER + LEFT"](); assert(his.focus_history_id == 0)
         panel.size.x = 400
+        keys["mouse:273"](); side("dragged")
         hl.dispatch(hl.dsp.focus({ window = "address:2" }))
         keys["SUPER + B"](); side("away"); assert(his.focus_history_id == 0)
         on["workspace.special_active"]({ name = "special:bloodline" }); side("asked")
@@ -295,17 +306,147 @@ fn hyprland_can_read_our_file() {
         local second, third = link("12"), link("13")
         assert(first.group == second.group and second.group == third.group and #first.group.members == 3 and first.group.locked)
         assert(third.focus_history_id == 0 and not his.group and not panel.group)
-        assert(not link("14", { id = 4, name = "4" }).group)"#;
+        assert(not link("14", { id = 4, name = "4" }).group)
+        space.monitor.name, space.monitor.width, space.monitor.height = "small", 1280, 800
+        on["monitor.layout_changed"](); side("small")
+        -- Chrome passes its keys on only in windows with tabs. The third link has the keyboard.
+        keys["ALT + B"](); wait(); assert(panel.workspace.special)
+        keys["ALT + B"](); wait(); assert(panel.workspace == space and panel.focus_history_id == 0)
+        keys["ALT + B"](); wait(); assert(panel.workspace.special and third.focus_history_id == 0)
+        keys["ALT + K"](); wait(); assert(panel.workspace == space and sent == "CTRLK")
+        keys["ALT + B"](); wait(); hl.dispatch(hl.dsp.focus({ window = "address:1" })); sent = nil
+        keys["ALT + B"](); keys["ALT + K"](); wait(); assert(panel.workspace.special and not sent)
+        -- An update left an empty tab in the hidden window: it goes, and the new window has the keyboard.
+        panel.title, ran = "New Tab", nil
+        keys["SUPER + B"](); wait(); assert(ran and not find("address:2"))
+        local new = { address = "5", class = panel.class, title = "", workspace = space, focus_history_id = 9, fullscreen = 0, floating = true }
+        table.insert(windows, new); on["window.open"](new); wait(); assert(new.focus_history_id == 0)"#;
     fs::write(d.root.join("try.lua"), script).unwrap();
     let out = Command::new(lua).arg(d.root.join("try.lua")).arg(d.config("hypr/bloodline.lua")).arg(d.id()).output().unwrap();
     let said = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
     let id = d.id();
     has!(said, format!("^chrome-{id}__.*$\ttrue"), "SUPER + B\tBloodline");
     has!(said, format!("ran {} open", env!("CARGO_BIN_EXE_bloodline")));
-    has!(said, "shown\t3\t1428\t38\t480\t1150\tr[3-3]\t504\ton", "away\tspecial:bloodline\t1428\t38\t400\t1150\tr[3-3]\t504\toff");
     assert!(out.status.success(), "{said}");
+    has!(
+        said,
+        "shown\t3\t1428\t38\t480\t1150\tr[3-3]\t504\ton",
+        "dragged\t3\t1508\t38\t400\t1150\tr[3-3]\t424\ton",
+        "away\tspecial:bloodline\t1508\t38\t400\t1150\tr[3-3]\t424\toff"
+    );
+    has!(said, "shown beside\t514\t900", "dragged beside\t594\t900", "away beside\t900\t900");
+    has!(said, "small\t3\t908\t38\t360\t750\tr[3-3]\t384\ton");
     has!(said, format!("^chrome-{id}__little\\.html.*$\tfalse"));
     has!(said, "asked\t3\t1508\t38\t400\t1150\tr[3-3]\t424\ton");
+}
+
+#[test]
+fn a_file_of_ours_that_was_cut_off_stops_nothing() {
+    let Some(lua) = ["lua", "lua5.4", "luajit"].iter().find(|l| Command::new(l).arg("-v").output().is_ok()) else { return };
+    let d = Desk::new();
+    d.good(&["setup", "--yes"]);
+    // His file goes on after our line, however much of ours is there. What is missing of Hyprland is an error too.
+    let script = r#"
+        local whole = io.open(arg[1]):read("a")
+        local cut = arg[1] .. ".cut"
+        for length = 0, #whole, 7 do
+          local file = io.open(cut, "w") file:write(whole:sub(1, length)) file:close()
+          pcall(dofile, cut)
+        end
+        print("his settings go on")"#;
+    fs::write(d.root.join("cut.lua"), script).unwrap();
+    let out = Command::new("timeout").arg("20").arg(lua).arg(d.root.join("cut.lua")).arg(d.config("hypr/bloodline.lua")).output().unwrap();
+    has!(String::from_utf8([out.stdout, out.stderr].concat()).unwrap(), "his settings go on");
+}
+
+/// A machine with another desktop, and what is his on it.
+fn other(desktop: &str) -> (Desk, Vec<(&'static str, &'static str)>) {
+    let d = Desk::new();
+    fs::remove_dir_all(d.config("hypr")).unwrap();
+    fs::remove_dir_all(d.config("omarchy")).unwrap();
+    d.program("niri", "case $1 in --version) echo 'niri 26.12 (v26.12)';; validate) ! grep -q MISTAKE \"$BLOODLINE_ROOT/run/bloodline.kdl\" \"$3\" 2>/dev/null;; esac");
+    d.program("sway", "grep -q MISTAKE \"$(dirname \"$3\")\"/* && echo 'Error(s) loading config!'; exit 0");
+    d.program("swaymsg", "echo \"$@\" >> \"$BLOODLINE_ROOT/hyprctl\"");
+    d.program("kwin_wayland", "echo 'kwin 6.8.4'");
+    d.program("kbuildsycoca6", "exit 0");
+    d.program("gsettings", "f=\"$XDG_CONFIG_HOME/enabled\"; case $1 in get) cat \"$f\";; set) echo \"$4\" > \"$f\";; *) echo \"x toggle-overview ['<Super>b']\";; esac");
+    d.program("gdbus", "exit 1");
+    d.program("busctl", "echo 'as 4 \"bloodline-panel.desktop\"'");
+    let his = match desktop {
+        "sway" => vec![("sway/config", "set $mod Mod4\nbindsym $mod+b splith\nbindsym $mod+Shift+y exec x")],
+        "niri" => vec![("niri/config.kdl", "binds {\n    Mod+B { spawn \"x\"; }\n}\n")],
+        "GNOME" => vec![("enabled", "['his@own']\n")],
+        _ => vec![("kglobalshortcutsrc", "[kwin]\nx=Meta+Y,Meta+Y,His own\n")],
+    };
+    for (name, text) in &his {
+        fs::create_dir_all(d.config(name).parent().unwrap()).unwrap();
+        fs::write(d.config(name), text).unwrap()
+    }
+    (d, his)
+}
+fn on(d: &Desk, desktop: &str, args: &[&str]) -> String {
+    let out = d.command(args).env("XDG_CURRENT_DESKTOP", desktop).stdin(Stdio::null()).output().unwrap();
+    String::from_utf8([out.stdout, out.stderr].concat()).unwrap()
+}
+#[test]
+fn each_desktop_gets_a_free_key_and_is_as_before_when_it_is_taken_back() {
+    for (desktop, key, file) in [
+        ("sway", "Super+Y", "home/.config/sway/bloodline.conf"),
+        ("niri", "Super+Y", "run/bloodline.kdl"),
+        ("KDE", "Super+U", "home/.local/share/applications/bloodline-panel.desktop"),
+        ("GNOME", "Super+Y", "home/.local/share/gnome-shell/extensions/bloodline@bloodline.io/extension.js"),
+    ] {
+        let (d, _) = other(desktop);
+        let before = d.files();
+        has!(on(&d, desktop, &["setup", "--plan"]), key, "Nothing was changed");
+        assert_eq!(d.files(), before, "{desktop}: a plan changes nothing");
+        let said = on(&d, desktop, &["setup", "--yes"]);
+        has!(said, "Did key.", if desktop == "GNOME" { "Sign out and in once" } else { "shows the panel at the side" });
+        let after = d.files();
+        let ours = String::from_utf8(after[&d.root.join(file).display().to_string()].clone()).unwrap();
+        has!(ours, env!("CARGO_BIN_EXE_bloodline"));
+        assert!(desktop == "KDE" || ours.contains(&d.id()));
+        assert!(!["PROGRAM", "KEPT_AT", "ROOM", "chrome-ID", "+KEY", ">KEY"].iter().any(|left| ours.contains(left)), "{desktop}: {ours}");
+        has!(on(&d, desktop, &["setup", "--yes"]), "Everything is in place");
+        assert_eq!(d.files(), after, "{desktop}: twice is once");
+        // Also from another desktop than the one it was done on.
+        has!(on(&d, "Hyprland", &["setup", "--remove"]), "Took back key.");
+        let mut left = d.files();
+        left.retain(|name, _| !name.contains("bloodline-dock"));
+        assert_eq!(left, before, "{desktop}");
+    }
+}
+#[test]
+fn settings_that_the_desktop_can_no_longer_read_are_put_back_at_once() {
+    for (desktop, file) in [("sway", "sway/bloodline.conf"), ("niri", "../../run/bloodline.kdl")] {
+        let (d, his) = other(desktop);
+        // The program stands in the file, and this one makes the file one that the desktop refuses.
+        let program = d.root.join("MISTAKE");
+        fs::copy(env!("CARGO_BIN_EXE_bloodline"), &program).unwrap();
+        let out = Command::new(&program)
+            .args(["setup", "--yes"])
+            .env_clear()
+            .envs(d.command(&[]).get_envs().filter_map(|(k, v)| Some((k, v?))))
+            .env("XDG_CURRENT_DESKTOP", desktop)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        has!(String::from_utf8([out.stdout, out.stderr].concat()).unwrap(), "Could not do key", "they are as they were");
+        assert_eq!(fs::read_to_string(d.config(his[0].0)).unwrap(), his[0].1, "{desktop}");
+        assert!(!d.config(file).exists(), "{desktop}");
+    }
+}
+#[test]
+fn a_desktop_that_can_not_do_it_is_told_so_and_nothing_is_written() {
+    let (d, _) = other("XFCE");
+    let said = on(&d, "XFCE", &["setup", "--yes"]);
+    has!(said, "This desktop has no way to keep a place for the panel. It opens at the side of Chrome, with Alt+B there.");
+    d.program("niri", "echo 'niri 25.11 (v25.11)'");
+    fs::create_dir_all(d.config("niri")).unwrap();
+    fs::write(d.config("niri/config.kdl"), "").unwrap();
+    has!(on(&d, "niri", &["setup", "--plan"]), "It needs niri 26.04 or newer.");
+    d.program("kwin_wayland", "echo 'kwin 5.27.11'");
+    has!(on(&d, "KDE", &["setup", "--plan"]), "It needs Plasma 6.");
 }
 
 struct Bar(std::process::Child, BufReader<std::process::ChildStdout>);
@@ -905,6 +1046,75 @@ fn removal_keeps_his_edits_and_files_beside_ours() {
 }
 
 #[test]
+fn the_launcher_gets_our_lines_and_loses_only_them() {
+    let d = Desk::new();
+    d.program("omarchy-menu-select", "exit 1");
+    let file = d.config("omarchy/extensions/omarchy-menu.jsonc");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    // His last entry has no comma after it, and he has one that begins like ours.
+    let his =
+        "// mine\n{\n  // notes\n  \"bloodline.mine\": {\"label\":\"Mine\",\"action\":\"x\"},\n  \"notes\": {\"label\":\"Notes\"}\n}\n";
+    fs::write(&file, his).unwrap();
+    d.good(&["setup", "--yes"]);
+    let now = fs::read_to_string(&file).unwrap();
+    // As Omarchy reads it: without the lines that are comments.
+    let text: String = now.lines().filter(|l| !l.trim().starts_with("//")).collect();
+    let menu: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(menu["bloodline.tabs"]["action"], format!("'{}' launcher tabs", env!("CARGO_BIN_EXE_bloodline")));
+    assert_eq!((menu["notes"]["label"].as_str(), menu["bloodline.mine"]["label"].as_str()), (Some("Notes"), Some("Mine")));
+    d.good(&["setup", "--yes"]);
+    assert_eq!(fs::read_to_string(&file).unwrap(), now, "twice is once");
+    d.good(&["setup", "--remove"]);
+    assert_eq!(fs::read_to_string(&file).unwrap(), his);
+    // One that can't be read as ours is left alone, and he is told.
+    fs::write(&file, "{ \"notes\": {} }\n").unwrap();
+    has!(d.run(&["setup", "--yes"]).0, "Could not do menu", "so nothing was changed");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "{ \"notes\": {} }\n");
+}
+#[test]
+fn a_tab_picked_in_the_launcher_opens_in_the_chrome_it_came_from() {
+    let d = Desk::new();
+    d.good(&["setup", "--yes"]);
+    // Two Chromes, each with a tab. The second also has one of the same name and address as the first.
+    let mut chromes = ["one", "two"].map(|name| {
+        let mut page = Panel::new(&d);
+        page.ask("watch", json!({ "scopes": ["launcher"] }));
+        (name, page)
+    });
+    d.program("omarchy-menu-select", "cat > \"$BLOODLINE_ROOT/rows\"; printf 'Bo writes\\tmail.test/2\\n'");
+    let run = d.command(&["launcher", "tabs"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    for (name, page) in &mut chromes {
+        let asked = loop {
+            let got = page.next();
+            if got["scope"] == "launcher" {
+                break got["live"].clone();
+            }
+        };
+        assert_eq!((asked["want"].as_str(), asked["to"].is_null()), (Some("tabs"), true));
+        let shared = json!({ "key": 1, "title": "News", "url": "https://news.test/" });
+        // A title can't make a second row, or a mark of its own.
+        let own = json!({ "key": 7, "title": "Bo\twrites\n", "url": "https://mail.test/2" });
+        let got = if *name == "one" { json!([shared]) } else { json!([shared, own]) };
+        page.send("launcher.here", json!({ "id": asked["id"], "from": name, "got": got }));
+    }
+    // Everyone hears it, and it is for the second.
+    for (name, page) in &mut chromes {
+        let told = loop {
+            let got = page.next();
+            if got["live"]["want"] == "tab" {
+                break got["live"].clone();
+            }
+        };
+        assert_eq!((told["to"].as_str(), told["arg"].as_i64()), (Some("two"), Some(7)));
+        if *name == "two" {
+            page.send("launcher.here", json!({ "id": told["id"], "from": "two" }));
+        }
+    }
+    let out = run.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(fs::read_to_string(d.root.join("rows")).unwrap(), "󰖟\tNews\tnews.test\n󰖟\tBo writes\tmail.test/2");
+}
+#[test]
 fn interrupted_update_never_goes_backwards_or_points_at_an_old_package() {
     let d = Desk::new();
     d.good(&["setup", "--yes"]);
@@ -1042,10 +1252,10 @@ fn no_notification_on_recovery_until_unlock() {
 fn setup_reports_the_live_binding_not_the_text_it_wrote() {
     let d = Desk::new();
     let first = d.good(&["setup", "--yes"]);
-    has!(first, "did not confirm the key", "Alt+B", "Alt+K", "bloodline open");
-    assert!(!first.contains("Press Super+B"));
+    has!(first, "Hyprland doesn't know the key", "Alt+B", "Alt+K", "bloodline open");
+    assert!(!first.contains("Super+B shows"));
     fs::write(d.root.join("binds"), json!([{"description":"Bloodline","key":"Y","modmask":64}]).to_string()).unwrap();
-    has!(d.good(&["setup", "--yes"]), "Press Super+Y");
+    has!(d.good(&["setup", "--yes"]), "Super+Y shows the panel");
 }
 
 #[test]

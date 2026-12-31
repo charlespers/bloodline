@@ -90,24 +90,29 @@ pub fn start(ws: Arc<Workspace>) {
 
 /// Files that change, told by the kernel.
 #[cfg(target_os = "linux")]
-struct Watch(fs::File);
+struct Watch(Option<fs::File>);
 #[cfg(target_os = "linux")]
 impl Watch {
     fn new() -> Watch {
         use std::os::fd::FromRawFd;
         let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
-        assert!(fd >= 0, "inotify");
-        Watch(unsafe { fs::File::from_raw_fd(fd) })
+        // All programs of one user share 128 of these, and editors and agents take many. Without one it looks twice a minute.
+        Watch((fd >= 0).then(|| unsafe { fs::File::from_raw_fd(fd) }))
     }
     fn add(&self, dir: &Path) {
         use std::os::{fd::AsRawFd, unix::ffi::OsStrExt};
+        let Some(file) = &self.0 else { return };
         let Ok(path) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else { return };
         let what = libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO | libc::IN_CREATE | libc::IN_ONLYDIR;
-        unsafe { libc::inotify_add_watch(self.0.as_raw_fd(), path.as_ptr(), what) };
+        unsafe { libc::inotify_add_watch(file.as_raw_fd(), path.as_ptr(), what) };
     }
     /// Until something changed.
     fn wait(&self) -> bool {
-        (&self.0).read(&mut [0; 4096]).is_ok_and(|n| n > 0)
+        let Some(mut file) = self.0.as_ref() else {
+            thread::sleep(Duration::from_secs(30));
+            return true;
+        };
+        file.read(&mut [0; 4096]).is_ok_and(|n| n > 0)
     }
 }
 
@@ -153,7 +158,7 @@ pub(crate) fn instance() -> Option<(PathBuf, UnixStream)> {
 }
 /// False when there is no such window, or no Hyprland.
 pub fn front(title: &str) -> bool {
-    focus(|w| w["class"] == "google-chrome" && w["title"].as_str().is_some_and(|t| t.starts_with(title)))
+    focus(|w| w["class"].as_str().is_some_and(super::kin::window) && w["title"].as_str().is_some_and(|t| t.starts_with(title)))
 }
 /// The window of the first of these processes that has one.
 pub fn front_of(pids: &[i32]) -> bool {

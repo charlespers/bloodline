@@ -4,7 +4,6 @@ import { page } from './commands.js'
 import { tip } from './composer.js'
 import { ago, h, line } from './dom.js'
 import * as drafts from './drafts.js'
-import * as look from './look.js'
 import { S, asksFrom, APPS } from './state.js'
 import { visit } from './tabs.js'
 
@@ -35,13 +34,6 @@ export async function show(id) {
 export function open(root, id, screen) {
   const place = 'nudge:' + id
   const box = h('section', { className: 'card other', tabIndex: -1 })
-  const picture = h('div')
-  let looking = false
-  const watch = () => {
-    looking = !looking
-    if (looking) look.open(picture, { thread: id }, watch)
-    else look.end()
-  }
   let drawn = ''
   let field = null
   const act = async (action, text) => {
@@ -88,18 +80,17 @@ export function open(root, id, screen) {
         (steers || terminal(id)) && h('button', { type: 'button', className: `btn ${ask ? '' : 'go'}`, onclick: () => show(id) }, steers ? 'Open in T3 Code' : 'Show its terminal'),
         page.panel && (steers || terminal(id)) && h('button', { type: 'button', className: 'btn', onclick: () => page.share(id) }, 'Send this page'),
         steers && going && h('button', { type: 'button', className: 'btn', onclick: () => act('stop') }, 'Stop it'),
-        going && h('button', { type: 'button', className: 'btn', onclick: watch }, 'Its browser')),
+        going && h('button', { type: 'button', className: 'btn', onclick: () => page.screen('wall', id.slice(id.indexOf(':') + 1)) }, 'Its browser')),
       steers ? h('p', { className: 'nudge' }, field, h('button', { type: 'button', className: 'btn', onclick: () => act('nudge', field.value.trim() || field.placeholder) }, 'Nudge'))
         : h('p', { className: 'now' }, terminal(id) ? 'It runs in a terminal, so stop it or write to it there.' : 'It takes nothing from here. Stop it or write to it in its own app.'),
     ].filter(Boolean))
     if (had) field.focus()
   }
-  root.replaceChildren(box, picture)
+  root.replaceChildren(box)
   draw()
   ;(field?.isConnected ? field : box).focus({ preventScroll: true })
   return {
     draw,
-    end: look.end,
     field: () => (field?.isConnected ? field : null),
   }
 }

@@ -227,20 +227,7 @@ pub fn profiles(_: &Arc<Workspace>, caller: Caller, _: Value) -> Reply {
     if caller != Caller::Front {
         return Err(Fault::new("forbidden", "Only you can import Chrome history."));
     }
-    let config = std::env::var_os("XDG_CONFIG_HOME").map_or_else(|| paths::home().join(".config"), Into::into);
-    let mut found = vec![];
-    for (folder, app) in [("google-chrome", "Chrome"), ("chromium", "Chromium"), ("BraveSoftware/Brave-Browser", "Brave")] {
-        let dir = config.join(folder);
-        let state: Value = fs::read(dir.join("Local State")).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
-        for (name, info) in state["profile"]["info_cache"].as_object().into_iter().flatten() {
-            let path = dir.join(name);
-            if let Ok(used) = path.join("History").metadata().and_then(|m| m.modified()) {
-                found.push((used, json!({"path":path,"name":info["name"].as_str().unwrap_or(name),"app":app})));
-            }
-        }
-    }
-    found.sort_by_key(|(used, _)| std::cmp::Reverse(*used));
-    Ok(found.into_iter().map(|(_, p)| p).collect())
+    Ok(super::super::desk::kin::source::profiles().iter().map(|p| p.info()).collect())
 }
 
 pub fn import_chrome(ws: &Arc<Workspace>, caller: Caller, arg: Value) -> Reply {

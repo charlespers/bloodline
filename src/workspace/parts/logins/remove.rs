@@ -21,11 +21,12 @@ pub(super) fn available(name: &str) -> paths::Result<()> {
 struct Forget {
     name: String,
     confirm: String,
+    revision: Option<String>,
 }
 
 pub(super) fn forget(ws: &Arc<Workspace>, c: Caller, a: Value) -> Reply {
     user(c)?;
-    let Forget { name, confirm } = args(a)?;
+    let Forget { name, confirm, revision } = args(a)?;
     if confirm != name {
         return Err(Fault::new("arguments", "Confirm the sign-in name."));
     }
@@ -42,6 +43,11 @@ pub(super) fn forget(ws: &Arc<Workspace>, c: Caller, a: Value) -> Reply {
         super::check::deletion()?;
         let mut keys = ws.daemon()?.signed_in(&name).into_iter().collect::<BTreeSet<_>>();
         let _lock = login::lock()?;
+        if let Some(revision) = revision
+            && paths::key(&login::load(&name)?.signed) != revision
+        {
+            return Err(Fault::new("stale", "That sign-in changed. Check the account again."));
+        }
         for n in names("threads")? {
             let path = paths::state().join("threads").join(format!("{n}.json"));
             let s: session::Saved = serde_json::from_slice(&vault::read(&path)?)?;
@@ -95,6 +101,8 @@ fn finish(ws: &Arc<Workspace>, name: &str) -> Reply {
         delete(&path)?;
     }
     let tasks = ws.change(|tx, c| {
+        tx.execute("DELETE FROM login_choice WHERE name=?", [name])?;
+        tx.execute("DELETE FROM login_last WHERE name=?", [name])?;
         let mut tasks = BTreeSet::<String>::new();
         for row in tx.prepare("DELETE FROM reviewed WHERE account=? RETURNING task")?.query_map([name], |r| r.get(0))? {
             tasks.insert(row?);

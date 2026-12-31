@@ -1,0 +1,80 @@
+/* A table that fills itself. Colours and rows are those of task.css. */
+body[data-view='sheet'] { grid-template: 'head' auto 'off' auto 'body' minmax(0, 1fr) 'source' auto 'form' auto / minmax(0, 1fr); }
+body[data-view='sheet'] #talk { display: block; padding: 0; font-size: 13px; line-height: 1.4; overflow: auto; }
+body[data-view='sheet'] #talk > * { max-width: none; }
+#title { flex: 0 1 auto; }
+#title[contenteditable]:hover { background: var(--raise); }
+#title[contenteditable]:focus { outline: 1px solid var(--accent); text-overflow: clip; }
+#how { flex: 1; min-width: 0; padding-inline-start: 14px; color: var(--dim); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+#how.bad { color: var(--bad); }
+#go { color: var(--accent); font-weight: 600; }
+
+
+#only { display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 7px var(--side); font-size: 12px; color: var(--dim); position: sticky; inset-inline-start: 0; }
+#only:empty { display: none; }
+#only button { text-decoration: underline; text-underline-offset: 2px; }
+#only button:hover { color: var(--fg); }
+
+#grid { border-collapse: separate; border-spacing: 0; min-width: 100%; }
+#grid :is(th, td) { padding: 6px 12px; border-bottom: 1px solid var(--line); border-inline-end: 1px solid var(--line); min-width: 11ch; max-width: 34ch; vertical-align: top; position: relative; }
+#grid thead th { position: sticky; top: 0; z-index: 2; background: var(--bg); white-space: nowrap; border-bottom-color: var(--edge); padding: 0; }
+#grid thead th > button:first-child { padding: 7px 26px 7px 12px; font-weight: 600; width: 100%; overflow: hidden; text-overflow: ellipsis; }
+#grid thead th > button.number:first-child { padding-inline: 26px 12px; }
+#grid thead th > button:first-child:hover { background: var(--raise); }
+#grid :is(th, td):first-child { position: sticky; inset-inline-start: 0; z-index: 1; background: var(--bg); max-width: 30ch; min-width: 16ch; }
+#grid thead th:first-child { z-index: 3; }
+#grid tbody th { font-weight: 600; }
+#grid tbody th small { display: block; font-weight: 400; color: var(--dim); font-size: 12px; }
+#grid tbody th small.bad { color: var(--bad); }
+#grid .number { text-align: end; font-variant-numeric: tabular-nums; }
+#grid td:focus, #grid tbody th:focus { outline: 2px solid var(--accent); outline-offset: -2px; }
+#grid td[aria-selected='true'] { background: var(--pick); }
+#grid tbody td { cursor: pointer; }
+#grid tbody td:hover { background: var(--raise); }
+#grid .out { position: absolute; top: 5px; inset-inline-end: 4px; color: var(--dim); opacity: 0; padding: 0 4px; font-weight: 400; background: var(--bg); }
+#grid :is(th, td):hover > .out, #grid .out:focus { opacity: 1; }
+#grid td.number .out { inset-inline: 4px auto; }
+#grid .out:hover { color: var(--bad); }
+#grid .none { color: var(--dim); font-style: italic; }
+#grid .waits { color: var(--dim); }
+#grid .waits::before { content: ''; display: inline-block; width: 60%; min-width: 5ch; height: 8px; background: var(--line); }
+@media (prefers-reduced-motion: no-preference) {
+  .busy #grid .waits::before { animation: waits 1.4s ease-in-out infinite; }
+  @keyframes waits { 50% { opacity: 0.35; } }
+}
+/* Pages that disagree stand one under the other, and what changed has the line of what is new. */
+#grid .said { margin: 0; display: block; }
+#grid .said + .said { border-top: 1px dashed var(--edge); margin-top: 3px; padding-top: 3px; }
+#grid td.differ { box-shadow: inset var(--bar) 0 var(--ask); }
+#grid td.changed { box-shadow: inset var(--bar) 0 var(--accent); }
+#grid td small { display: block; color: var(--dim); font-size: 12px; }
+#grid td.changed small { color: var(--accent); }
+#grid .more { padding: 0; border-inline-end: 0; min-width: 18ch; cursor: default; }
+#grid .more input, #grid .rows textarea { width: 100%; border: 0; background: none; padding: 7px 12px; outline: 0; font: inherit; font-weight: 400; }
+#grid .more input:focus, #grid .rows textarea:focus { box-shadow: inset 0 0 0 2px var(--accent); outline: 0 !important; }
+#grid .rows :is(td, th) { border: 0; padding: 0; cursor: default; }
+#grid .rows textarea { min-height: 0; line-height: 1.4; font-size: 13px; }
+#talk > .nothing { padding: 20px var(--side); }
+#talk > .nothing .btn { margin-inline-start: 8px; }
+
+#source { grid-area: source; border-top: 1px solid var(--edge); padding: 10px var(--side) 12px; max-height: 38vh; overflow-y: auto; position: relative; }
+#source > button { position: absolute; top: 6px; inset-inline-end: 8px; padding: 2px 8px; color: var(--dim); }
+#source h2 { padding: 0 30px 6px 0; color: var(--dim); font-weight: 400; }
+#source h2 b { color: var(--fg); font-weight: 600; }
+#source blockquote { margin: 0 0 3px; padding-inline-start: 10px; border-inline-start: 2px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100ch; }
+#source mark { background: var(--pick); color: inherit; font-weight: 600; }
+#source p { margin: 0 0 10px; font-size: 12px; color: var(--dim); }
+#source p:last-child { margin-bottom: 0; }
+
+#ask { grid-area: form; display: flex; gap: 8px; padding: 8px var(--side); }
+#ask input { flex: 1; min-width: 0; border: 1px solid var(--edge); background: var(--bg); padding: 6px 11px; }
+#ask input:focus { border-color: var(--accent); outline: 1px solid var(--accent); outline-offset: 0; }
+body[data-view='sheet'] #tip { bottom: 58px; }
+@media (max-width: 700px) {
+  header { flex-wrap: wrap; height: auto; padding-block: 5px; }
+  #title { flex: 1 0 100%; }
+  #how { padding: 0; flex: 1 0 100%; }
+  #how:empty { display: none; }
+  #how ~ button { padding-inline: 0 12px; }
+  #grid :is(th, td):first-child { max-width: 34vw; min-width: 12ch; }
+}

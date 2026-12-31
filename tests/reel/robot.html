@@ -1,0 +1,17 @@
+<!doctype html><html lang="en"><title>Bees - YouTube</title>
+<script>var ytInitialPlayerResponse = {"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Sign in to confirm you’re not a bot"},"captions":{"playerCaptionsTracklistRenderer":{"captionTracks":[{"baseUrl":"/api/timedtext?v=beesbees001\u0026lang=en","name":{"simpleText":"English"},"languageCode":"en","kind":"asr"}],"audioTracks":[{"captionTrackIndices":[0]}]}},"videoDetails":{"videoId":"beesbees001"}};</script>
+<div id="movie_player"><video controls width="640" height="360" src="/talk.webm"></video></div>
+<ytd-video-description-transcript-section-renderer><button id="show">Show transcript</button></ytd-video-description-transcript-section-renderer>
+<ytd-engagement-panel-section-list-renderer id="panel" hidden><div id="visibility-button"><button id="hide">Close</button></div><div id="rows"></div></ytd-engagement-panel-section-list-renderer>
+<script>
+  const rows = document.querySelector('#rows'), panel = document.querySelector('#panel')
+  show.onclick = () => setTimeout(() => {
+    panel.hidden = false
+    for (const [t, words, text] of [['0:07', '7 seconds', 'Bees dance to vote.'], ['1:05', '1 minute, 5 seconds', '3 of them came back.'], ['2:00', '2 minutes', 'Then they fly.']]) {
+      const s = document.createElement('transcript-segment-view-model')
+      s.innerHTML = '<div><div>' + t + '</div><div>' + words + '</div></div><span>' + text + '</span>'
+      rows.append(s)
+    }
+  }, 300)
+  hide.onclick = () => { panel.hidden = true; rows.replaceChildren() }
+</script>

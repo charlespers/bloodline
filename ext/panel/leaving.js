@@ -6,7 +6,7 @@ import { exact, h, keyed, line as plain } from './dom.js'
 import { act, begin, count, part, say, still, words } from './know.js'
 import { S } from './state.js'
 
-const MAY = { read: 'It may read only the addresses in your message.', guard: 'It may read pages. It asks you before each new address, and before it sends anything.', full: 'It has full access: it reads any page without asking. Sending still asks you.' }
+const MAY = { read: 'It may read only the addresses in your message.', guard: 'It may read pages. It asks you before each new address, and before it sends anything.', full: 'It has full access: it reads any page and uses your saved sign-ins without asking. Sending still asks you.' }
 const label = a => ({ tab: a.title || a.url, group: `Tab group ${a.title}, ${count(a.tabs?.length || 0, 'tab')}`, project: `Project ${a.title}`, task: `Task: ${a.title}` })[a.kind] || a.title
 
 export function open(root, id, me) {

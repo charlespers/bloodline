@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""From the four archives in a fresh directory, make the other release assets."""
+import hashlib
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tomllib
+import zipfile
+from pathlib import Path
+
+tag, folder = sys.argv[1:]
+out = Path(folder)
+version = tomllib.loads(Path("Cargo.toml").read_text())["package"]["version"]
+manifest = json.loads(Path("ext/manifest.json").read_text())
+if not re.fullmatch(r"\d+\.\d+\.\d+", version) or tag != f"v{version}":
+    sys.exit(f"Expected v{version}, not {tag}")
+if f"    version={version}\n" not in Path("install.sh").read_text() or manifest["version"] != version:
+    sys.exit("Update install.sh and ext/manifest.json first.")
+
+def digest(file):
+    with file.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+prefix = f"bloodline-{version}"
+subprocess.run(["git", "archive", f"--prefix={prefix}/", "-o", out / f"{prefix}-source.tar.gz", "HEAD"], check=True)
+shutil.copy("install.sh", out)
+values = {"VERSION": version}
+for kind in ("source", "linux-x86_64", "linux-arm64", "macos-x86_64", "macos-arm64"):
+    values[kind.upper().replace("-", "_")] = digest(out / f"{prefix}-{kind}.tar.gz")
+
+for package in ("bloodline", "bloodline-bin", "bloodline.rb"):
+    source = Path("packaging", package)
+    if source.is_dir():
+        source /= "PKGBUILD"
+    recipe = re.sub(r"@(\w+)@", lambda m: values[m[1]], source.read_text())
+    (out / (package if package.endswith(".rb") else package + ".PKGBUILD")).write_text(recipe)
+
+# Chrome signs the store item. Neither a machine key nor the development ID belongs here.
+manifest.pop("key")
+manifest["permissions"].remove("activeTab")  # redundant with access to all URLs
+manifest["commands"]["_execute_action"]["suggested_key"]["default"] = "Alt+B"
+manifest["commands"]["find"]["suggested_key"]["default"] = "Alt+K"
+review = Path("packaging/store.md").read_text()
+for permission in manifest["permissions"] + manifest["host_permissions"]:
+    if f"`{permission}`" not in review:
+        sys.exit(f"Explain {permission} in packaging/store.md.")
+with zipfile.ZipFile(out / f"{prefix}-store.zip", "w", zipfile.ZIP_DEFLATED) as store:
+    store.writestr("manifest.json", json.dumps(manifest, indent=2))
+    for name in subprocess.check_output(["git", "ls-files", "ext"], text=True).splitlines():
+        path = Path(name).relative_to("ext")
+        if path == Path("manifest.json") or path.suffix not in (".js", ".html", ".css", ".json", ".png", ".svg", ".woff2") or any(p.startswith(("_", ".")) for p in path.parts):
+            continue
+        store.write(name, path)
+shutil.copy("packaging/store-host.py", out)
+
+files = sorted(set(out.iterdir()) - {out / "SHA256SUMS"})
+(out / "SHA256SUMS").write_text("".join(f"{digest(file)}  {file.name}\n" for file in files))

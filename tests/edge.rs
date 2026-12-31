@@ -382,10 +382,10 @@ fn a_tasks_page_is_seen_and_listed_under_the_task() {
     f.until("look.list", json!({}), own);
     let mut eye = BufReader::new(UnixStream::connect(h.dir.join("bloodline.front")).unwrap());
     eye.get_ref().set_read_timeout(Some(Duration::from_secs(20))).unwrap();
-    writeln!(eye.get_mut(), "{}", json!({"id":1,"op":"watch","arg":{"scopes":[format!("look:{thread}")]}})).unwrap();
+    writeln!(eye.get_mut(), "{}", json!({"id":1,"op":"watch","arg":{"scopes":[format!("wall-open:{thread}")]}})).unwrap();
     let mut line = String::new();
     eye.read_line(&mut line).unwrap();
-    assert_eq!(f.ok("look.start", json!({"task":id}))["key"], *thread);
+    f.ok("wall.look", json!({"open":thread}));
     // Before that it may say there is no page yet, or show the empty one.
     while !(line.contains("\"picture\"") && line.contains("/to/ana")) {
         line.clear();

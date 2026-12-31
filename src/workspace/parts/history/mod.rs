@@ -75,7 +75,7 @@ pub const MODULE: Module = Module {
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_secs(60));
             loop {
-                let _ = run_gc(&ws, 90.0);
+                let _ = run_gc(&ws, 90.0, false);
                 std::thread::sleep(std::time::Duration::from_secs(24 * 3600));
             }
         });
@@ -98,6 +98,13 @@ struct Visit {
     pinned: bool,
     #[serde(skip)]
     chrome_count: Option<i64>,
+}
+
+/// A browser import is a total, not a new visit. Never revive a forgotten page.
+pub(super) fn imported(db: &Connection, rules: &privacy::Rules, arg: Value, count: i64) -> Result<bool, Fault> {
+    let mut visit: Visit = args(arg)?;
+    visit.chrome_count = Some(count);
+    Ok(save(db, rules, &visit)?["recorded"] == true)
 }
 
 fn put(ws: &Arc<Workspace>, caller: Caller, arg: Value) -> Reply {
@@ -463,10 +470,10 @@ fn gc_op(ws: &Arc<Workspace>, caller: Caller, arg: Value) -> Reply {
     }
     let a: GcArg = args(arg)?;
     let keep_days = a.keep_days.unwrap_or(90.0).max(0.0);
-    run_gc(ws, keep_days)
+    run_gc(ws, keep_days, true)
 }
 
-pub fn run_gc(ws: &Workspace, keep_days: f64) -> Reply {
+fn run_gc(ws: &Workspace, keep_days: f64, report: bool) -> Reply {
     let cutoff = now() - keep_days * 86400.0;
     let res = ws.change(|tx, changes| {
         let expired = tx
@@ -493,8 +500,9 @@ pub fn run_gc(ws: &Workspace, keep_days: f64) -> Reply {
         if !expired.is_empty() {
             tx.execute("INSERT INTO search_fts(search_fts) VALUES('optimize')", [])?;
         }
-        let pinned: i64 =
-            tx.query_row("SELECT count(*) FROM history_snapshot JOIN history_extra USING(doc_id) WHERE pinned", [], |r| r.get(0))?;
+        // Counting pins can scan a year of visits. Nobody reads this number on the daily sweep.
+        let pins = "SELECT count(*) FROM history_snapshot JOIN history_extra USING(doc_id) WHERE pinned";
+        let pinned: Option<i64> = report.then(|| tx.query_row(pins, [], |r| r.get(0))).transpose()?;
         Ok(json!({"expired_snapshots":expired.len(),"kept_pinned":pinned,"keep_days":keep_days}))
     })?;
     if res["expired_snapshots"] != 0 {

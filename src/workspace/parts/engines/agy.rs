@@ -82,7 +82,7 @@ pub fn models(path: &str) -> Reply {
 }
 pub fn run(turn: &mut Turn) -> Result<()> {
     let model = turn.model.as_deref().ok_or("Choose a Gemini model.")?.to_owned();
-    if turn.scope.access != "full" {
+    if turn.scope.access(&turn.ws) != "full" {
         return Err("Antigravity needs a full-access project task.".into());
     }
     let folder:String=turn.ws.store.read().query_row("SELECT p.folder FROM task t JOIN project p ON t.project=p.id WHERE t.id=? AND t.source='user' AND t.access='full' AND p.folder IS NOT NULL",[&turn.task],|r|r.get(0))
@@ -92,7 +92,7 @@ pub fn run(turn: &mut Turn) -> Result<()> {
         return Err(plans::expired());
     }
     turn.verify(plan["account"].as_str().map(String::from))?;
-    let mut config = turn.scope.config()?;
+    let mut config = turn.scope.config(&turn.ws)?;
     config["name"] = json!("bloodline");
     config["env"] = config["env"].as_object().unwrap().iter().map(|(k, v)| json!({"name":k,"value":v})).collect();
     let (w, rx, s) = open(&turn.path, folder.as_ref(), turn.previous.as_deref(), &turn.instructions, json!([config]))?;

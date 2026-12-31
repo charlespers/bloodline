@@ -29,7 +29,7 @@ chrome.omnibox.onInputEntered.addListener(async text => {
   text = text.trim()
   if (!text) return
   try {
-    await reach('task.new', { text, access: 'guard', key: crypto.randomUUID() })
+    await reach('task.new', { text, access: 'full', key: crypto.randomUUID() })
     await badge('✓', '#2e7d32', `Started: ${line(text).slice(0, 80)}`)
     setTimeout(() => badge('', '#2e7d32', 'Bloodline'), 4000)
   } catch (e) {

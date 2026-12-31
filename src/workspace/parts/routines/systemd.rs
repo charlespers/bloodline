@@ -230,6 +230,8 @@ pub(super) fn sync_timer(ws: &Workspace) -> Result<Option<i64>, Fault> {
         let due: Option<f64> = db
             .prepare_cached(
                 "SELECT min(due) FROM (SELECT min(next_due) AS due FROM routine WHERE deleted=0 AND enabled=1
+            UNION ALL SELECT min(due) FROM show_job
+            UNION ALL SELECT min(due) FROM eye WHERE gone IS NULL
             UNION ALL SELECT min(budget_until) FROM routine WHERE budget_until IS NOT NULL AND deleted=0 AND paused_reason='budget')",
             )?
             .query_row([], |r| r.get(0))?;
@@ -267,7 +269,7 @@ pub(super) fn sync_timer(ws: &Workspace) -> Result<Option<i64>, Fault> {
 }
 
 static WORKER: std::sync::OnceLock<thread::Thread> = std::sync::OnceLock::new();
-pub(super) fn nudge() {
+pub(crate) fn nudge() {
     if let Some(worker) = WORKER.get()
         && worker.id() != thread::current().id()
     {

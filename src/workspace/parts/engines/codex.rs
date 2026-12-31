@@ -2,27 +2,25 @@ use super::*;
 use crate::paths;
 use wire::{Inbox, Wire};
 
-struct Server {
-    wire: Wire,
-    dir: paths::TempDir,
+pub(super) struct Server {
+    pub wire: Wire,
+    pub dir: paths::TempDir,
     path: String,
-    disabled: Value,
+    pub disabled: Value,
     used: Mutex<Instant>,
 }
-static SERVER: Mutex<Option<Arc<Server>>> = Mutex::new(None);
+static SERVERS: Mutex<Vec<Arc<Server>>> = Mutex::new(Vec::new());
 const LOCKED: &str = "Could not turn off extra tools in Codex. Check its settings.";
-fn server(path: &str) -> Result<Arc<Server>> {
-    let mut slot = SERVER.lock().unwrap();
-    if let Some(s) = slot.as_ref()
-        && !s.wire.closed()
-        && s.path == path
-    {
-        *s.used.lock().unwrap() = Instant::now();
-        warm();
-        return Ok(s.clone());
-    }
-    let s = Arc::new(open(path, false)?);
-    *slot = Some(s.clone());
+pub(super) fn server(path: &str) -> Result<Arc<Server>> {
+    let mut slots = SERVERS.lock().unwrap();
+    slots.retain(|s| !s.wire.closed());
+    let s = match slots.iter().position(|s| s.path == path) {
+        Some(i) => slots.remove(i),
+        None => Arc::new(open(path, false)?),
+    };
+    *s.used.lock().unwrap() = Instant::now();
+    slots.insert(0, s.clone());
+    slots.truncate(WARM_PLANS);
     warm();
     Ok(s)
 }
@@ -142,7 +140,7 @@ impl Connectors {
     }
 }
 
-fn account(w: &Wire) -> Result<Option<String>> {
+pub(super) fn account(w: &Wire) -> Result<Option<String>> {
     let account = &w.rpc("account/read", json!({"refreshToken":false}))?["account"];
     if account.is_null() {
         return Err(plans::expired());
@@ -175,7 +173,7 @@ pub fn run(turn: &mut Turn) -> Result<()> {
     if !s.disabled["bloodline_task"].is_null() {
         return Err("Remove the inherited bloodline_task MCP entry before using tasks.".into());
     }
-    args["config"]["mcp_servers"]["bloodline_task"] = turn.scope.config()?;
+    args["config"]["mcp_servers"]["bloodline_task"] = turn.scope.config(&turn.ws)?;
     args["config"]["mcp_servers"]["bloodline_task"]["tool_timeout_sec"] = json!(43300);
     let method = if let Some(id) = &turn.previous {
         args["threadId"] = json!(id);
@@ -225,7 +223,7 @@ pub fn run(turn: &mut Turn) -> Result<()> {
                 && (m["name"] != "bloodline_task"
                     || !m["tools"]
                         .as_object()
-                        .is_some_and(|t| t.keys().all(|k| matches!(k.as_str(), "read" | "propose" | "press" | "ask" | "app"))))
+                        .is_some_and(|t| t.keys().all(|k| matches!(k.as_str(), "read" | "propose" | "press" | "ask" | "app" | "run"))))
         })
     {
         return Err(LOCKED.into());
@@ -321,10 +319,8 @@ fn answer(turn: &mut Turn, w: &Wire, id: &str, rx: &Inbox) -> Result<()> {
 }
 
 pub fn sweep(pressure: bool) {
-    let Ok(mut slot) = SERVER.try_lock() else { return };
-    if slot.as_ref().is_some_and(|s| {
-        Arc::strong_count(s) == 1 && (pressure || s.used.lock().unwrap().elapsed() >= Duration::from_secs(60) || s.wire.closed())
-    }) {
-        slot.take();
-    }
+    let Ok(mut slots) = SERVERS.try_lock() else { return };
+    slots.retain(|s| {
+        Arc::strong_count(s) > 1 || (!pressure && s.used.lock().unwrap().elapsed() < Duration::from_secs(60) && !s.wire.closed())
+    });
 }

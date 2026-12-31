@@ -584,8 +584,7 @@ fn a_temporary_sign_in_is_only_read() {
     use std::os::unix::fs::PermissionsExt;
     let h = Home::new(json!({}));
     let chrome = h.dir.join("window");
-    let about = h.cli("a", &["doctor"]);
-    let real = about.lines().find_map(|l| l.strip_prefix("ok   chrome: ")).unwrap();
+    let real = h.chrome();
     std::fs::write(&chrome, format!("#!/bin/sh\nexec '{real}' --headless=new \"$@\"\n")).unwrap();
     std::fs::set_permissions(&chrome, std::fs::Permissions::from_mode(0o755)).unwrap();
     h.configure(json!({"chrome":chrome,"ask":["sh","-c","sleep 1;echo yes"]}));
@@ -647,8 +646,7 @@ fn an_icon_that_loads_late_does_not_take_the_place_of_the_question() {
 #[test]
 fn his_own_click_sends_from_the_page_he_has_and_no_other() {
     let h = Home::new(json!({}));
-    let (window, port) = window(&h);
-    h.configure(json!({"chrome":window,"ask":["sh","-c","echo yes"],"secrets":{"PW":{"origin":h.url,"command":["echo","hunter2hunter"]}}}));
+    h.configure(json!({"ask":["sh","-c","echo yes"],"secrets":{"PW":{"origin":h.url,"command":["echo","hunter2hunter"]}}}));
     h.cli("a", &["session", "--engine", "chrome"]);
     has!(h.run("a", TYPE_SECRET), "typed");
     let (url, sent) = site(|_| None);
@@ -660,7 +658,7 @@ fn his_own_click_sends_from_the_page_he_has_and_no_other() {
         &format!("await open('{url}/');await page.evaluate(()=>{{{mine}}});await takeOver('Press it yourself')"),
         &["--wait", "0.5"],
     );
-    click(port);
+    click(&h, "a");
     until("his own request", || writes(&sent).contains(&"POST /mine x".to_string()).then_some(()));
     pause(1500);
     assert_eq!(writes(&sent), ["POST /mine x"]);

@@ -1,5 +1,5 @@
 // What `run` code sees: `page` and its locators, shaped like Playwright's, over the DevTools protocol.
-// Rust provides __ask(id, op, a, b, c), __url(target), __moving(target), __tabs() and __log(text), and answers through __answer.
+// Rust provides __ask(id, op, a, b, c), __url(target), __pending(loader), __tabs() and __log(text), and answers through __answer.
 (() => {
   const waits = new Map();
   let last = 0;
@@ -132,7 +132,7 @@
       return { legacy, along, destination, link: !!el.closest('a[href]'), hidden, duplicates, beside, url: location.href, button, fields, amounts: [...new Set(prices)].slice(0, 12) };
     };
     return {
-      risky, enters, acts, wrong, label: (el, self) => clean(name(self ? el : el.closest('a'))).slice(0, 60), facts,
+      role, name, risky, enters, acts, wrong, label: (el, self) => clean(name(self ? el : el.closest('a'))).slice(0, 60), facts,
       draft(entries) {
         const url = location.href;
         const fields = entries.map(([css,value]) => {
@@ -186,19 +186,6 @@
       one(list, from) { const els = this.find(list, from); if (els.length > 1) throw `matches ${els.length} elements: ${els.slice(0, 3).map(el => JSON.stringify((keys(el).join(' ') || clean(name(el)) || role(el)).slice(0, 120))).join('  ')}. Narrow it with an exact cell, e.g. getByRole('button',{name:'Review',row:'ID'})`; return els[0] ?? null; },
       visible
     };
-  };
-  // Where to click, or why not yet. `this` is the element.
-  const aim = function (enabled) {
-    if (!this.isConnected) return 'it left the page';
-    this.scrollIntoViewIfNeeded ? this.scrollIntoViewIfNeeded() : this.scrollIntoView({ block: 'center' });
-    const s = getComputedStyle(this), r = [...this.getClientRects()].find(r => r.width > 0 && r.height > 0);
-    if (!r || s.visibility === 'hidden') return 'it is not visible';
-    if (enabled && (this.matches(':disabled') || this.closest('[aria-disabled=true]'))) return 'it is disabled';
-    let x = r.x + r.width / 2, y = r.y + r.height / 2, hit = this.getRootNode().elementFromPoint?.(x, y);
-    const label = hit?.closest?.('label');
-    if (hit && !this.contains(hit) && !hit.contains(this) && label?.control !== this && !(this.shadowRoot?.contains(hit))) return `${hit.outerHTML.slice(0, 80).replace(/\s+/g, ' ')} covers it`;
-    for (let w = this.ownerDocument.defaultView; w.frameElement; w = w.parent) { const f = w.frameElement.getBoundingClientRect(); x += f.x + w.frameElement.clientLeft; y += f.y + w.frameElement.clientTop; }
-    return { x, y };
   };
   const setValue = function (value) {
     if (this.disabled || this.readOnly) return 'it is disabled or read-only';
@@ -327,7 +314,7 @@
           why = 'the page was changing';
         }
         if (Date.now() + pause > end) throw new Error(`${this._label}: gave up after ${timeout / 1000} s, ${why}.`);
-        await sleep(pause);
+        await (inBlood || read ? sleep(pause) : actionPause(this._page, pause, sleep));
       }
     }
     _call(f, args = [], options, read = false) {
@@ -339,15 +326,18 @@
     async click(options = {}) {
       return this._aim(options, true, async (at,id) => {
         const button = options.button ?? 'left', modifiers = (options.modifiers ?? []).reduce((m, k) => m | flags[k], 0), buttons = { left: 1, right: 2, middle: 4 }[button];
-        const mouse = (type, more) => this._page._cdp('Input.dispatchMouseEvent', { type, ...at, modifiers, ...more });
-        await mouse('mouseMoved');
-        await this._check(id);
-        if (options[approved]) {
-          if (JSON.stringify(await this._find('els => bl.facts(els[0])')) !== options[approved]) throw Error('The page changed. Nothing was pressed.');
-        } else if (guard) refuse(await this._find('els => bl.risky(els[0])', this._steps), this._label);
-        const now = await this._page._callOn(id,aim,[true]);
-        if (now.x !== at.x || now.y !== at.y) throw Error('The target moved or changed. Check it again.');
-        for (let clickCount = 1; clickCount <= (options.clickCount ?? 1); clickCount++) { await mouse('mousePressed', { button, buttons, clickCount }); await mouse('mouseReleased', { button, clickCount }); }
+        const mouse = (type, more) => this._page._cdp('Input.dispatchMouseEvent', { type, x:at.x, y:at.y, modifiers, ...more });
+        if (inBlood || !at.hidden) await mouse('mouseMoved');
+        for (let clickCount = 1; clickCount <= (options.clickCount ?? 1); clickCount++) {
+          const {risk, now} = await this._page._callOn(id,beforeDown,[this._steps,options[approved] ?? null,guard]);
+          refuse(risk, this._label);
+          if (now.x !== at.x || now.y !== at.y || now.hidden !== at.hidden) {
+            if (clickCount > 1 || options[approved]) throw Error('The target moved or changed. Check it again.');
+            return { wait: typeof now === 'string' ? now : 'the target moved' };
+          }
+          await mouse('mousePressed', { button, buttons, clickCount });
+          await mouse('mouseReleased', { button, clickCount });
+        }
         await this._page._settle();
       });
     }
@@ -436,7 +426,7 @@
 
   // In a signed-in session, what sends or spends waits for the user.
   const approved = Symbol();
-  let guard = false, free = false, inBlood = false;
+  let guard = false, free = false, inBlood = false, inFirefox = false;
   const refuse = (what, label) => { if (what) throw new Error(`${label}: "${what}" acts in the user's name, so it needs their yes. Use await approve(button, "what it does") in place of this step. Don't try another way.`); };
 
   class Picture { constructor(index) { this._index = Number(index); } toJSON() { return '(picture)'; } }
@@ -453,7 +443,7 @@
         insertText: text => this._cdp('Input.insertText', { text }),
         press: key => this._key(key)
       };
-      this.mouse = { wheel: (deltaX, deltaY) => this._cdp('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 400, y: 300, deltaX, deltaY }), click: async (x, y) => { if (guard) refuse(await this._world(`bl.risky(document.elementFromPoint(${Number(x)}, ${Number(y)}))`).catch(() => ''), 'mouse.click'); for (const type of ['mousePressed', 'mouseReleased']) await this._cdp('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 }); } };
+      this.mouse = { wheel: (deltaX, deltaY) => this._cdp('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 400, y: 300, deltaX, deltaY }), click: async (x, y) => { await pictures(this); if (guard) refuse(await this._world(`bl.risky(document.elementFromPoint(${Number(x)}, ${Number(y)}))`).catch(() => ''), 'mouse.click'); for (const type of ['mousePressed', 'mouseReleased']) await this._cdp('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 }); } };
     }
     async _cdp(method, params = {}) { return JSON.parse(await ask('cdp', method, JSON.stringify(params), this._session)); }
     async _value(method, params) {
@@ -467,7 +457,7 @@
         if (this._context === null || again) {
           const { frameTree } = await this._cdp('Page.getFrameTree');
           this._context = (await this._cdp('Page.createIsolatedWorld', { frameId: this._frame ?? frameTree.frame.id, worldName: 'bloodline' })).executionContextId;
-          await this._value('Runtime.evaluate', { contextId: this._context, expression: `globalThis.bl ??= (${inPage})(); 0`, returnByValue: true });
+          await this._value('Runtime.evaluate', { contextId: this._context, expression: `globalThis.bl ??= Object.assign((${inPage})(), {aim:${aim}}); 0`, returnByValue: true });
         }
         try { return await this._value('Runtime.evaluate', { contextId: this._context, expression, returnByValue, objectGroup: 'bl' }); }
         catch (e) { if (again || !/context|bl is not defined/i.test(e.message)) throw e; } // the page moved on
@@ -498,10 +488,7 @@
     // An action may start a navigation. The next step should see the page it leads to.
     async _settle() {
       await this._cdp('Runtime.releaseObjectGroup', { objectGroup: 'bl' }).catch(() => {});
-      await this._value('Runtime.evaluate', { expression: 'new Promise(r => setTimeout(r, 0))', awaitPromise: true, returnByValue: true }).catch(() => {});
-      if (!__moving(this._target)) return;
-      for (const end = Date.now() + 15000; __moving(this._target) && Date.now() < end;) await sleep(5);
-      await this.waitForLoadState('domcontentloaded', { timeout: 5000 }).catch(() => {});
+      await afterInput(this, ask, inBlood);
     }
 
     url() {
@@ -515,16 +502,18 @@
     async goto(url, { timeout = 30000, waitUntil = 'load' } = {}) {
       if (!/^[a-z][\w+.-]*:(?!\d)/i.test(url)) url = (/^(localhost|127\.|\[::1\])/.test(url) ? 'http://' : 'https://') + url;
       await this._leave();
-      const { errorText } = await Promise.race([this._cdp('Page.navigate', { url }), sleep(timeout).then(() => ({ errorText: `no answer in ${timeout / 1000} s` }))]);
+      const { errorText, loaderId } = await Promise.race([this._cdp('Page.navigate', { url }), sleep(timeout).then(() => ({ errorText: `no answer in ${timeout / 1000} s` }))]);
       if (errorText) throw new Error(`${url}: ${errorText}`);
       this._context = null;
+      const opening = waitUntil === ready && await ready(this, poll, timeout, loaderId);
       if (waitUntil === 'load' && timeout > 10000) {
         // Some pages never finish loading, though all there is to read is there.
         await this.waitForLoadState('domcontentloaded', { timeout });
         await this.waitForLoadState('load', { timeout: 10000 }).catch(() => {});
-      } else await this.waitForLoadState(waitUntil, { timeout });
-      const status = await this.evaluate("performance.getEntriesByType('navigation')[0]?.responseStatus ?? 0").catch(() => 0);
+      } else if (!opening) await this.waitForLoadState(waitUntil, { timeout });
+      const status = opening ? opening.status : await this.evaluate("performance.getEntriesByType('navigation')[0]?.responseStatus ?? 0").catch(() => 0);
       if (inBlood && [403, 429, 503].includes(status)) console.log(`Note: ${url} refused Blood Browser (status ${status}). session({engine:"chrome"}) moves this session to Chrome.`);
+      if (opening) return opening;
       const at = this._session.startsWith('read-') ? await this._world('location.href') : this.url();
       return { url: () => at, status: () => status, ok: () => status >= 200 && status < 400 };
     }
@@ -549,6 +538,7 @@
     async waitForSelector(css, options) { const l = this.locator(css).first(); await l.waitFor(options); return l; }
     waitForTimeout(ms) { return sleep(ms); }
     async screenshot({ fullPage, path, type = 'png', quality, _clip } = {}) {
+      await pictures(this);
       const clip = _clip ? await _clip.evaluate(e => { e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); return { x: r.x + scrollX, y: r.y + scrollY, width: r.width, height: r.height, scale: 1 }; }) : undefined;
       return new Picture(await ask('screenshot', JSON.stringify({ format: type, quality, clip, captureBeyondViewport: !!(fullPage || clip), ...(fullPage && { clip: await this.evaluate('({x: 0, y: 0, width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight, scale: 1})') }) }), path ?? '', this._session));
     }
@@ -755,7 +745,7 @@
     const out = [];
     for (let i=0;i<sources.length;i+=4) {
       out.push(...await Promise.all(sources.slice(i,i+4).map(async url => {
-        try { return await read(url,blood ? 'blood' : 'chrome'); }
+        try { return await read(url,blood ? 'blood' : inFirefox ? 'firefox' : 'chrome'); }
         catch(e) {
           if (blood && /; found nothing visible\.$|gave up after .*nothing matches\.$/.test(e.message)) {
             const retry = 'Missing field in Blood. Retried in clean Chrome.';
@@ -771,8 +761,8 @@
   }
 
   globalThis.__run = async (code, setup) => {
-    const { target, session, state, reopen, blood, login, guard: on, task, free: open } = JSON.parse(setup);
-    [guard, free, inBlood] = [on, open, blood];
+    const { target, session, state, reopen, blood, firefox, login, guard: on, task, free: open } = JSON.parse(setup);
+    [guard, free, inBlood, inFirefox] = [on, open, blood, firefox];
     const raw = new Page(target, session), page = strict(raw, 'page');
     const console = Object.fromEntries(['log', 'info', 'warn', 'error', 'debug'].map(k => [k, (...a) => __log(a.map(show).join(' '))]));
     globalThis.console = console;
@@ -787,17 +777,20 @@
           const { _target, _session } = wrap(await ask('newTab', 'main'));
           Object.assign(raw, { _target, _session, _context: null });
         }
-        try { await raw.goto(url, { waitUntil: 'domcontentloaded', ...options }); }
+        let result;
+        try { result = await raw.goto(url, { waitUntil: ready, ...options }); }
         finally { if (old !== raw._target) await ask('closeTab', old).catch(() => {}); }
-        if (!options?.waitUntil) await raw.waitForLoadState('load', { timeout: 4000 }).catch(() => {});
+        await result.finish?.();
         return page;
       },
       async snap(options = {}) {
         if (options.help) return [
+          "snap() shows changes after the first outline. Use snap({full:true}) for all or snap({find:'text'}) to narrow it. Repeated controls share a heading. Read refs in column order and use ref('e12').",
           "snap({expect:{h1:'Today',output:/./},timeout:3000}) waits for all CSS texts. Add sources:[urls] for public reads with gaps and citations.",
           "snap({table:'table',key:'ID',where:{State:'Due'},sum:'Amount',columns:['ID']}) uses exact decimals; omit columns for a summary. For overlapping screens add scroll:CSS or sources:[urls],expected:N.",
           "snap({frame:'iframe',selector:'h1'}) reviews an embedded page. snap({save:'items',source:'https://host/{id}',params:{id:'a'},expect:{h1:/./}}) tests a public lookup for snap({lookup:'items',params:{id:'b'}}). Optional feed:{source,docs,fields:{h1:'title'}}.",
           "In Chrome approve({fields:{'#selector':'value'}},reason) previews and checks a form without submitting. approve(locator,reason,{file:true}) asks the user to pick a file. Use {download:true} on a direct link.",
+          "On a sign-in page passwords() names what the user saved for this site: [{name,user}]. Type the user, then fillSecret(locator,name), and submit without asking: he allowed it. You never see a password.",
           "signIn(name,url,{threads}) shares a login. signIn({temporary:true},url) returns a separate read page this run."
         ].join('\n');
         if (options.save || options.lookup) return lookup(raw,state,options,blood);
@@ -806,6 +799,7 @@
         if (options.sources) return compare(raw,options,blood);
         if (options.expect) return inspect(raw,options);
         if (options.table) return summarize(await raw.locator(options.table)._call(grid), options);
+        if (firefox) await raw._world("0");
         // Chrome leaves out what it hasn't drawn yet.
         if (!blood) await raw.evaluate("for (const e of document.querySelectorAll('*')) if (getComputedStyle(e).contentVisibility === 'auto') e.style.contentVisibility = 'visible'");
         const frames = [], walk = t => { frames.push([t.frame.id, t.frame.url]); (t.childFrames ?? []).forEach(walk); };
@@ -816,6 +810,7 @@
       ref: id => strict(new Locator(raw, [{ ref: Number(String(id).replace(/^e/, '')) }], `ref(${id})`), 'locator'),
       async md({ selector, main } = {}) { return ask('markdown', JSON.stringify({ url: raw.url(), selector, main }), await raw.content()); },
       pages: () => JSON.parse(__tabs()).map(t => t.target === raw._target ? page : strict(new Page(t.target, t.session), 'page')),
+      async passwords() { return JSON.parse(await ask('passwords', raw.url())); },
       async fillSecret(target, name) {
         const l = typeof target === 'string' ? raw.locator(target) : target;
         await l._with(async objectId => {
@@ -950,6 +945,7 @@
           point.local = true;
           if (!link && before.link) point.link = before.destination.split('#')[0];
         }
+        Object.assign(point, { pinned, steps:l._steps, before:JSON.stringify(before) });
         const said = JSON.parse(await ask('hold', JSON.stringify({ ...card, point, legacy }), p._target, p._session));
         if (said === 'yes') {
           // First what the page does next by itself: held, it would never settle.

@@ -86,11 +86,11 @@ fn an_app_that_asks_its_user_shows_the_question_and_others_are_not_trusted_to() 
     let call = |code: &str, wait: f64| json!({ "name": "run", "arguments": { "code": code, "wait": wait }, "_meta": { "threadId": "t" } });
     for (action, result) in [("accept", "approved and pressed"), ("decline", "The user said no")] {
         let mut m = start("claude-code");
-        let id = m.send("tools/call", call(&code, 0.5));
+        let id = m.send("tools/call", call(&code, 3.0));
         let question = m.next();
-        assert_eq!(question["method"], "elicitation/create");
+        assert_eq!(question["method"], "elicitation/create", "{question}");
         has!(question["params"]["message"], "Press \\\"Send\\\"", "Name: Ada", "Request q");
-        pause(800); // longer than the call waits for other things
+        pause(3300); // longer than the call waits for other things
         m.reply(&question["id"], json!({ "action": action, "content": {} }));
         let answer = m.next();
         assert_eq!(answer["id"], id);
@@ -187,8 +187,7 @@ fn a_result_nobody_waited_for_is_given_to_the_next_who_waits() {
 fn the_user_signs_in_once_and_the_session_goes_on_signed_in() {
     let h = Home::new(json!({}));
     // The window is a real one, only without a screen here.
-    let chrome = String::from_utf8(h.command(&["doctor"]).output().unwrap().stdout).unwrap();
-    let chrome = chrome.lines().find_map(|l| l.strip_prefix("ok   chrome: ")).expect("a Chrome").to_string();
+    let chrome = h.chrome();
     let window = h.dir.join("window");
     fs::write(&window, format!("#!/bin/sh\nexec '{chrome}' --headless=new \"$@\"\n")).unwrap();
     fs::set_permissions(&window, fs::Permissions::from_mode(0o755)).unwrap();

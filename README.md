@@ -6,6 +6,8 @@ An agent's MCP server takes 0.9 MB and starts in a millisecond. Twenty threads c
 
 ## Install
 
+[One-line install and packages](docs/parts/ship.md) after the first release. To build from source:
+
 Needs Linux or macOS, [Rust](https://rustup.rs), `blood-browser` on the PATH, and ideally Chrome, Chromium or Brave for the pages Blood gets wrong. On Windows, use it in WSL.
 
 ```sh
@@ -13,7 +15,7 @@ cargo install --path .
 bloodline doctor
 ```
 
-Then add the command `bloodline mcp` to your agents:
+Run [`bloodline setup agents`](docs/parts/PLUG.md) and review the changes. Or add `bloodline mcp` by hand:
 
 ```sh
 claude mcp add --scope user bloodline -- bloodline mcp
@@ -26,7 +28,7 @@ In T3 Code, one MCP server entry covers every provider. Agents without MCP can u
 
 | Tool | Use |
 | --- | --- |
-| `read` | Pages to Markdown, up to 20 at once. If Blood is refused or finds almost no text, it tries Chrome. |
+| `read` | [Pages to Markdown](docs/parts/S-READ.md), up to 200 at once, printed as each arrives. Falls back to [public browsers](docs/parts/LIGHT.md) and remembers which worked. See `bloodline status` → `reads`. |
 | `run` | JavaScript with a page like Playwright's, in the thread's own browser: several steps in one call, returning only what matters. |
 | `job` | Wait for, list or cancel work that goes on in the background. |
 | `session` | Switch engine, use a saved login, go read-only, or close. |
@@ -41,19 +43,27 @@ return snap({ find: "comments" })   // an outline with refs; after a plain snap(
 - **Idle threads cost nothing.** After 15 minutes, or sooner when memory is tight, a thread's cookies, storage, addresses and `state` go to disk and its pages close. The next call brings them back. `localStorage` is kept for sites a run ended on. Unsent form input and `sessionStorage` are lost.
 - **Runaway code hurts only itself.** Each run has a JavaScript engine of its own, with limits on time, memory and output. The time limit starts when a job does, not while it waits for a free place.
 
+**Already have a browser script?** Run `bloodline cdp --thread work` and give the private address to [your client](docs/parts/CDP.md). It uses a separate headless Chrome. Check writes in the panel under **Needs you**, even without a saved sign-in. Disconnect to return the thread.
+
 ## The panel
 
-`bloodline setup` adds a side panel to your own Chrome on Linux. It is made for [Omarchy](https://omarchy.org), where it also adds a key and an item in the bar. `bloodline setup --plan` shows every file first, and `bloodline setup --remove` takes all of it back.
+`bloodline setup` adds a side panel to [your browser](docs/parts/KIN.md) on Linux. It is made for [Omarchy](https://omarchy.org), where it also adds an item in the bar, and your tabs, history and tasks in the launcher. One key shows it as a column beside your windows, on Hyprland, Sway, niri, KDE Plasma and GNOME: [docs/parts/DOCK.md](docs/parts/DOCK.md). `bloodline setup --plan` shows every file first, and `bloodline setup --remove` takes all of it back.
 
 - **Tasks on plans you already pay for.** Claude Code, Codex, Grok and Antigravity, each through its own signed-in program. Several accounts of one tool are separate plans. bloodline never reads or copies their tokens. A task that hits a plan's limit waits for the reset or moves to another plan when you say so.
 - **The page beside it.** Ask about the open page, a selection, a table or several tabs. Hand it over, or let a task fill in a form that you then check.
 - **Questions in one place.** What tasks, routines and agents in your terminal want to know, answered from the panel, a notification, the terminal or a paired phone.
+- **What it did.** Each step of a task on web pages, with the page before and after. From there you have it done again, or never again.
+- **Tables.** "The ten best desks under 800 with weight limit": filled from web pages, each cell with the line that says it.
+- **Recorded jobs.** Do it once in a tab, and it runs by its name, for one row or ten. It asks before it sends.
 - **Routines.** On a schedule, when a page changes, or from a webhook. They ask before they act.
 - **Memory you can read.** Notes and history on your disk, searched locally. You see and approve what is kept.
 
-**A browser of its own.** `bloodline browser`, or Bloodline in the launcher, opens a second browser with the panel in it. It uses your Chrome's program with a folder of its own. The first time it copies your sign-ins, bookmarks, history and passwords from Chrome. `bloodline browser --import` does so again. Extensions and the data sites store outside cookies don't come along.
+**A browser of its own.** `bloodline browser`, or Bloodline in the launcher, opens a second browser with the panel in it. Choose a profile in [Move to Bloodline](docs/parts/MOVE.md) or start empty. Its tabs stand at the side. Right-click them for the top. Preview with `bloodline browser --import --from chrome --profile Work`. Repeat with `--yes` to move. After a move this only updates sign-in cookies.
 
-Alt+B opens the panel, Alt+K searches everything. How it works, and every operation: [docs/WORKSPACE.md](docs/WORKSPACE.md).
+**Passwords.** `bloodline password --from-chrome` copies the passwords your Chrome has saved, `bloodline password add ADDRESS USER` adds one. Agents sign in with them on their own site without asking you, and only see the user name. What they send once signed in, you are asked about. They are encrypted with a key in your keyring.
+
+Alt+B opens the panel, Alt+K searches everything. On Hyprland they also work in web apps and link
+windows, where Chrome gives an extension no keys. Super+B works everywhere. How it works, and every operation: [docs/WORKSPACE.md](docs/WORKSPACE.md).
 
 ## Your yes
 
@@ -77,7 +87,7 @@ In a session with a saved login, buttons called Post, Send, Pay, Delete and the 
 
 When a page wants you to sign in, the agent calls `await signIn("github")`. You are asked first, then a window opens for you to sign in. `bloodline login github https://github.com/login` does the same from a terminal. Other threads use it with `session({login: "github"})`.
 
-**Accounts you already have in Chrome** need no new sign-in. When an agent needs one, you are asked "Use your account from Chrome for this task?", and one yes is enough: no window opens and Chrome stays as it is. Or choose them yourself under Set up → Sign-ins, or with `bloodline login --from-chrome github.com`. Without a site the command lists them. Sign-ins of AI plans are never copied. Some sites keep a sign-in outside cookies, and some end one copy when the other renews it. Those need a sign-in of their own.
+**Accounts you already have in a browser** need no new sign-in. When an agent needs one, you are asked "Use your browser account for this task?", and one yes is enough: no window opens and Chrome stays as it is. Or choose them yourself under Set up → Sign-ins, or with `bloodline login --from chrome --profile Work github.com`. Without a site the command lists them. See [browsers](docs/parts/KIN.md), [Firefox and Zen](docs/parts/FOX.md) and [using two accounts](docs/parts/WHO.md). Sign-ins of AI plans are never copied. Some sites keep a sign-in outside cookies, and some end one copy when the other renews it. Those need a sign-in of their own.
 
 Sites renew their cookies as they are used. What one thread is given goes back to the saved login, and the others take it over on their next run, so it lasts as long as the site allows. A thread that ends up on a sign-in page keeps that to itself and tells the agent to ask you.
 
@@ -102,7 +112,7 @@ The other settings, with their defaults, are at the top of [src/paths.rs](src/pa
 - Blood keeps the memory of every page a tab leaves ([#506](https://github.com/context-dot-dev/blood-browser/issues/506)), so `open` gives each address a new tab.
 - Outlines come from its own accessibility tree. Building them with a script in the page, as Playwright does, could grow it by over 100 MB each time.
 - Decimals typed into number fields arrive whole ([#411](https://github.com/context-dot-dev/blood-browser/issues/411)), and `fill` fails if the field stays empty ([#444](https://github.com/context-dot-dev/blood-browser/issues/444)).
-- All threads on Blood share one browser process, each in a context of its own, over a private pipe with no open port. Threads on Chrome share another. `read` and `md` start a short-lived `blood-browser` for each page.
+- All threads on Blood share one browser process, each in a context of its own, over a private pipe with no open port. Threads on Chrome share another, except while borrowed by a browser script. Optional Lightpanda sessions only read public pages, each in its own process. `read` tries HTTP first, then a browser. `md` uses a short-lived `blood-browser`.
 
 ## Limits
 
@@ -123,12 +133,32 @@ The other settings, with their defaults, are at the top of [src/paths.rs](src/pa
 - An agent with a shell could also press a button with `page.evaluate`, or answer its own question. `approve` keeps honest agents from acting on a guess, and shows you facts they didn't write.
 - Two threads that renew the same login at the same moment can still sign each other out, on sites that accept only the newest token.
 - An agent can still get a secret out if it tries, for example by having the page encode it.
-- Cursor and Grok don't tell MCP servers which thread is calling. Their sessions are still separate, but last only as long as the MCP connection, and aren't shared with `bloodline` in their shell. Job ids work in both.
+- Without a conversation ID (as with Cursor MCP), the browser belongs to the connection, not the chat. Don't use a saved login on a shared connection. See [agent setup](docs/parts/PLUG.md).
 - Built and used on Linux, and the workspace with its panel is for Linux only. On macOS only the tests of pages, jobs, approvals and sessions run. There, a request that waits for your answer can go out if the daemon is killed at that moment. On Linux Chrome ends with the daemon and nothing goes.
 
 ## Development
 
 `cargo test` takes a few minutes and uses its own daemons, not yours. On Linux with `bwrap` it can't reach your desktop, so it raises no notifications. `cargo bench` measures what an agent waits for and what the machine pays. After installing a new build of the same version, run `bloodline stop`; the next call starts it.
+
+### Old (`workspace` at `845bbac9`) against this branch, release builds, local Chrome
+
+Memory is PSS of the daemon-and-browser tree except for "50 threads", which is the increment per added thread. Not every row has a memory reading.
+
+| What | Command | Old ms | New ms | Old MiB | New MiB |
+| --- | --- | --- | --- | --- | --- |
+| open (small page) | `tests/speed-open.py OLD NEW --pages small --runs 5 --engine chrome` | 39.8 | 41.4 | 340.8 | 240.9 |
+| snap (1,100 rows) | `tests/speed-snap.py OLD NEW` | 222.7 | 218.1 | — | — |
+| click | `N=3 tests/speed-S-ACT.py OLD NEW` | 30 | 26 | — | — |
+| read (1 page) | `RUNS=1 tests/speed-read.py OLD NEW` | 9.3 | 6.9 | 12.0 | 15.3 |
+| read (20 pages) | same | 31.2 | 11.3 | 62.6 | 16.0 |
+| read (200 pages) | same | 323.4 | 45.0 | 77.5 | 15.6 |
+| cold start | `tests/speed-start.py 3 OLD NEW` | 70.2 | 37.9 | — | — |
+| cold Chrome launch + first page | same | 341.8 | 300.8 | 424.0 | 353.0 |
+| wake (1 saved address) | same | 179.3 | 146.6 | — | — |
+| wake (1,500 saved addresses) | same | 370.9 | 201.0 | — | — |
+| 50 Chrome threads, open each | `RUNS=1 ENGINES=chrome tests/speed-MANY.py OLD NEW` | 6065.6 | 4348.3 | 57.5 | 28.1 |
+
+Found by alternating these pairs rather than assumed: a script that only sets the page title, never touching the body again, made every `open()` wait out a 1,500 ms "the page might still be filling in" timeout, the one real regression this round turned up (fixed in `src/browser/ready.js`; see its commit for the reproduction). Click correctness also changed, not just speed: in the "held move" case the old binary clicked the wrong, moved target 4 times in this run; the new one refused and reported "the target moved" each time.
 
 | File | Holds |
 | --- | --- |

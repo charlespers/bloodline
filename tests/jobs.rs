@@ -106,11 +106,12 @@ fn a_cancelled_job_gives_up_its_place_in_the_queue() {
 #[test]
 fn a_job_someone_was_told_about_can_be_asked_for_later() {
     let h = Home::new(json!({}));
+    h.run("b", "1");
     std::thread::scope(|s| {
         s.spawn(|| h.run("a", "await sleep(2000); return 'made it'"));
-        pause(700);
+        h.until("the first job", |v| v["running"] == 1);
         let id = job(&h.run("a", "1"));
-        pause(1600);
+        h.until("its end", |v| v["running"] == 0);
         has!(h.cli("a", &["job", "wait", &id]), "made it");
     });
 }

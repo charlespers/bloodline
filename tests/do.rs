@@ -46,7 +46,8 @@ for line in sys.stdin:
             p.stdin.write(json.dumps(dict(id=9,method=method,params=params))+'\n')
             p.stdin.flush()
             return json.loads(p.stdout.readline())['result']
-        assert {'read','ask','press'}=={t['name'] for t in rpc('tools/list')['tools']}
+        expected={'read','ask'} if m['env']['BLOODLINE_ACCESS']=='read' else {'read','ask','press'}
+        assert expected=={t['name'] for t in rpc('tools/list')['tools']}-{'run'}
         folder=pathlib.Path.home()
         answers=[]
         for name,input in json.loads((folder/'steps').read_text()):
@@ -116,7 +117,8 @@ def task(text,steps,access='guard',answer=lambda q:dict(choice='yes'),**extra):
         v=event.get('now') or {}
         if event.get('kind')=='ask' and v.get('state')=='open' and v['task']==t['id']:
             questions.append(v)
-            call('ask.answer',id=v['id'],hash=v['hash'],**answer(v))
+            said=answer(v)
+            if said:call('ask.answer',id=v['id'],hash=v['hash'],**said)
         if event.get('kind')=='task' and v.get('id')==t['id']:
             lines.append(v['line'])
             if v['state'] in ('done','stuck','failed','stopped'):break
@@ -430,17 +432,34 @@ for calls in [[press(step) for step in fields]+[press(button='Send')],[press(*fi
 }
 
 #[test]
-fn saved_sign_in_is_bound_to_the_exact_site_and_needs_its_own_yes() {
+fn saved_sign_in_is_bound_to_the_exact_site_and_needs_a_yes_without_full_access() {
     run(r#"
 # A disposable fixture, no real site account or credentials.
 (home/'logins').mkdir(exist_ok=True)
 (home/'logins'/'demo.json').write_text(json.dumps(dict(signed='mock',url=site,cookies=[dict(name='fixture',value='blue',domain='127.0.0.1',path='/')])))
 pages['/account']='<body><script>document.body.innerText=document.cookie.includes("fixture=blue")?"Team A":"Guest"</script>'
 url=site+'/account'
-r=task('Use demo to read '+url,[read(url,login='demo'),read(url)],'full')
+# An agent's message is not his word, whatever the task may do.
+r=task('Read my account',[read(url,login='demo')],'full',data=dict(source='agent'))
 prove(r)
 q,=r['questions']
-assert q['kind']=='sign-in' and ['Site',site] in q['facts']
+assert q['kind']=='sign-in' and ['Site',site] in q['facts'] and 'Team A' in r['answers'][0][1],r
+r=task('Read my account',[read(url,login='demo')],'full')
+prove(r)
+assert not r['questions'] and 'Team A' in r['answers'][0][1],r
+# It doesn't have to know the name: a page that wants a sign-in gets the one he saved for it.
+pages['/mine']='<body><form><input type=password></form><script>if(document.cookie.includes("fixture=blue"))document.body.innerText="Team B"</script>'
+r=task('What does my team do?',[read(site+'/mine')],'full')
+prove(r)
+assert not r['questions'] and 'Team B' in r['answers'][0][1],r
+# Without full access it is not even offered for a site he didn't name.
+r=task('What does my team do?',[read(site+'/mine')],'guard')
+assert [q['kind'] for q in r['questions']]==['question'] and 'Team B' not in r['answers'][0][1],r
+r=task('Use demo to read '+url,[read(url,login='demo')],'guard')
+assert [q['kind'] for q in r['questions']]==['sign-in'],r
+r=task('Use demo to read '+url,[read(url,login='demo'),read(url)],'full')
+prove(r)
+assert not r['questions'],r
 assert 'Team A' in r['answers'][0][1] and 'Guest' in r['answers'][1][1],r
 r=task('Use demo to read '+url,[read(serve()+'/account',login='demo')],'full')
 assert not hits and not r['questions'] and r['answers'][0][0],r
@@ -452,6 +471,89 @@ fn guarded_reads_remember_no_and_never_ask_the_same_question_twice() {
     run(r#"
 r=task('Find an example',[read(site+'/a'),read(site+'/b')],answer=lambda q:dict(choice='no'))
 assert len(r['questions'])==1 and not hits and all(e for e,_ in r['answers']),r
+"#);
+}
+
+#[test]
+fn a_change_of_access_counts_for_the_turn_under_way() {
+    run(r#"
+# Full access is the answer to an open question about a site, and to those that would follow.
+def allow(q):
+    call('task.set',id=q['task'],access='full')
+r=task('Find an example',[read(site+'/a'),read(site+'/b')],answer=allow)
+prove(r)
+assert len(r['questions'])==1 and len(hits)==2,(r,hits)
+assert call('ask.get',id=r['questions'][0]['id'])['state']=='withdrawn'
+# To an open question about an account as well.
+(home/'logins').mkdir(exist_ok=True)
+(home/'logins'/'demo.json').write_text(json.dumps(dict(signed='mock',url=site,cookies=[dict(name='fixture',value='blue',domain='127.0.0.1',path='/')])))
+pages['/account']='<body><script>document.body.innerText=document.cookie.includes("fixture=blue")?"Team A":"Guest"</script>'
+r=task('Read '+site+'/account',[read(site+'/account',login='demo')],answer=allow)
+prove(r)
+assert [q['kind'] for q in r['questions']]==['sign-in'] and 'Team A' in r['answers'][0][1],r
+# What it sends is still his to look at: full access is no answer to that.
+pages['/form']='<form method=post action=/send><input name=text value=hi><button>Send</button></form>'
+def look(q):
+    if q['kind']!='act':return dict(choice='yes')
+    call('task.set',id=q['task'],access='full')
+    time.sleep(1)
+    assert call('ask.get',id=q['id'])['state']=='open' and not writes()
+    return dict(choice='no')
+r=task('Send at '+site+'/form',[read(site+'/form'),press(button='Send')],answer=look)
+assert [q['kind'] for q in r['questions']]==['act'] and not writes(),r
+# Taking it back counts at once too.
+def less(q):
+    if q.get('free'):call('task.set',id=q['task'],access='guard')
+    return dict(choice='text',text='Go on') if q.get('free') else dict(choice='no')
+r=task('Find an example',[read(site+'/a'),('ask',dict(text='Which one?')),read(site+'/b')],'full',less)
+assert len(r['questions'])==2 and [p for *_,p,_ in hits]==['/a'],(r,hits)
+"#);
+}
+
+#[test]
+fn full_access_has_a_whole_browser_which_still_asks_before_it_sends() {
+    run(r#"
+(home/'logins').mkdir(exist_ok=True)
+(home/'logins'/'demo.json').write_text(json.dumps(dict(signed='mock',url=site,cookies=[dict(name='fixture',value='blue',domain='127.0.0.1',path='/')])))
+def code(text,**args):return ('run',dict(code=text,**args))
+# Like mail: nothing is on the page before its script has loaded more, and what it was given stays between calls.
+pages['/mail']='<body><script>setTimeout(()=>{document.body.innerHTML="<h1>"+(document.cookie.includes("fixture=blue")?"Inbox A":"Guest")+"</h1><form method=post action=/send><label>Text<input name=text></label><button>Send</button></form>"},2500)</script>'
+look="await open('"+site+"/mail'); return snap({expect:{h1:/./},timeout:8000})"
+r=task('What is new in my mail?',[code(look,login='demo'),code("return (await page.locator('h1').textContent())")],'full')
+prove(r)
+assert not r['questions'] and all('Inbox A' in t for _,t in r['answers']) and not writes(),r
+# What it sends is held and shown, once, and nothing goes without a yes.
+send=code("await page.getByLabel('Text').fill('hello'); return approve(page.getByRole('button',{name:'Send'}),'Sends the message')")
+def see(q):
+    assert q['kind']=='act' and ['Method','POST'] in q['facts'] and any('hello' in v for _,v in q['facts']) and not writes(),q
+    return dict(choice='yes')
+r=task('Send hello from my mail',[code(look,login='demo'),send],'full',see)
+prove(r)
+assert len(r['questions'])==1 and [b for _,b in writes()]==['text=hello'] and r['task']['line']=='Request sent',(r,writes())
+r=task('Send hello from my mail',[code(look,login='demo'),send,send],'full',lambda q:dict(choice='no'))
+assert len(r['questions'])==1 and not writes() and r['task']['state']=='failed' and all(e for e,_ in r['answers'][1:]),r
+# A click that isn't approved sends nothing either.
+r=task('What is new in my mail?',[code(look,login='demo'),code("await page.evaluate(()=>document.forms[0].submit()); await sleep(500); return 'ok'"),code("await page.getByRole('button',{name:'Send'}).click()")],'full')
+assert not r['questions'] and not writes(),r
+# Without full access there is none of it, nor for an agent's words.
+r=task('What is new in my mail?',[code(look,login='demo')],'guard')
+assert r['answers'][0][0] and 'full access' in r['answers'][0][1] and not hits,r
+r=task('What is new in my mail?',[code(look,login='demo')],'full',data=dict(source='agent'))
+assert r['answers'][0][0] and not hits,r
+# Given on the way, it is there at once. Taken back, a script under way ends.
+def allow(q):call('task.set',id=q['task'],access='full')
+r=task('Find an example',[read(site+'/a'),code(look,login='demo')],answer=allow)
+prove(r)
+assert 'demo' in r['answers'][0][1] and 'Inbox A' in r['answers'][1][1],r
+def later():
+    for _ in range(200):
+        if any(p=='/mail' for *_,p,_ in hits):break
+        time.sleep(.05)
+    call('task.set',id=call('task.list')[0]['id'],access='guard')
+hits.clear()
+threading.Thread(target=later).start()
+r=task('What is new in my mail?',[code("await open('"+site+"/mail'); await sleep(60000); return 'late'",login='demo')],'full')
+assert r['seconds']<20 and 'late' not in r['answers'][0][1],r
 "#);
 }
 

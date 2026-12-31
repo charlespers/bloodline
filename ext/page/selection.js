@@ -210,7 +210,9 @@
     addBtn('Ask', () => renderExpanded('ask'));
     addBtn('Summarise', () => dispatchAction('summarise'));
     addBtn('Translate', () => dispatchAction('translate'));
+    addBtn('Mark', () => { UI.unmount(SLOT); globalThis.__blMargin?.do('mark'); }, '', 'Alt+Shift+M. With a note: Alt+Shift+N');
     addBtn('Add to task', () => renderExpanded('task'));
+    addBtn('Tell me when…', () => { hide(); globalThis.__blEyeHow = 'selection'; sendMsg({ type: 'page.need', mod: 'eye' }); });
     addBtn('Copy', () => dispatchAction('copy'));
 
     for (const sk of siteSkills.slice(0, 2)) {

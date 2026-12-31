@@ -236,7 +236,7 @@ test('SAFE-05 SAFE-08 SAFE-19 the first account: typed once, kept encrypted, loc
 test('accounts from his Chrome: he picks the sites, and agents have them without a window', async (d, c) => {
   hisChrome(d.home)
   const p = await c.open('task.html?screen=setup&of=signins', [360, 800])
-  await push(p, 'Use accounts from your Chrome')
+  await push(p, 'Use browser accounts')
   await has(p, 'Your AI plans are left out.')
   await has(p, 'shop.example')
   await lacks(p, 'ads.example')

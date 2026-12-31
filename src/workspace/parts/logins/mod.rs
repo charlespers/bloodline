@@ -3,11 +3,14 @@
 pub mod bring;
 pub mod check;
 pub mod human;
+pub mod keys;
 pub mod lost;
+pub mod passwords;
 pub mod private;
 pub mod refusals;
 mod remove;
 pub mod vault;
+pub mod who;
 use super::asks::{self, Kind};
 use crate::workspace::{Caller, Fault, Module, Op, Reply, Workspace, args};
 use crate::{ask, login, paths, session};
@@ -17,7 +20,7 @@ use std::{fs, sync::Arc, thread};
 
 pub const MODULE: Module = Module {
     name: "logins",
-    migrations: &[],
+    migrations: &[who::TABLE, keys::TABLE],
     ops: &[
         ("private.plans", Op::Read(private::plans)),
         ("private.turn", Op::Slow(private::run)),
@@ -33,11 +36,19 @@ pub const MODULE: Module = Module {
         ("login.list", Op::Slow(list)),
         ("login.handoff", Op::Slow(|w, c, a| human::handoff(w, c, a, false))),
         ("login.secret", Op::Slow(|w, c, a| human::handoff(w, c, a, true))),
+        ("login.code", Op::Slow(keys::code::receive)),
+        ("login.keys", Op::Slow(keys::start)),
         ("login.open", Op::Slow(|w, c, a| open(w, c, a, false))),
         ("login.refresh", Op::Slow(|w, c, a| open(w, c, a, true))),
         ("login.chrome", Op::Slow(bring::sites)),
         ("login.bring", Op::Slow(bring::bring)),
+        ("login.reset", Op::Write(who::reset)),
+        ("login.identify", Op::Slow(who::identify)),
         ("login.forget", Op::Slow(remove::forget)),
+        ("password.list", Op::Slow(passwords::list)),
+        ("password.bring", Op::Slow(passwords::from_chrome)),
+        ("password.add", Op::Slow(passwords::add)),
+        ("password.forget", Op::Slow(passwords::forget)),
     ],
     start: |ws| {
         session::clean_profiles();
@@ -69,7 +80,7 @@ fn names(dir: &str) -> Result<Vec<String>, Fault> {
     names.sort();
     Ok(names)
 }
-fn list(_: &Arc<Workspace>, c: Caller, _: Value) -> Reply {
+fn list(ws: &Arc<Workspace>, c: Caller, _: Value) -> Reply {
     user(c)?;
     let mut all = std::collections::BTreeMap::new();
     for n in names("logins")? {
@@ -88,7 +99,12 @@ fn list(_: &Arc<Workspace>, c: Caller, _: Value) -> Reply {
         };
         let generation = item.as_ref().map(|l| paths::key(&l.signed));
         let confirmed = item.as_ref().and_then(|l| l.confirmed);
-        all.insert(n.clone(), (generation,json!({"name":n,"site":site,"account":item.and_then(|l|l.account),"threads":[],"used":null,"confirmed":confirmed,"status":status})));
+        all.insert(n.clone(), (generation,json!({"name":n,"site":site,"imported":item.as_ref().is_some_and(|l|l.from.is_some()),"profile":item.as_ref().and_then(|l|l.from.clone()),"account":item.and_then(|l|l.account),"threads":[],"used":null,"confirmed":confirmed,"status":status})));
+    }
+    for (name, (generation, item)) in &mut all {
+        if let Some(generation) = generation {
+            who::describe(ws, name, generation, item)?;
+        }
     }
     for n in names("threads")? {
         let path = paths::state().join("threads").join(format!("{n}.json"));
@@ -128,7 +144,13 @@ fn open(ws: &Arc<Workspace>, c: Caller, a: Value, refresh: bool) -> Reply {
         return Err(Fault::new("arguments", "Use up to 128 characters for the account."));
     }
     let url = match url {
-        None => login::load(&name)?.url,
+        None => {
+            let old = login::load(&name)?;
+            if refresh && old.keys.is_some() && account.is_none() {
+                return keys::review(ws, name, old, true);
+            }
+            old.url
+        }
         Some(url) if !refresh => url,
         _ => return Err(Fault::new("arguments", "Refresh uses the saved address.")),
     };

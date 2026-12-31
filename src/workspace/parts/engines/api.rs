@@ -112,7 +112,7 @@ pub fn run(turn: &mut Turn) -> Result<()> {
     let plan = plans::get(&db, &turn.engine)?;
     let personal: bool = db.query_row("SELECT source='user' FROM task WHERE id=?", [&turn.task], |r| r.get(0))?;
     drop(db);
-    if !personal || turn.previous.is_some() || turn.scope.access == "draft" {
+    if !personal || turn.previous.is_some() || turn.scope.access(&turn.ws) == "draft" {
         return Err("Start a separate personal task for each paid request.".into());
     }
     let model = plan["models"][0].as_str().ok_or("Configure an API model first.")?;

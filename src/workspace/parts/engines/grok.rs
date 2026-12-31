@@ -49,7 +49,7 @@ pub fn models(path: &str) -> Reply {
 pub fn run(turn: &mut Turn) -> Result<()> {
     let user: bool =
         turn.ws.store.read().query_row("SELECT source='user' AND access='full' FROM task WHERE id=?", [&turn.task], |r| r.get(0))?;
-    if !user || turn.scope.access != "full" || turn.previous.is_some() {
+    if !user || turn.scope.access(&turn.ws) != "full" || turn.previous.is_some() {
         return Err("Start a new full-access personal task for Grok.".into());
     }
     let model = turn.model.clone().ok_or("Choose a Grok model.")?;

@@ -83,6 +83,9 @@ pub fn now(tx: &Connection, changes: &mut Changes, id: &str, state: &str, line: 
         seen=CASE WHEN ?1='stopped' AND ?2='Stopped' THEN unixepoch('subsec') ELSE seen END WHERE id=?3",
         params![state, line, id],
     )?;
+    if state == "working" && !line.is_empty() {
+        super::wall::does(format!("task-{id}"), line.into());
+    }
     tell(tx, changes, id)
 }
 /// Adds to a conversation. The role is "user", "agent", "tool" or "note". A "partial" one is completed with `write`.
@@ -173,7 +176,7 @@ impl Default for List {
 }
 fn list(ws: &Arc<Workspace>, _: Caller, arg: Value) -> Reply {
     let a: List = args(arg)?;
-    let db = ws.store.read();
+    let db = ws.store.list();
     let mut ask = db
         .prepare(&format!("SELECT {FIELDS} FROM task WHERE archived = ? AND (?2 IS NULL OR project = ?2) ORDER BY changed DESC LIMIT ?"))?;
     let rows = ask.query_map(params![a.archived, a.project, a.limit.min(1000)], task)?;
@@ -255,14 +258,34 @@ fn set(ws: &Arc<Workspace>, caller: Caller, arg: Value) -> Reply {
     }
     let _guard = (a.project.is_some() || a.archived.is_some() || a.access.is_some()).then(|| super::asks::DISPATCH.lock().unwrap());
     ws.change(|tx, changes| {
+        // Naming title or project in SET fires search and conversation triggers even if neither changes.
+        if let Set { id, seen, title: None, project: None, engine: None, model: None, access: None, archived: None } = &a {
+            if !seen || tx.execute("UPDATE task SET seen=unixepoch('subsec') WHERE id=? AND seen<changed", [id])? == 0 {
+                return Ok(());
+            }
+            return tell(tx, changes, id);
+        }
         tx.execute(
             "UPDATE task SET title = COALESCE(?2, title), project = CASE WHEN ?3 = '' THEN NULL ELSE COALESCE(?3, project) END,
              engine = COALESCE(?4, engine), model = CASE WHEN ?5 = '' THEN NULL ELSE COALESCE(?5, model) END, access = COALESCE(?6, access),
              archived = COALESCE(?7, archived), seen = CASE WHEN ?8 THEN unixepoch('subsec') ELSE seen END WHERE id = ?1",
             params![a.id, a.title, a.project, a.engine, a.model, a.access, a.archived, a.seen],
         )?;
+        // It counts at once, for the turn under way and for what waits behind it. What a routine or a wait may do is not set here.
+        if let Some(access) = &a.access {
+            tx.execute(
+                "UPDATE route SET access=?2 WHERE message IN (SELECT id FROM message WHERE task=?1 AND role='user'
+                 AND state IN ('queued','waiting','delivered') AND json_type(data,'$.routine') IS NULL
+                 AND json_type(data,'$.run') IS NULL AND json_type(data,'$.wake') IS NULL)",
+                params![a.id, access],
+            )?;
+        }
         tell(tx, changes, &a.id)
     })?;
+    if a.access.is_some() {
+        super::asks::moved();
+        engines::narrowed(ws, &a.id);
+    }
     one(&ws.store.read(), &a.id)
 }
 #[derive(Deserialize)]
@@ -364,12 +387,18 @@ fn put_draft(ws: &Arc<Workspace>, _: Caller, arg: Value) -> Reply {
     let a: Draft = args(arg)?;
     let data = a.data.unwrap_or(json!({}));
     ws.change(|tx, changes| {
-        if a.text.is_empty() && data == json!({}) {
-            tx.execute("DELETE FROM draft WHERE place = ?", [&a.place])?;
+        let changed = if a.text.is_empty() && data == json!({}) {
+            tx.execute("DELETE FROM draft WHERE place = ?", [&a.place])?
         } else {
-            tx.execute("INSERT OR REPLACE INTO draft VALUES (?, ?, ?, unixepoch())", params![a.place, a.text, data.to_string()])?;
+            tx.execute(
+                "INSERT INTO draft VALUES (?1, ?2, ?3, unixepoch()) ON CONFLICT(place)
+                 DO UPDATE SET text=?2, data=?3, at=excluded.at WHERE text<>?2 OR data<>?3",
+                params![a.place, a.text, data.to_string()],
+            )?
+        };
+        if changed != 0 {
+            changes.add("drafts", "draft", &a.place, json!({ "text": a.text, "data": data }));
         }
-        changes.add("drafts", "draft", &a.place, json!({ "text": a.text, "data": data }));
         Ok(json!({}))
     })
 }

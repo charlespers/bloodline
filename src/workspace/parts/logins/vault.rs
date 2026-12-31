@@ -30,6 +30,9 @@ fn marker() -> PathBuf {
 pub fn enrolled() -> bool {
     marker().try_exists().unwrap_or(true)
 }
+pub(super) fn epoch() -> u64 {
+    SCREEN.lock().unwrap().1
+}
 pub fn unlocked() -> bool {
     KEY.lock().unwrap().is_some()
 }
@@ -209,6 +212,11 @@ pub(super) fn status(_: &Arc<Workspace>, c: Caller, _: Value) -> Reply {
 
 pub(super) fn unlock(ws: &Arc<Workspace>, c: Caller, protect: bool) -> Reply {
     user(c)?;
+    let done = open(ws, protect)?;
+    let _ = fs::remove_file(by_hand());
+    Ok(done)
+}
+fn open(ws: &Arc<Workspace>, protect: bool) -> Reply {
     let _turn = TURN.try_lock().map_err(|_| "Another unlock is in progress.")?;
     let epoch = SCREEN.lock().unwrap().1;
     present(ws)?;
@@ -248,6 +256,26 @@ pub(super) fn unlock(ws: &Arc<Workspace>, c: Caller, protect: bool) -> Reply {
 pub fn screen(ws: &Arc<Workspace>, locked: bool) {
     shut(ws, Some(locked))
 }
+/// With the screen, his sign-ins are there again, and also after a restart: the bar tells every new daemon how the screen is. Not when
+/// he locked them himself.
+pub fn again(ws: &Arc<Workspace>) {
+    if !enrolled() || unlocked() || by_hand().exists() {
+        return;
+    }
+    let ws = ws.clone();
+    std::thread::spawn(move || {
+        // The keyring may open a moment after the screen does.
+        for wait in [0, 2, 10] {
+            std::thread::sleep(std::time::Duration::from_secs(wait));
+            if unlocked() || by_hand().exists() || open(&ws, false).is_ok() {
+                return;
+            }
+        }
+    });
+}
+fn by_hand() -> PathBuf {
+    paths::state().join("logins/.locked")
+}
 fn shut(ws: &Arc<Workspace>, away: Option<bool>) {
     let mut screen = SCREEN.lock().unwrap();
     if let Some(lock) = away {
@@ -259,6 +287,7 @@ fn shut(ws: &Arc<Workspace>, away: Option<bool>) {
     screen.1 += 1;
     let active = KEY.lock().unwrap().take().is_some();
     drop(screen);
+    super::asks::moved();
     crate::browser::close_windows(None);
     if let Ok(d) = ws.daemon() {
         d.lock_sessions()
@@ -269,6 +298,9 @@ fn shut(ws: &Arc<Workspace>, away: Option<bool>) {
 }
 pub(super) fn lock(ws: &Arc<Workspace>, c: Caller, _: Value) -> Reply {
     user(c)?;
+    if enrolled() {
+        atomic(&by_hand(), b"")?;
+    }
     shut(ws, None);
     Ok(json!({"locked":true}))
 }

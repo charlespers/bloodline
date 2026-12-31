@@ -43,20 +43,39 @@ function told(body, rows) {
   const has = rows.map(r => r.name + '\n' + r.value)
   return all.length > 0 && all.every(([k, v]) => has.includes(k + '\n' + v))
 }
+/** The requests of several rows, one under the other. A body that says no more than the fields above it is left out. */
+export function each(rows) {
+  let from = 0
+  return rows.filter((r, i) => {
+    if (r.name === 'Row') from = i
+    return r.name !== 'Body' || r.marks.length || !told(r.value, rows.slice(from, i))
+  }).map(r => ({ ...r, name: r.name.replace(/^Request\./, '↳ ') }))
+}
 /** `sent` is what goes out, `rows` the rest. Only a request that is being held has both. `first` marks what has to stand open: who, what
  * about, the message, amounts, and whatever isn't as one would expect. */
-export function sift({ facts = [], marks = [] }, showAll = false) {
+export function sift({ facts = [], marks = [], job }, showAll = false) {
   const all = facts.map(([name, value], i) => ({ name, value: String(value), marks: marks.filter(m => m.fact === i).map(m => m.why) }))
   if (showAll || all[0]?.name !== 'Method' || all[1]?.name !== 'Address') return { held: false, act: [], sent: [], rows: all }
   const button = all.findIndex(f => f.name === 'Button')
   const [method, address] = all
   const request = all.slice(2, button < 0 ? undefined : button)
   const sent = request.filter(f => f.name !== 'Body' || !told(f.value, request))
+  // No button or page to compare in a browser script. Always show the
+  // destination. A field named "Account" must not look like the sign-in.
+  if (job === 'cdp') {
+    const rows = [method, address, ...sent].map(f => ({ ...f, first: true }))
+    return { held: true, act: [], sent: rows, rows: [] }
+  }
   const rows = []
   const page = button < 0 ? null : all[button + 1]
   for (const f of button < 0 ? [] : all.slice(button + 2)) {
     // Its name says nothing to him. What is in it stands with the rest, and is marked there when it is odd.
     if (f.name === 'Hidden field') continue
+    // Keep the session identity open even when the page echoes it as a field.
+    if (f.name === 'Account' && f.value !== 'Thread session' && f === all.findLast(r => r.name === 'Account')) {
+      rows.push({ ...f, name: 'Signed in as', first: true })
+      continue
+    }
     // "yes" or "1" on the page and in the request need not be the same thing. A long value, or one of the same name, is.
     const same = [...sent.filter(r => last(r.name) === f.name.toLowerCase() || r.value.length > 5), ...(f.name === 'Destination' ? [address, { ...page, value: page?.value.split(/[?#]/)[0] }] : [])].find(r => r.value === f.value)
     if (!same) rows.push(f.name === 'Account' && f.value === 'Thread session' ? { ...f, value: 'None that you saved' } : f)
@@ -66,7 +85,7 @@ export function sift({ facts = [], marks = [] }, showAll = false) {
   // The page shows one thing under this name and sends another.
   // The button may say the amount already.
   const says = v => button >= 0 && v.split(', ').every(x => all[button].value.includes(x))
-  for (const f of rows) f.first = f.marks.length > 0 || f.name === 'Beside it' || (f.name === 'Amounts shown' && !says(f.value)) || sent.some(r => last(r.name) === f.name.toLowerCase())
+  for (const f of rows) f.first ||= f.marks.length > 0 || f.name === 'Beside it' || (f.name === 'Amounts shown' && !says(f.value)) || sent.some(r => last(r.name) === f.name.toLowerCase())
   const out = sent.map(f => ({ ...f, name: name(f.name), rank: rank(last(f.name)), draft: MESSAGE.test(f.name.replace('Request.', '')) })).sort((a, b) => a.rank - b.rank)
   for (const f of out) f.first = f.marks.length > 0 || f.rank < 9 || f.name === 'Body'
   // Nothing in it that we know: then all of it is what he has to look at.

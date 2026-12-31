@@ -72,8 +72,9 @@ pub fn status(ws: &Arc<Workspace>, _: Caller, _: Value) -> Reply {
 }
 fn report(ws: &Workspace, state: &str, why: &str) -> Result<()> {
     ws.change(|tx, changes| {
-        tx.execute("UPDATE t3_link SET state=?,why=?", params![state, why])?;
-        changes.add("threads", "t3", "t3", json!({"state":state,"why":why}));
+        if tx.execute("UPDATE t3_link SET state=?1,why=?2 WHERE state IS NOT ?1 OR why IS NOT ?2", params![state, why])? != 0 {
+            changes.add("threads", "t3", "t3", json!({"state":state,"why":why}));
+        }
         Ok(())
     })
 }

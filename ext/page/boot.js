@@ -6,7 +6,6 @@
   let timer = 0;
   let altAt = 0;
   let altClean = false;
-  let disabled = null;
   let loading = Object.create(null);
 
   const editable = (node) => {
@@ -18,20 +17,14 @@
 
   const hostKey = () => location.hostname || location.protocol;
 
-  const isDisabled = () => {
-    if (disabled !== null) return Promise.resolve(disabled);
-    return new Promise((resolve) => {
-      try {
-        chrome.storage.local.get('bl_sel_off', (res) => {
-          const map = (res && res.bl_sel_off) || {};
-          disabled = !!map[hostKey()];
-          resolve(disabled);
-        });
-      } catch {
-        resolve(false);
-      }
-    });
-  };
+  // Asked when he selects something. Listening for it would bring every letter he writes in the panel to every page.
+  const isDisabled = () => new Promise((resolve) => {
+    try {
+      chrome.storage.local.get('bl_sel_off', (res) => resolve(!!(res && res.bl_sel_off || {})[hostKey()]));
+    } catch {
+      resolve(false);
+    }
+  });
 
   const need = (mod, detail) => {
     if (loading[mod]) return;
@@ -84,6 +77,9 @@
     clearTimeout(timer);
   }, { passive: true, capture: true });
 
+  // What the menu was opened on. Chrome doesn't say.
+  document.addEventListener('contextmenu', (e) => { globalThis.__blAt = e.composedPath()[0]; }, { passive: true, capture: true });
+
   document.addEventListener('pointerup', (e) => {
     if (!e.isTrusted) return;
     dragging = false;
@@ -123,21 +119,12 @@
       } else if (k === 'h') {
         e.preventDefault();
         need('handle-this');
+      } else if (k === 'w') {
+        e.preventDefault();
+        need('eye');
       }
     }
   }, { capture: true });
-
-  try {
-    chrome.storage.onChanged.addListener((changes, area) => {
-      if (area === 'local' && changes.bl_sel_off) {
-        const map = changes.bl_sel_off.newValue || {};
-        disabled = !!map[hostKey()];
-        if (disabled && globalThis.__blSelection) globalThis.__blSelection.hide();
-      }
-    });
-  } catch {
-    // ignore
-  }
 
   // Only load Gmail/Slack thread chip automatically on Gmail or Slack origins
   const h = location.hostname;

@@ -1,0 +1,9 @@
+<!doctype html><html lang="en"><title>A stream</title><meta property="og:type" content="video.other"><h1>A stream</h1>
+<div id="here"></div>
+<script>
+  // As players of streams do: the video comes late, and the list of its files is read by a script.
+  setTimeout(async () => {
+    here.innerHTML = '<video controls width="640" height="360" src="talk.webm"></video>'
+    await fetch('master.m3u8?key=1')
+  }, 700)
+</script>

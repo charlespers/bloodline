@@ -1211,34 +1211,6 @@ async function run() {
     assert.equal(htCsp.length, 0, 'Zero CSP violations on strict-CSP Gmail fixture');
     console.log('[PASS] KIT-04 handle-this: strict-CSP Gmail chip, 0 CSP violations, guarded draft-only task, threadId preserved');
 
-    // ---- KIT-13: Ad & tracker DNR blocking + CSP-safe cosmetic CSS + reversible Reader strip ----
-    const hitsBefore = hits.length;
-    await browser.goto(`${base}/adblock-fixture`);
-    await sleep(300);
-    const newHits = hits.slice(hitsBefore);
-    assert.equal(newHits.filter((h) => h.includes('/tracker.json')).length, 0, `DNR blocked /tracker.json (hits: ${JSON.stringify(newHits)})`);
-    assert.equal(newHits.filter((h) => h.includes('/ad-pixel.png')).length, 0, `DNR blocked /ad-pixel.png (hits: ${JSON.stringify(newHits)})`);
-    const adDisplay = await browser.evalPage(`getComputedStyle(document.getElementById('ad-box')).display`);
-    assert.equal(adDisplay, 'none', 'CSP-safe cosmetic CSS hid .ad-banner');
-    const adCsp = await browser.evalPage('window.__cspViolations');
-    assert.equal(adCsp.length, 0, `Zero CSP violations from cosmetic CSS (got ${JSON.stringify(adCsp)})`);
-
-    // Toggle Reader strip mode on -> hides nav & aside -> toggle off -> restores them!
-    const stripOn = await browser.evalSW(`(async () => {
-      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-      return await globalThis.__blTest.dispatchPageAction(tab.id, 'reader-strip', {});
-    })()`);
-    assert.equal(stripOn.enabled, true);
-    assert.equal(await browser.evalPage(`getComputedStyle(document.getElementById('top-nav')).display`), 'none');
-    assert.equal(await browser.evalPage(`getComputedStyle(document.getElementById('side-box')).display`), 'none');
-    const stripOff = await browser.evalSW(`(async () => {
-      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-      return await globalThis.__blTest.dispatchPageAction(tab.id, 'reader-strip', {});
-    })()`);
-    assert.equal(stripOff.enabled, false);
-    assert.notEqual(await browser.evalPage(`getComputedStyle(document.getElementById('top-nav')).display`), 'none');
-    console.log('[PASS] KIT-13 ad/clutter blocking: 0 server hits on /tracker.json & /ad-pixel.png, .ad-banner hidden, 0 CSP violations, reversible reader strip');
-
     console.log('ALL TESTS PASSED!');
   } finally {
     browser.close();

@@ -31,18 +31,24 @@ const HELP: &str = "bloodline: background browser sessions for coding agents, on
   bloodline job list|wait|cancel [ID]    [--wait S] [--all]
   bloodline memory search WORDS | memory get ID | memory propose TEXT | history search WORDS
   bloodline steer TASK TEXT [--now]
-  bloodline session [list|stop|resume] [--engine blood|chrome] [--login NAME] [--read-only | --no-read-only] [--close]
+  bloodline session [list|stop|resume] [--engine blood|lightpanda|chrome|firefox] [--login NAME] [--read-only | --no-read-only] [--close]
+  bloodline cdp [--thread NAME] [--engine chrome] [--login NAME]    private address for one script. Review writes in the panel
+  bloodline check URL|localhost:PORT [--playwright]    try the app without a sign-in or posts
   bloodline private MODEL     one offline question from standard input, no saved task
   bloodline login NAME URL    sign in yourself, in a window of its own, and save it for agents
-  bloodline login --from-chrome [SITE...]   let agents use accounts you are signed in to in your Chrome; without a site, list them
+  bloodline login --from BROWSER [--profile NAME] [SITE...]   list accounts or let agents use the sites you name (including firefox and zen)
+  bloodline password [--from-chrome [SITE...] | add ADDRESS USER | forget NAME]   passwords agents may type, but never see
   bloodline approve           review questions and answer them
-  bloodline status | stop [--force]
-  bloodline setup [--plan | --remove]   the panel in Chrome, its key and the bar, with one password; or take all of it back
+  bloodline status | stop [--force]     status shows which browser worked for each site
+  bloodline setup agents [--plan] [--remove] [--yes]   review and connect your coding tools, or undo it
+  bloodline setup [--browser NAME,...] [--plan | --remove]   the panel in your default browser, its key and the bar, with one password; or take all of it back
+  bloodline rollback          go back one install.sh update without changing the workspace
   bloodline setup --import FOLDER [--yes]   preview bookmarks, notes and password files; --yes imports
   bloodline doctor [--fix]    what is wrong, and what repairs it
   bloodline open [questions | task:ID | URL]   the small window, the questions or a task in it, or a page in a window of its own
-  bloodline browser [URL]     a browser of its own with the panel in it, which starts with what you have in Chrome
-  bloodline browser --import  bring your Chrome's sign-ins, bookmarks, history and passwords into it anew
+  bloodline dock              show the panel beside your windows, or put it away; setup gives it a key
+  bloodline browser [URL]     a browser of its own with the panel in it, which starts with what you have in your browser
+  bloodline browser --import [--from NAME] [--profile NAME]  preview the move or update sign-ins; repeat with --yes
   bloodline screen           draw a box and keep the picture in a task
   bloodline pages off | on    keep every page of your Chrome from the workspace, at once
   bloodline profiles [allow | stop] [ID]   which of your Chrome profiles show your tasks
@@ -70,17 +76,26 @@ fn main() {
         "hooks" => hooks::settings(args.collect()),
         "task-mcp" => task_mcp::serve().map(|_| true),
         "local-chat" => offline::serve().map(|_| true).map_err(|e| e.to_string()),
-        "login" if env::args().nth(2).as_deref() == Some("--from-chrome") => {
-            workspace::parts::logins::bring::command(args.skip(1).collect())
+        "password" => workspace::parts::logins::passwords::command(&env::args().skip(2).collect::<Vec<_>>()),
+        "login" if matches!(env::args().nth(2).as_deref(), Some("--from-chrome" | "--from")) => {
+            let mut words: Vec<_> = args.collect();
+            if words[0] == "--from-chrome" {
+                words.splice(..1, ["--from".into(), "chrome".into()]);
+            }
+            workspace::parts::logins::bring::command(words)
         }
+        "check" => workspace::parts::qa::command(args.collect()),
         "browser" => workspace::parts::desk::own::command(args.collect()),
         "mcp" => client::pipe().map(|_| true),
         "daemon" => daemon::serve().map(|_| true),
         "native-host" => workspace::bridge::native_host().map(|_| true),
+        "rollback" if env::args().len() == 2 => workspace::parts::desk::update::rollback(),
         "far" => workspace::parts::far::pipe().map(|_| true),
         // Chrome starts it with the extension's address, and nothing else.
         c if c.starts_with("chrome-extension://") => workspace::bridge::native_host().map(|_| true),
         "screen" => workspace::parts::screen::capture(),
+        "dock" => workspace::parts::desk::dock::command(&args.collect::<Vec<_>>()),
+        "launcher" => workspace::parts::desk::launcher::command(&args.collect::<Vec<_>>()),
         "bar" => workspace::parts::desk::bar::run().map(|_| true),
         "phone" => workspace::parts::reach::command(args.collect()),
         "setup" => setup::command(&args.collect::<Vec<_>>()),
@@ -156,6 +171,11 @@ fn run(command: &str, given: Vec<String>) -> Result<bool> {
             if let Some(id) = words.next() {
                 options.insert("id".into(), id.into());
             }
+        }
+        "cdp" if words.next().is_none() && file.is_none() && output.is_none() => {
+            options.insert("thread".into(), thread.unwrap_or_else(paths::thread).into());
+            println!("{}", workspace::bridge::once("cdp.open", options.into())?["url"].as_str().ok_or("No browser address.")?);
+            return Ok(true);
         }
         "session" | "steer" | "history" | "memory" => mcp::arguments(command, words.collect(), &mut options)?,
         "status" => {

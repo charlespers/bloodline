@@ -120,7 +120,7 @@ impl Scope {
                 return Err("Check the PDF address.".into());
             }
             // Respect a prior site refusal and a read-only task's exact URL list.
-            if !self.permission(ws, &url::Url::parse(url).map_err(|_| "Check the PDF address.")?, false)?.1 && self.access == "read" {
+            if !self.permission(ws, &url::Url::parse(url).map_err(|_| "Check the PDF address.")?, false)?.1 && self.access(ws) == "read" {
                 return Err("Use an address from the task.".into());
             }
         }

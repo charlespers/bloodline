@@ -89,9 +89,10 @@ h2 button:hover { color: var(--fg); }
   text-decoration: none;
   scroll-margin: 32px 8px;
   content-visibility: auto;
-  contain-intrinsic-size: auto 48px;
+  /* As high as its lines are, without the room above and below them. Otherwise it jumps when it comes into sight. */
+  contain-intrinsic-size: auto 36.25px;
 }
-.row.one { contain-intrinsic-size: auto 29px; }
+.row.one { contain-intrinsic-size: auto 18.85px; }
 .row:hover { background: var(--raise); }
 .row:focus, .row[aria-selected='true'], .row[aria-current='true'] { background: var(--pick); }
 .row:focus { outline: 0; }
@@ -121,6 +122,14 @@ h2 button:hover { color: var(--fg); }
 /* A task's conversation. */
 #talk { padding: 14px var(--side) 20px; font-size: 14px; line-height: 1.5; }
 #talk > * { max-width: 74ch; }
+/* Many together. What is out of sight is neither laid out nor painted. Around it is room for the line at the left edge. */
+.part { contain-intrinsic-size: auto 1000px; }
+/* It holds the room below its last line from the start, or Chrome would remember it as too low. */
+.part:not(.close, :last-child) { display: flow-root; }
+.part.past { content-visibility: auto; }
+.part > .row { content-visibility: visible; }
+#talk > .part { max-width: none; margin-inline: calc(-1 * var(--side)); padding-inline: var(--side); }
+#talk > .part > * { max-width: 74ch; }
 .said { overflow-wrap: anywhere; margin: 0 0 14px; }
 .said.user, .card, .now.bad { position: relative; }
 :is(.said.user, .card, .now.bad)::before { content: ''; position: absolute; inset-block: 0; inset-inline-start: calc(-1 * var(--side)); width: var(--bar); background: var(--is, var(--accent)); }

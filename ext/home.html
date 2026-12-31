@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>New tab</title>
+<link rel="icon" href="icons/16.png">
+<link rel="stylesheet" href="task.css">
+<link rel="stylesheet" href="home.css">
+<link rel="modulepreload" href="panel/dom.js">
+<link rel="modulepreload" href="page/middle-key.js">
+<body>
+<div id="all" class="soon">
+  <div id="page">
+    <form id="ask">
+      <p id="off" role="status" hidden></p>
+      <textarea id="line" rows="1" autofocus autocomplete="off" spellcheck="false" dir="auto" role="combobox" aria-expanded="false" aria-controls="ways" aria-label="Search, go to a site, or give an agent work" placeholder="Search, go to a site, or give an agent work"></textarea>
+    </form>
+    <div id="ways" role="listbox" aria-label="What Enter does" hidden></div>
+    <main id="lists"></main>
+    <p id="said" role="status"></p>
+  </div>
+</div>
+<script type="module" src="home.js"></script>

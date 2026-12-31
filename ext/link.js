@@ -15,6 +15,7 @@ export class Fault extends Error {
   }
 }
 
+export let ownBrowser = false
 let port = null
 let on = false
 let why = null // the Fault that keeps us off, or null while we are only connecting
@@ -58,7 +59,7 @@ export function connect() {
   const slow = setTimeout(() => port === mine && !on && (mine.disconnect(), off('It did not answer.')), 15_000)
   hello()
     .then(({ op, arg }) => port === mine && send(op, arg, { first: true }))
-    .then(() => port === mine && watching())
+    .then(reply => port === mine && ((ownBrowser = reply?.own === true), watching()))
     .then(async first => {
       // Before anyone hears that we are on: a copy that he had forgotten must not be sent back.
       if (first?.forgot) for (const f of forgets) await f(first.forgot)

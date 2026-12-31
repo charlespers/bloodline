@@ -28,6 +28,10 @@
 .know .line .own { flex: 1; }
 .know select { font: inherit; font-size: 13px; color: inherit; background: var(--bg); border: 1px solid var(--edge); padding: 5px 6px; max-width: 100%; }
 .know label { display: flex; gap: 7px; align-items: baseline; margin: 6px 0; font-size: 13px; }
+.know .apart { margin-top: 18px; }
+.know .field { display: block; }
+.know .field .own { width: 100%; margin-top: 3px; }
+.know ol { margin: 4px 0 8px; padding-inline-start: 24px; }
 .know .where { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0; }
 .know .where .own { flex: 1 1 16ch; }
 
@@ -80,3 +84,23 @@
 .know .asked { margin-top: 10px; }
 .know .bring { margin: 4px 0 14px; }
 .know .bring .pick { padding: 3px 0; margin: 0; }
+
+/* What he marked. */
+.marks .page > h2 { display: flex; gap: 12px; align-items: baseline; }
+.marks .page > h2 button { flex: 1; min-width: 0; font: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.marks .page > h2 button:hover { text-decoration: underline; }
+.marks .page > h2 span { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.marks .quoted { display: block; width: 100%; font-size: 14px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 3px; }
+.marks .quoted:hover { color: var(--accent); }
+.marks .mine:not(:empty) { cursor: text; margin: 4px 0; padding-inline-start: 10px; border-inline-start: 2px solid var(--line); color: var(--dim); }
+.marks .state { color: var(--ask); font-size: 13px; margin: 0; }
+
+/* This site. */
+.know .way { display: flex; gap: 10px; align-items: flex-start; padding: 6px 0; cursor: pointer }
+.know .way input { margin: 3px 0 0; accent-color: var(--accent); flex: none }
+.know .way b { display: block; font-weight: 500 }
+.know .way small { color: var(--dim) }
+.know .as-is { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin: 0; padding: 4px 0 }
+.know .as-is span { overflow-wrap: anywhere }
+.know .as-is button { flex: none; white-space: nowrap }
+details.clutter { margin-top: 24px; }

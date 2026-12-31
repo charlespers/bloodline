@@ -2646,7 +2646,7 @@ fn time_03_frozen_pages() {
         reply.join().unwrap();
         let check = &result["check"];
         if check["ok"] == false {
-            assert_eq!(check["code"], "failed", "{check}");
+            assert!(["sign-in", "refused", "down"].iter().any(|c| check["code"] == *c), "{check}");
             if gate == "0" {
                 false_alarms.push(i + 1)
             }

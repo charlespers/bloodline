@@ -36,8 +36,7 @@ test('FRONT-1 what he reads after a yes is true for every kind of question, and 
     d.say(t.id, 'user', 'File my hotel bill')
     const a = d.ask({ kind: 'act', job: 'j1', title: 'Send on claims.example?', choices: YES, ...ask, task: t.id })
     const q = await c.open(`task.html?id=${t.id}`, [380, 740])
-    await until(name + ': the card', () => q.run(`!!document.querySelector('.card')`))
-    await sleep(500)
+    await until(name + ': ready to answer', () => q.run(`!!document.querySelector('.card :is(.acts, .choices) button:first-child[aria-disabled=false]')`))
     const key = ask.kind === 'question' ? '1' : 'y'
     await q.key('Escape')
     await q.key(key)
@@ -47,13 +46,16 @@ test('FRONT-1 what he reads after a yes is true for every kind of question, and 
     if (end) d.receipts.set(end.id ? a.id : 'r' + a.id, { source: 'task:' + t.id, made: now(), request: a.facts, ended: now(), check: null, resolved: null, undo: null, ...end, id: end.id ? a.id : 'r' + a.id, answer: a.id, task: t.id })
     d.say(t.id, 'agent', 'The end.')
     d.task({ id: t.id, state: 'done', line: 'The end.' })
-    await until(name + ': the end', async () => /Done in/.test(await q.text('#talk')))
+    // Whoever takes a page over goes to it.
+    if (ask.kind === 'takeover') await until(name + ': the page', async () => (await q.run('location.search')).includes('screen=wall'))
+    else await until(name + ': the end', async () => /Done in/.test(await q.text('#talk')))
     if (reads) await until(name + ': what became of it', async () => reads.test(await q.text('#talk')))
     else await sleep(250)
     const said = (await q.text('#talk')).replace('File my hotel bill', '')
     assert.doesNotMatch(said, untrue, name)
     // The same when he comes back to it, and from another window than the one he answered in.
     const later = await c.open(`task.html?id=${t.id}`, [380, 740])
+    await until(name + ': the finished task reopened', async () => /Done in/.test(await later.text('#talk')))
     if (reads) await until(name + ': still', async () => reads.test(await later.text('#talk')))
     assert.doesNotMatch((await later.text('#talk')).replace('File my hotel bill', ''), untrue, name)
     if (name === 'one that never left') await later.shot('/tmp/front/unsent.png')

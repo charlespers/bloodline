@@ -66,6 +66,11 @@ pub struct Login {
     pub signed: String,
     pub confirmed: Option<f64>,
     pub account: Option<String>,
+    /// The page its name was read on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub named_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keys: Option<crate::workspace::parts::logins::keys::Binding>,
     /// The profile of his Chrome it was copied from, and what that had then.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
@@ -148,7 +153,7 @@ impl Login {
         vault::local(url) && self.cookies.iter().all(|c| c["domain"] == "127.0.0.1") && self.storage.keys().all(|u| vault::local(u))
     }
 }
-fn write(name: &str, login: &Login) -> Result<()> {
+pub(crate) fn write(name: &str, login: &Login) -> Result<()> {
     vault::write(&file(name)?, serde_json::to_vec(login).map_err(|e| e.to_string())?, login.local())
 }
 /// Saves what his own Chrome has for a site. A sign-in he made in a window of ours is never replaced by it.
@@ -156,16 +161,22 @@ pub fn bring(name: &str, url: &str, cookies: Vec<Value>, from: &std::path::Path,
     let _lock = lock()?;
     crate::workspace::parts::logins::available(name)?;
     let old = if file(name)?.try_exists().map_err(|e| e.to_string())? { Some(load(name)?) } else { None };
-    if old.as_ref().is_some_and(|o| o.from.is_none() || o.url != url) {
+    if old.as_ref().is_some_and(|o| o.from.as_deref().map(std::path::Path::new) != Some(from) || o.url != url) {
         return Err("That name is for another sign-in.".into());
     }
-    let account = old.and_then(|o| o.account);
+
     let from = Some(from.display().to_string());
     let brought = cookies.clone();
-    write(
-        name,
-        &Login { cookies, brought, url: url.into(), signed, confirmed: Some(crate::jobs::now()), account, from, ..Default::default() },
-    )
+    write(name, &Login { cookies, brought, url: url.into(), signed, confirmed: Some(crate::jobs::now()), from, ..Default::default() })
+}
+/// The same sign-in, as his Chrome has it by now. Threads that have it take over what is new.
+pub fn freshen(name: &str, before: &Login, cookies: Vec<Value>) -> Result<()> {
+    let _lock = lock()?;
+    let now = load(name)?;
+    if now.signed != before.signed || now.brought != before.brought {
+        return Ok(());
+    }
+    write(name, &Login { brought: cookies.clone(), cookies, confirmed: Some(crate::jobs::now()), ..now })
 }
 pub type Stamp = (u64, i64, i64);
 pub fn changed(name: &str) -> Option<Stamp> {
@@ -196,7 +207,7 @@ impl Window {
             return Err("That name is for another site. Choose a new name.".into());
         }
         let profile = session::profile()?;
-        let account = before.as_ref().and_then(|b| b.account.clone());
+        let account = before.as_ref().filter(|b| b.from.is_none()).and_then(|b| b.account.clone());
         let url = url.as_str();
         let browser = Browser::chrome(&profile.0, Some("about:blank"), name)?;
         let window = Window { browser, _profile: profile, name: name.into(), url: url.into(), before, account };

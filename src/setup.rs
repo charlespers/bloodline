@@ -1,10 +1,16 @@
 //! `bloodline setup`: from one command to a panel that works, and back. Every step can say whether it is done, do it, and undo it,
 //! so that running it twice changes nothing, `--plan` can show it, and `doctor` can test it.
+mod agents;
 mod crx;
+pub mod desk;
 mod import;
+#[path = "workspace/parts/desk/kin/install.rs"]
+mod install;
+mod menu;
+use crate::workspace::parts::desk::kin;
 
 use crate::paths::{self, Result};
-use crate::workspace::parts::desk::open::read_policy;
+use crate::workspace::parts::desk::{dock, open::read_policy};
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{self, Write};
@@ -17,16 +23,13 @@ include!(concat!(env!("OUT_DIR"), "/panel.rs"));
 
 const HOST: &str = "io.bloodline";
 const PLUGIN: &str = "bloodline.tasks";
-/// The one line in a file of the user's. It can't break the rest of that file, whatever happens to ours.
-const LINE: &str = "pcall(require, \"hypr.bloodline\") -- bloodline setup";
-/// Free in Omarchy 4.6.3. The first that is also free on this machine is taken.
-const KEYS: [&str; 6] = ["B", "Y", "U", "Z", "N", "D"];
 
 /// Where things go. Tests have a root and a home of their own.
 pub struct Place {
     pub share: PathBuf,
     key: PathBuf,
-    policy: PathBuf,
+    root: PathBuf,
+    pub browsers: Vec<kin::App>,
     config: PathBuf,
     test: bool,
 }
@@ -38,7 +41,8 @@ impl Place {
         Place {
             share: root.join("usr/share/bloodline"),
             key: root.join("etc/bloodline/panel.pem"),
-            policy: root.join("etc/opt/chrome/policies/managed/bloodline.json"),
+            root,
+            browsers: kin::remembered(),
             config,
             test: test.is_some(),
         }
@@ -58,7 +62,7 @@ impl Place {
     }
     /// The folder of his Chrome.
     pub fn chrome(&self) -> PathBuf {
-        self.config.join("google-chrome")
+        self.primary().dir()
     }
     fn links(&self) -> PathBuf {
         self.data().join("applications/omarchy-browser.desktop")
@@ -75,13 +79,10 @@ impl Place {
         format!("file://{}", self.share.join("updates.xml").display())
     }
     pub fn host(&self) -> PathBuf {
-        self.chrome().join(format!("NativeMessagingHosts/{HOST}.json"))
+        kin::host(&self.primary().host_dir())
     }
-    fn hyprland(&self) -> PathBuf {
+    pub fn hyprland(&self) -> PathBuf {
         self.config.join("hypr/hyprland.lua")
-    }
-    fn keys(&self) -> PathBuf {
-        self.config.join("hypr/bloodline.lua")
     }
     fn plugin(&self) -> PathBuf {
         self.config.join("omarchy/plugins").join(PLUGIN)
@@ -119,51 +120,21 @@ impl Step {
 pub const STEPS: &[Step] = &[
     Step {
         name: "panel",
-        says: |p| {
-            format!(
-                "Puts the panel's files into {}, where only root can change them, and tells Chrome to install it with {}. Chrome can stay open.",
-                show(&p.share),
-                show(&p.policy)
-            )
-        },
+        says: Place::panel_plan,
         check: check_panel,
-        apply: |p| as_root(p, "install"),
+        apply: |p| as_root(p, &format!("install:{}", p.names())),
         remove: |p| as_root(p, "remove"),
         root: true,
     },
     Step {
         name: "link",
-        says: |p| format!("Lets the panel, and no other extension, talk to bloodline: {}.", show(&p.host())),
-        check: |p| {
-            let Some(id) = p.id() else { return Todo("It needs the panel first.".into()) };
-            if fs::read(p.host()).is_ok_and(|had| had == host(&id)) {
-                Done
-            } else {
-                Todo("Chrome can't start bloodline for the panel.".into())
-            }
-        },
-        apply: |p| put(&p.host(), &host(&p.id().ok_or("The panel isn't installed.")?)),
-        remove: |p| {
-            if p.id().is_some_and(|id| fs::read(p.host()).is_ok_and(|bytes| bytes == host(&id))) { gone(&p.host()) } else { Ok(()) }
-        },
+        says: Place::link_plan,
+        check: Place::links_check,
+        apply: Place::link_all,
+        remove: Place::unlink_all,
         root: false,
     },
-    Step {
-        name: "key",
-        says: |p| {
-            format!(
-                "Shows the panel at the side of the screen with Super+{} and captures an area with Super+Alt+{}: a file of ours, {}, and one line at the end of {}. A copy of yours is kept first.",
-                key(p),
-                key(p),
-                show(&p.keys()),
-                show(&p.hyprland())
-            )
-        },
-        check: check_key,
-        apply: apply_key,
-        remove: remove_key,
-        root: false,
-    },
+    Step { name: "key", says: desk::says, check: desk::check, apply: desk::apply, remove: desk::remove, root: false },
     Step {
         name: "bar",
         says: |p| format!("Shows in the bar how many agents work and how many wait for you: {}.", show(&p.plugin())),
@@ -172,11 +143,12 @@ pub const STEPS: &[Step] = &[
         remove: remove_bar,
         root: false,
     },
+    Step { name: "menu", says: menu::says, check: menu::check, apply: menu::apply, remove: menu::remove, root: false },
     Step {
         name: "browser",
         says: |p| {
             format!(
-                "Puts Bloodline into the launcher, a browser of its own with the panel in it: {}. It starts with a copy of your Chrome's sign-ins, bookmarks, history and passwords.",
+                "Puts Bloodline into the launcher, a browser of its own with the panel in it: {}. Choose a profile to bring over or start empty.",
                 show(&p.launcher()[0])
             )
         },
@@ -240,7 +212,7 @@ fn keep_copy(path: &Path) -> Result<()> {
     }
     fs::copy(path, &copy).map(|_| ()).map_err(fail(path))
 }
-fn run(program: &str, args: &[&str]) -> Option<String> {
+pub(crate) fn run(program: &str, args: &[&str]) -> Option<String> {
     let path = paths::which(program)?;
     let out = Command::new("timeout").arg("5").arg(path).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
@@ -299,27 +271,27 @@ fn check_panel(p: &Place) -> Is {
     {
         return Todo("The panel's package is missing.".into());
     }
-    if fs::read(&p.policy).ok() != Some(policy(p, &id)) {
-        return Todo("Chrome isn't told to install the panel.".into());
+    if let Some(path) = p.policies().find(|f| fs::read(f).ok() != Some(policy(p, &id))) {
+        return Todo(format!("{} is missing or out of date.", show(&path)));
     }
     let open = |path: &Path| path.metadata().is_ok_and(|m| m.uid() != 0 || m.mode() & 0o022 != 0);
-    if !p.test && [&p.share, &dir, &p.policy].into_iter().any(|path| open(path)) {
+    if !p.test && (open(&p.share) || open(&dir) || p.policies().any(|path| open(&path))) {
         return Todo("Others than root can change the panel.".into());
     }
     if let Some(other) = other_policy(p) {
-        return Todo(format!(
-            "{} lists extensions too, and Chrome reads only one of the two lists. Move its entries into {}.",
-            show(&other),
-            show(&p.policy)
-        ));
+        return Todo(format!("{} lists extensions too. The browser reads only one list.", show(&other)));
     }
     Done
 }
-/// Chrome keeps one file's list and says nothing about the other.
 fn other_policy(p: &Place) -> Option<PathBuf> {
-    fs::read_dir(p.policy.parent()?).ok()?.flatten().map(|f| f.path()).find(|path| {
-        let has = |text: Vec<u8>| serde_json::from_slice::<Value>(&text).is_ok_and(|v| v.get("ExtensionInstallForcelist").is_some());
-        *path != p.policy && fs::read(path).is_ok_and(has)
+    p.policies().find_map(|file| {
+        if file.is_symlink() || (file.exists() && !p.id().is_some_and(|id| fs::read(&file).ok() == Some(policy(p, &id)))) {
+            return Some(file);
+        }
+        fs::read_dir(file.parent()?).ok()?.flatten().map(|f| f.path()).find(|path| {
+            let has = |text: Vec<u8>| serde_json::from_slice::<Value>(&text).is_ok_and(|v| v.get("ExtensionInstallForcelist").is_some());
+            *path != file && fs::read(path).is_ok_and(has)
+        })
     })
 }
 /// Chrome takes only a higher version, also when the panel goes back to an older one. So the last number counts what was installed.
@@ -347,9 +319,9 @@ fn next_version(p: &Place) -> String {
     }
     next.iter().map(u32::to_string).collect::<Vec<_>>().join(".")
 }
-/// All that runs as root. It takes nothing from the user but the word, and everything it writes is in the program.
+/// The privileged step accepts only an action and known browser ids. All paths are fixed here.
 pub fn root_part(what: &str) -> Result<()> {
-    let p = Place::here();
+    let mut p = Place::here();
     if !p.test && unsafe { libc::geteuid() } != 0 {
         return Err("This part is run by \"bloodline setup\", which asks for the password.".into());
     }
@@ -360,12 +332,14 @@ pub fn root_part(what: &str) -> Result<()> {
         let policy = include_bytes!("workspace/parts/logins/io.bloodline.policy");
         return fs::create_dir_all(dir).and_then(|_| fs::write(dir.join("io.bloodline.policy"), policy)).map_err(|e| e.to_string());
     }
-    if !["install", "remove"].contains(&what) {
+    if let Some(ids) = what.strip_prefix("install:") {
+        p.browsers = kin::parse(ids)?;
+    } else if what != "remove" {
         return Err("This part is run by \"bloodline setup\".".into());
     }
     if what == "remove" {
         // First the policy, so that Chrome takes the panel out and doesn't look for files that are gone.
-        gone(&p.policy)?;
+        p.remove_policies()?;
         gone(&p.key)?;
         let _ = fs::remove_dir(p.key.parent().unwrap());
         for file in ["updates.xml", "id"] {
@@ -384,7 +358,7 @@ pub fn root_part(what: &str) -> Result<()> {
         return Ok(());
     }
     if let Some(other) = other_policy(&p) {
-        return Err(format!("{} lists extensions too. Chrome would ignore one list.", show(&other)));
+        return Err(format!("{} lists extensions too. The browser would ignore one list.", show(&other)));
     }
     if !p.key.exists() {
         // Made here, once for this machine, and read by nobody but root. So there is none to keep secret anywhere else.
@@ -406,7 +380,9 @@ pub fn root_part(what: &str) -> Result<()> {
     put(&p.share.join("id"), id.as_bytes())?;
     // A new name each time, so that Chrome never finds a package other than the one the list promises.
     put(&p.share.join("updates.xml"), updates(&p, &id, &version).as_bytes())?;
-    put(&p.policy, &policy(&p, &id))?;
+    for file in p.policies() {
+        put(&file, &policy(&p, &id))?;
+    }
     for old in fs::read_dir(&p.share).map_err(fail(&p.share))?.flatten() {
         if old.file_name().to_str().is_some_and(|f| f.starts_with("panel-") && f.ends_with(".crx") && f != crx) {
             gone(&old.path())?
@@ -414,7 +390,7 @@ pub fn root_part(what: &str) -> Result<()> {
     }
     Ok(())
 }
-fn me() -> Result<PathBuf> {
+pub(crate) fn me() -> Result<PathBuf> {
     let me = env::current_exe().map_err(|e| e.to_string())?;
     // After an update Linux adds this to the name of the file we were started from.
     Ok(me.to_str().and_then(|m| m.strip_suffix(" (deleted)")).map(Into::into).unwrap_or(me))
@@ -446,7 +422,7 @@ fn host(id: &str) -> Vec<u8> {
 /// The same for the browser of our own, which has its folders elsewhere.
 pub fn own_host(p: &Place, dir: &Path) -> Result<()> {
     let id = p.id().ok_or("The panel isn't set up. Do it with: bloodline setup")?;
-    put(&dir.join(format!("NativeMessagingHosts/{HOST}.json")), &host(&id))
+    put(&kin::host(dir), &host(&id))
 }
 
 // ---- the browser of our own
@@ -493,75 +469,6 @@ fn changed_by_him(text: &str) -> bool {
 /// Done when it is there as we write it, or as he changed it.
 fn stands(path: &Path, text: &str) -> bool {
     fs::read_to_string(path).is_ok_and(|had| had == text || changed_by_him(&had))
-}
-
-// ---- the key
-/// The one we have, or the first that nothing else uses.
-fn key(p: &Place) -> String {
-    let had = fs::read_to_string(p.keys()).ok();
-    if let Some(key) = had.as_deref().and_then(|t| t.split("o.bind(\"SUPER + ").nth(1)).and_then(|t| t.split('"').next()) {
-        return key.into();
-    }
-    let binds: Vec<Value> = run("hyprctl", &["-j", "binds"]).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-    const SUPER: i64 = 64;
-    let taken = |key: &str| {
-        binds
-            .iter()
-            .any(|b| (b["modmask"] == SUPER || b["modmask"] == SUPER + 8) && b["key"].as_str().is_some_and(|k| k.eq_ignore_ascii_case(key)))
-    };
-    KEYS.iter().find(|key| !taken(key)).unwrap_or(&KEYS[0]).to_string()
-}
-fn keys_text(p: &Place, id: &str) -> String {
-    ours("--", &include_str!("../setup/bloodline.lua").replace("ID", id).replace("KEY", &key(p)).replace("PROGRAM", &program()))
-}
-fn check_key(p: &Place) -> Is {
-    let Ok(main) = fs::read_to_string(p.hyprland()) else { return Not("There is no Hyprland configuration in Lua here.".into()) };
-    let Some(id) = p.id() else { return Todo("It needs the panel first.".into()) };
-    if !stands(&p.keys(), &keys_text(p, &id)) {
-        return Todo("The key and the window's rules are missing.".into());
-    }
-    if !main.lines().any(|l| l.trim() == LINE) {
-        return Todo(format!("{} doesn't load them.", show(&p.hyprland())));
-    }
-    Done
-}
-fn apply_key(p: &Place) -> Result<()> {
-    let id = p.id().ok_or("The panel isn't installed.")?;
-    let text = keys_text(p, &id);
-    if !stands(&p.keys(), &text) {
-        put(&p.keys(), text.as_bytes())?
-    }
-    let path = p.hyprland();
-    let main = fs::read_to_string(&path).map_err(fail(&path))?;
-    if !main.lines().any(|l| l.trim() == LINE) {
-        keep_copy(&path)?;
-        put(&path, with_line(&main).as_bytes())?
-    }
-    // It loads a changed main file by itself, but not a changed file of ours.
-    run("hyprctl", &["reload"]);
-    Ok(())
-}
-fn with_line(text: &str) -> String {
-    if text.is_empty() || text.ends_with('\n') { format!("{text}{LINE}\n") } else { format!("{text}\n{LINE}") }
-}
-fn without_line(text: &str) -> String {
-    match text.strip_suffix(&format!("\n{LINE}")) {
-        Some(before) => before.into(),
-        None => text.split_inclusive('\n').filter(|l| l.trim() != LINE).collect(),
-    }
-}
-fn remove_key(p: &Place) -> Result<()> {
-    let path = p.hyprland();
-    if let Ok(main) = fs::read_to_string(&path)
-        && main != without_line(&main)
-    {
-        put(&path, without_line(&main).as_bytes())?
-    }
-    if unedited(&p.keys(), "--") {
-        gone(&p.keys())?;
-    }
-    run("hyprctl", &["reload"]);
-    Ok(())
 }
 
 // ---- the bar
@@ -686,8 +593,8 @@ fn check_links(p: &Place) -> Is {
     if paths::which("omarchy-launch-browser").is_none() {
         return Not("This isn't Omarchy.".into());
     }
-    if run("omarchy-cmd-default-browser", &[]).is_none_or(|b| !b.starts_with("google-chrome")) {
-        return Not("Chrome isn't your browser, so links stay as they are.".into());
+    if kin::desktop().ok().flatten() != Some(p.primary()) {
+        return Not("This isn't your default browser. Links stay as they are.".into());
     }
     if !FILES.iter().any(|(name, _)| *name == "little.html") {
         return Not("The panel can't do it yet.".into());
@@ -703,25 +610,30 @@ fn check_links(p: &Place) -> Is {
 
 // ---- the command
 pub fn command(args: &[String]) -> Result<bool> {
+    if args.first().is_some_and(|s| s == "agents") {
+        return agents::command(&args[1..]);
+    }
     let (mut plan, mut remove, mut yes) = (false, false, false);
     let mut export = None;
+    let mut browsers = Vec::new();
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--import" => export = Some(args.next().ok_or("Give the export folder after --import.")?),
             "--plan" => plan = true,
+            "--browser" => browsers.push(args.next().ok_or("Give a name after --browser.")?.clone()),
             "--remove" => remove = true,
             "--yes" => yes = true,
             // So that a yes can ask for his password or fingerprint as well: see logins/check.rs.
             "--system-check" => return as_root(&Place::here(), "policy").map(|_| true),
             "--root-part" => return root_part(args.next().map_or("", |s| s)).map(|_| true),
-            _ => return Err("Usage: bloodline setup [--plan | --remove] [--yes]".into()),
+            _ => return Err("Usage: bloodline setup [--browser NAME,...] [--plan | --remove] [--yes]".into()),
         }
     }
     if cfg!(not(target_os = "linux")) {
         return Err("The panel is for Linux.".into());
     }
-    let p = Place::here();
+    let mut p = Place::here();
     if !p.test && unsafe { libc::geteuid() } == 0 {
         return Err("Run it as yourself, without sudo. It asks for your password when it needs it.".into());
     }
@@ -731,7 +643,14 @@ pub fn command(args: &[String]) -> Result<bool> {
         }
         return import::run(Path::new(dir), yes && !plan);
     }
-    if remove { take_back(&p) } else { put_in(&p, plan, yes) }
+    if remove {
+        if plan || !browsers.is_empty() {
+            return Err("Use --remove alone to remove the panel from all browsers.".into());
+        }
+        return take_back(&p);
+    }
+    p.browsers = kin::choose(&browsers, plan)?;
+    put_in(&p, plan, yes)
 }
 fn put_in(p: &Place, plan: bool, yes: bool) -> Result<bool> {
     let mut todo = Vec::new();
@@ -757,7 +676,7 @@ fn put_in(p: &Place, plan: bool, yes: bool) -> Result<bool> {
     };
     if plan {
         name();
-        println!("\nNothing was changed. Do it with: bloodline setup");
+        println!("\nNothing was changed. Do it with: bloodline setup --browser {}", p.names());
         return Ok(true);
     }
     if todo.is_empty() {
@@ -791,7 +710,9 @@ fn take_back(p: &Place) -> Result<bool> {
     for step in STEPS.iter().rev() {
         let there = match step.name {
             "links" => unedited(&p.links(), "#"),
-            "panel" => p.share.exists() || p.policy.exists() || p.key.exists(),
+            "key" => desk::there(p),
+            "menu" => menu::there(p),
+            "panel" => p.share.exists() || p.policies().any(|f| f.exists()) || p.key.exists(),
             _ => !matches!((step.check)(p), Not(_)),
         };
         if there {
@@ -800,18 +721,21 @@ fn take_back(p: &Place) -> Result<bool> {
         }
     }
     read_policy(p);
-    println!("Chrome removes the panel by itself. Your tasks are still in {}.", show(&paths::state()));
+    println!("Your browsers remove the panel. Your tasks are still in {}.", show(&paths::state()));
     Ok(true)
 }
-// A line in a Lua file does not mean Hyprland took the binding.
 fn opening(p: &Place) {
-    let binds: Vec<Value> = run("hyprctl", &["-j", "binds"]).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-    if let Some(key) = binds.iter().find(|b| b["description"] == "Bloodline" && b["modmask"] == 64).and_then(|b| b["key"].as_str()) {
-        println!("Press Super+{key} to show the panel at the side, and again to put it away.");
-    } else if p.hyprland().exists() {
-        println!("Hyprland did not confirm the key. Run bloodline doctor.");
+    match desk::works(p) {
+        Some(Ok(press)) => println!("{press}"),
+        Some(Err(Not(why) | Todo(why))) => println!("{why}"),
+        Some(Err(Done)) => {}
+        None if p.hyprland().exists() => println!("Hyprland did not confirm the key. Run bloodline doctor."),
+        None => {}
     }
-    println!("In Chrome, try Alt+B for the panel and Alt+K for Find. Chrome normally uses Ctrl+E and Ctrl+K for search.");
+    if menu::there(p) {
+        println!("In Omarchy's launcher, type tabs, history, tasks or new task.");
+    }
+    println!("Try Alt+B for the panel and Alt+K for Find. For another profile, run bloodline profiles allow.");
     println!("If a key is taken, run bloodline open. The first line shows your keys. Choose Change keys to set them.");
 }
 
@@ -821,6 +745,8 @@ fn test_question(p: &Place, yes: bool) -> Result<()> {
     if yes {
         return Ok(());
     }
+    // He sees it where it will be from now on.
+    let _ = dock::bring(dock::How::Show);
     println!("Answer the question in the panel. Enter here ends the test.");
     match crate::doctor::test_question()? {
         Some(true) => println!("Your answer came back."),
@@ -833,12 +759,6 @@ fn test_question(p: &Place, yes: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn taking_the_line_out_gives_the_file_back_as_it_was() {
-        for text in ["", "a\n", "a\nb", "a\r\nb\r\n", "\n\n"] {
-            assert_eq!(without_line(&with_line(text)), text);
-        }
-    }
     #[test]
     fn a_file_he_changed_is_seen() {
         let text = ours("--", "a\nb\n");

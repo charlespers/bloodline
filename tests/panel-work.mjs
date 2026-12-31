@@ -276,7 +276,7 @@ test('TIME-01 the four kinds, a rhythm of weeks, and correcting what it took', a
     await until('an empty box', () => p.run(`document.querySelector('.say')?.value === ''`))
     await p.click('.say')
     await p.insert(text)
-    await shows(p, 'Turn it on')
+    await until('it can be turned on', () => p.run(`[...document.querySelectorAll('.btn.go')].some(b => b.textContent.startsWith('Turn it on') && b.ariaDisabled === 'false')`))
     await more?.()
     const had = d.call('routine.list').length
     await p.key('Ctrl+Enter')
@@ -402,6 +402,8 @@ test('PLAN-18 a routine answers with rows: checked, kept, shown as a table and c
   const p = await c.open('task.html?screen=routines&of=new', [360, 800])
   await begin(p, 'every day at 9 list the plans with their prices')
   await shows(p, 'Turn it on')
+  // The schedule preview can still move the controls below it.
+  await until('the next times', async () => /^Next: /.test(await hint(p, 'When')))
   await p.click('.work summary.more')
   await p.click('[aria-label="What it answers with"]')
   await pick(p, 'new table')

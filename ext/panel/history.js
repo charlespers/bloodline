@@ -47,7 +47,7 @@ export function open(root, id, me) {
     d.privacy = { ...d.privacy, ...(await call('memory.privacy.set', { paused })) }
     touch()
   }
-  // ---- from Chrome
+  const mozilla = p => ['firefox', 'zen'].includes(p.browser)
   const profile = still(p => JSON.stringify([p, bring?.path === p.path && bring, d.stats.following === p.path]), p => {
     const mine = bring?.path === p.path ? bring : null
     return h('div', { 'data-profile': p.name }, h('p', { className: 'from' }, h('span', { dir: 'auto' }, mine?.of ? `${plain(p.name)}, ${mine.done.toLocaleString()} of ${mine.of.toLocaleString()}` : `${plain(p.name)}, ${p.app}`),
@@ -55,7 +55,7 @@ export function open(root, id, me) {
       mine?.of && !mine.said ? h('progress', { max: mine.of, value: mine.done, 'aria-label': 'How far it is' }) : null,
       mine?.said ? h('p', { className: mine.bad ? 'bad' : 'dim', role: 'status' }, mine.said) : null,
       d.stats.following === p.path ? h('p', { className: 'dim' }, 'New pages come in by themselves. What you delete in Chrome goes here too. ', act('Stop', stop))
-        : mine?.said && !mine.bad ? h('p', { className: 'dim' }, 'Only this once. ', act('Bring in new pages too', () => take(p, true))) : null)
+        : mine?.said && !mine.bad && !mozilla(p) ? h('p', { className: 'dim' }, 'Only this once. ', act('Bring in new pages too', () => take(p, true))) : null)
   })
   const stop = async () => {
     await call('history.sync_chrome', { stop: true })
@@ -67,9 +67,9 @@ export function open(root, id, me) {
     bring = { path: p.path }
     touch()
     try {
-      const r = await call('history.import_chrome', { profile: p.path, follow })
+      const r = mozilla(p) ? await call('history.import_firefox', { profile: p.path }) : await call('history.import_chrome', { profile: p.path, follow })
       if (follow) d.stats.following = p.path
-      const left = list([r.skipped_privacy && `${r.skipped_privacy.toLocaleString()} private`, r.skipped_password && `${r.skipped_password.toLocaleString()} that had or may have had a password field`, r.skipped_tombstone && `${r.skipped_tombstone.toLocaleString()} you had forgotten`])
+      const left = list([r.skipped && count(r.skipped, 'page'), r.skipped_privacy && `${r.skipped_privacy.toLocaleString()} private`, r.skipped_password && `${r.skipped_password.toLocaleString()} that had or may have had a password field`, r.skipped_tombstone && `${r.skipped_tombstone.toLocaleString()} you had forgotten`])
       bring = { path: p.path, said: `Brought in ${count(r.imported_history, 'page')} and ${count(r.imported_bookmarks, 'bookmark')}.${left ? ` Left out: ${left}.` : ''}` }
     } catch (e) {
       bring = { path: p.path, bad: true, said: e.code === 'off' ? 'Bloodline stopped before it was done. What was brought in stays, and you can press again.' : e.message }
@@ -230,7 +230,7 @@ export function open(root, id, me) {
     forget,
     part('Pinned pages', null, pinned, pinning),
     part('Pages', null, seek, recent, nothing),
-    part('Bring in from Chrome', null, h('p', { className: 'dim' }, 'Addresses, titles and bookmarks, not the pages themselves. Private ones are left out. Chrome keeps its own.'), profiles),
+    part('Bring in from a browser', null, h('p', { className: 'dim' }, 'Addresses, titles and bookmarks, not the pages themselves. Private ones are left out. Your browser keeps its own. Firefox and Zen can’t flag password fields. Block private sites first.'), profiles),
     part('Never recorded', null, h('p', { className: 'dim' }, 'Private windows, pages with a password field, sign-ins, banks, tax and health. Also sites agents may not touch, and these:'), blocked, line('shop.example', 'Add', async text => {
       const u = site(text)
       if (!u) throw new Error('Give a site, such as shop.example.')

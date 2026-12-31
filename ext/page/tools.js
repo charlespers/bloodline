@@ -75,9 +75,18 @@ async function run(action, expected) {
   } catch (e) { tip(e.message) }
 }
 
+/** Only the worker reaches the page, and only the page knows what is under the mouse. */
+export async function margin(act) {
+  const tab = await looked()
+  if (!web(tab) || tab.incognito) return tip('Open a web page beside the panel first.')
+  const got = await chrome.runtime.sendMessage({ margin: 'act', tab: tab.id, act }).catch(() => null)
+  if (got?.error) tip('Chrome lets nothing into this page. PDFs and Chrome’s own pages are like that.')
+}
+
 export const tools = [
+  { title: 'Watch something here', key: 'Alt+Shift+W', also: 'tell me when it changes watch price stock sold out status notify', run: () => import('../panel/eye.js').then(m => m.point()) },
   { title: 'Translate page', also: 'language English', run: () => run('translate') },
-  { title: 'Extract table as CSV', also: 'copy spreadsheet export download', run: () => run('tables-hover') },
-  { title: 'Diagnose this page', also: 'debug console errors hang slow network', run: () => diagnose() },
+  { rest: true, title: 'Extract table as CSV', also: 'copy spreadsheet export download', run: () => run('tables-hover') },
+  { rest: true, title: 'Diagnose this page', also: 'debug console errors hang slow network', run: () => diagnose() },
   { title: 'Send page to agent', key: 'Alt+Shift+H', also: 'handoff thread selection picture', run: () => share() }
 ]

@@ -17,8 +17,10 @@ const form = $('composer')
 const ACCESS = {
   guard: ['Asks first', 'Asks before it sends, pays, posts or deletes'],
   read: ['Reads only', 'Looks things up and changes nothing'],
-  full: ['Full access', 'Does not ask. Only for this one task'],
+  full: ['Full access', 'Reads anywhere and uses your saved sign-ins. Asks before it sends'],
 }
+// What he starts himself may do this unless he picks less. What an agent, a page or a routine starts does not come from here.
+const USUAL = 'full'
 let place = null
 let data = {}
 let page = null // the tab beside the panel, while it goes with the message
@@ -141,11 +143,13 @@ export function detach(a) {
 }
 export const along = () => [...(data.attach || []), page].filter(Boolean)
 const what = a => a.kind + (a.id ?? a.tab ?? a.title)
-const chip = steady(a => a.total ?? a.may ?? JSON.stringify([label(a), a.selection?.length, a.takes, a.lost]), a => a.may
+const chip = steady(a => a.total ?? a.may ?? JSON.stringify([label(a), a.url, a.selection?.length, a.takes, a.lost]), a => a.may
   ? h('li', {}, h('span', {}, a.may), h('button', { type: 'button', 'aria-label': `Take back ${a.may}`, onclick: () => (mayUse(a.id, a.denied ? null : { mode: 'none' }), box.focus()) }, '×'))
   : a.total
   ? h('li', {}, h('button', { type: 'button', className: a.over ? 'bad' : '', title: 'See exactly what goes along', onclick: () => pages.screen('leaving') }, a.total))
   : h('li', {}, h('span', { dir: 'auto', title: a.url || null }, label(a), a.selection ? `, with the ${a.selection.length} letters you selected` : ''), a.takes && h('small', {}, a.takes),
+      a.kind === 'tab' && !a.lost && a.tab === page?.tab && /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])[:/]/.test(a.url) &&
+        h('button', { type: 'button', className: 'again', onclick: () => pages.screen('qa') }, 'Check app'),
       a.lost && h('small', { className: 'bad' }, a.lost), a.lost && a.kind === 'tab' && h('button', { type: 'button', className: 'again', onclick: e => instead(a, e) }, 'Choose again'),
       h('button', { type: 'button', 'aria-label': `Remove ${label(a)}`, onclick: () => (detach(along().find(x => what(x) === what(a))), box.focus()) }, '×')))
 let sizes = new Map()
@@ -218,7 +222,7 @@ export async function prepare(now = false, bare = false) {
   const more = { ...(attach.length && { attach }), ...(used.length && { skills: [...new Set(used)] }) }
   const project = all.find(a => a.kind === 'project')?.id || (to.startsWith('new:') ? to.slice(4) : undefined)
   const ask = to.startsWith('new')
-    ? ['task.new', { text, ...(project && { project }), ...choice(), access: had.access || 'guard', data: more }]
+    ? ['task.new', { text, ...(project && { project }), ...choice(), access: had.access || USUAL, data: more }]
     : ['task.send', { id: to, text, data: more, ...(now && { now }) }]
   return { ask, to, had, missed, before, pages, draft: { place: to, text: written, data: had } }
 }
@@ -252,7 +256,7 @@ export async function submit(now = false, made = null) {
     const ask = to.startsWith('new') && Object.keys(had.apps || {}).length ? await withApps(plain, had.apps) : plain
     if (before !== revision) return tip('History changed. Check the message again.')
     const answer = drafts.send(...ask, draft, pages)
-    // The plan he chose is for the next task too. Full access is not.
+    // The plan he chose is for the next task too. What this one may do is not.
     const next = to.startsWith('new') ? pick(had) : {}
     // What he typed while his pages were read is the start of the next one.
     const rest = place === to && box.value.startsWith(draft.text) ? box.value.slice(draft.text.length).trimStart() : ''
@@ -278,6 +282,15 @@ export async function submit(now = false, made = null) {
     lookBeside()
     drawFoot()
   }
+}
+/** Begins a task with words from elsewhere. What he had begun to write here, and what he had attached, stays and doesn't go along. */
+export async function begin(text) {
+  const had = { text: box.value, data }
+  take({ text, data: pick(data) })
+  const id = await submit()
+  if (id) drafts.write('new', had.text, had.data)
+  else if (had.text) take({ text: `${had.text}\n\n${text}`, data: had.data })
+  if (!id) keep()
 }
 /** What he wrote has started something else than a message, so it isn't there to be sent again with the next one. */
 function emptied() {
@@ -352,7 +365,7 @@ function models(e) {
   engines()
 }
 export function access(e) {
-  const at = (isNew() ? data.access : task()?.access) || 'guard'
+  const at = isNew() ? data.access || USUAL : task()?.access || 'guard'
   pop(Object.entries(ACCESS).map(([id, [title, small]]) => ({ title, small, now: id === at, sign: id === at ? '✓' : '', run: () => set({ access: id }) })), { under: e?.currentTarget || $('access'), label: 'What it may do' })
 }
 let footer = ''
@@ -364,7 +377,7 @@ export function drawFoot() {
   const engine = S.engines?.find(e => e.id === at.engine)
   const model = engine?.models?.map(named).find(m => m.id === at.model)?.name || at.model
   const who = !S.engines?.length ? null : [engine?.name || at.engine, model, until(engine) && usage(engine)].filter(Boolean).join(', ') || (none() ? 'Connect a plan' : 'Choose a plan')
-  const may = ACCESS[(isNew() ? data.access : t?.access) || 'guard'][0]
+  const may = ACCESS[isNew() ? data.access || USUAL : t?.access || 'guard'][0]
   const answers = !!question()?.ask.free
   const sign = JSON.stringify([who, may, busy, sending, S.on, isNew(), answers])
   if (sign === footer) return
@@ -437,7 +450,10 @@ const sets = {
     ].map(i => ({ ...i, run: () => attach(i.thing) })).concat(apps)
   },
   $: async () => (await skills()).map(s => ({ sign: '$', title: s.name || s.id, small: line(s.what || s.description), word: `$${s.name || s.id} `, run: () => {} })),
-  '/': async () => commands().map(c => ({ sign: '/', title: c.title, right: c.key, small: c.small, also: c.also, run: c.run })),
+  '/': async () => [
+    ...(await maybe('show.list').catch(() => null) || []).map(j => ({ title: j.name, small: 'Recorded job', run: () => pages.screen('show', j.name) })),
+    ...commands(),
+  ].map(c => ({ sign: '/', title: c.title, right: c.key, small: c.small, also: c.also, run: c.run })),
 }
 /** Notes, facts and saved pages, found by what is in them too. One letter says too little. */
 async function kept(typed) {

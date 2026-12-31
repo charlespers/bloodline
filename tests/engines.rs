@@ -382,7 +382,7 @@ fn abandoned_permission_cannot_be_answered() {
 }
 
 #[test]
-fn scoped_mcp_has_no_control_plane_or_script() {
+fn scoped_mcp_has_no_control_plane_and_no_script_without_full_access() {
     let blood = std::env::split_paths(&std::env::var_os("PATH").unwrap())
         .map(|p| p.join("blood-browser"))
         .find(|p| p.is_file())
@@ -397,7 +397,8 @@ fn scoped_mcp_has_no_control_plane_or_script() {
             p.stdin.write(json.dumps(dict(id=2,method=method,params=params))+'\n');p.stdin.flush()
             return json.loads(p.stdout.readline())
         assert 'error' in rpc('bloodline/answer',{})
-        assert 'error' in rpc('tools/call',dict(name='run',arguments=dict(code='send()')))
+        r=rpc('tools/call',dict(name='run',arguments=dict(code='send()')))['result']
+        assert r['isError'] and 'Only with full access' in r['content'][0]['text'],r
         q=rpc('tools/call',dict(name='read',arguments=dict(urls=[q])))['result']['content'][0]['text']
         p.terminate()
 "#;
@@ -915,7 +916,12 @@ print(json.dumps(dict(running=True,port={port})))
     let id = f.ok("task.new", json!({"engine":"lmstudio","model":"here","text":"question"}))["id"].take();
     assert_eq!(f.wait(&id, "done")["messages"][1]["text"], "answer");
     f.ok("task.send", json!({"id":id,"text":"follow up"}));
-    assert_eq!(f.wait(&id, "done")["messages"][3]["text"], "answer");
+    // It says "done" of the first answer until the second question is taken up.
+    let end = std::time::Instant::now() + Duration::from_secs(8);
+    while f.wait(&id, "done")["messages"][3]["text"] != "answer" {
+        assert!(std::time::Instant::now() < end, "no second answer");
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let id = f.ok("task.new", json!({"engine":"lmstudio","model":"here","text":"question"}))["id"].take();
     assert!(f.wait(&id, "failed")["task"]["line"].as_str().unwrap().contains("Load this model"));
     local.join().unwrap();

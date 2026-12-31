@@ -1,7 +1,9 @@
 //! What belongs to one thread: a browser context, its tabs, and what is kept of them on disk.
+pub mod room;
+mod sleep;
 mod undo;
 pub mod upload;
-use crate::browser::Browser;
+use crate::browser::{Browser, light};
 use crate::login::{self, Storage, Taken};
 use crate::paths::{self, Result, TempDir};
 use crate::script::{self, Events, Outcome, Script};
@@ -32,7 +34,10 @@ pub fn clean_profiles() {
 // A file lock around merge alone is too late: both pages have already
 // sent the same single-use cookie. Hold the turn through the final save.
 // Quarantined jobs must still be able to join a shared reconnect.
-struct Turn(String);
+pub(crate) struct Turn(String);
+pub fn reserve(name: &str) -> Result<Turn> {
+    ACTIVE.lock().unwrap().insert(name.into()).then(|| Turn(name.into())).ok_or_else(|| "This sign-in is in use.".into())
+}
 static ACTIVE: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 static NEXT: Condvar = Condvar::new();
 pub fn wake() {
@@ -94,48 +99,66 @@ pub fn profile() -> Result<TempDir> {
     TempDir::new()
 }
 
-/// The browsers, started when first needed.
+/// Chrome and Blood share a process, never a context. Lightpanda can't
+/// isolate contexts, so has only a registry for shutdown.
 #[derive(Default)]
 pub struct Engines {
-    blood: Mutex<Option<Arc<Browser>>>,
-    chrome: Mutex<Option<(Arc<Browser>, TempDir)>>,
+    light: light::Light,
+    blood: Mutex<Option<Shared>>,
+    chrome: Mutex<Option<Shared>>,
+    firefox: Mutex<Option<Shared>>,
+}
+struct Shared {
+    browser: Arc<Browser>,
+    _profile: Option<TempDir>,
 }
 impl Engines {
     pub fn get(&self, name: &str) -> Result<Arc<Browser>> {
-        if name == "chrome" {
-            let mut slot = self.chrome.lock().unwrap();
-            if slot.as_ref().is_none_or(|(b, _)| !b.alive()) {
-                let profile = profile()?;
-                *slot = Some((Browser::chrome(&profile.0, None, "")?, profile));
-            }
-            return Ok(slot.as_ref().unwrap().0.clone());
+        let mut slot = match name {
+            light::NAME => return self.light.open(),
+            "chrome" => &self.chrome,
+            "firefox" => &self.firefox,
+            "blood" => &self.blood,
+            _ => return Err("Choose blood, lightpanda, chrome or firefox.".into()),
         }
-        let mut slot = self.blood.lock().unwrap();
-        if slot.as_ref().is_none_or(|b| !b.alive()) {
-            *slot = Some(Browser::blood()?)
+        .lock()
+        .unwrap();
+        if let Some(b) = slot.as_ref().filter(|b| b.browser.alive()) {
+            return Ok(b.browser.clone());
         }
-        Ok(slot.as_ref().unwrap().clone())
+        let profile = matches!(name, "chrome" | "firefox").then(profile).transpose()?;
+        let browser = match (name, &profile) {
+            ("chrome", Some(dir)) => Browser::chrome(&dir.0, None, "")?,
+            ("firefox", Some(dir)) => Browser::firefox(&dir.0)?,
+            _ => Browser::blood()?,
+        };
+        *slot = Some(Shared { browser: browser.clone(), _profile: profile });
+        Ok(browser)
     }
     pub fn running(&self) -> Vec<&'static str> {
-        let blood = self.blood.lock().unwrap().is_some().then_some("blood");
-        blood.into_iter().chain(self.chrome.lock().unwrap().is_some().then_some("chrome")).collect()
+        let alive = |slot: &Mutex<Option<Shared>>| slot.lock().unwrap().as_ref().is_some_and(|b| b.browser.alive());
+        [
+            (alive(&self.blood), "blood"),
+            (self.light.running(), light::NAME),
+            (alive(&self.chrome), "chrome"),
+            (alive(&self.firefox), "firefox"),
+        ]
+        .into_iter()
+        .filter_map(|(on, name)| on.then_some(name))
+        .collect()
     }
     pub fn stop(&self) {
-        if let Some((browser, _profile)) = self.chrome.lock().unwrap().take() {
-            browser.stop()
-        }
-        if let Some(browser) = self.blood.lock().unwrap().take() {
-            browser.stop()
-        }
+        self.sweep(false)
     }
-    /// Those that only we and their own reading thread still hold.
     pub fn stop_unused(&self) {
-        let unused = |b: &Arc<Browser>| Arc::strong_count(b) <= 2;
-        if let Some((browser, _profile)) = self.chrome.lock().unwrap().take_if(|(b, _)| unused(b)) {
-            browser.stop()
-        }
-        if let Some(browser) = self.blood.lock().unwrap().take_if(|b| unused(b)) {
-            browser.stop()
+        self.sweep(true)
+    }
+    fn sweep(&self, unused: bool) {
+        self.light.stop(unused);
+        for slot in [&self.chrome, &self.firefox, &self.blood] {
+            if let Some(b) = slot.lock().unwrap().take_if(|b| !unused || Arc::strong_count(&b.browser) <= 2) {
+                b.browser.stop()
+            }
         }
     }
 }
@@ -176,6 +199,7 @@ struct Context {
 /// Values and names of the secrets it has used, to keep them out of results.
 pub type Secrets = Arc<Mutex<Vec<(String, String)>>>;
 pub struct Session {
+    pub unpicked: bool,
     file: PathBuf,
     unavailable: Option<String>,
     pub saved: Saved,
@@ -183,7 +207,7 @@ pub struct Session {
     pub tabs: HashMap<String, Tab>,
     origins: BTreeSet<String>,
     /// The last outline of each tab, with its address.
-    pub outlines: HashMap<String, (String, Vec<String>)>,
+    pub outlines: HashMap<String, crate::outline::Snapshot>,
     pub secrets: Secrets,
     /// When the file of its login last changed, as far as it knows.
     met: Option<login::Stamp>,
@@ -213,6 +237,7 @@ impl Session {
             Err(e) => (Saved::default(), Some(e)),
         };
         saved.key = key.into();
+        let unpicked = saved.engine.is_empty() && unavailable.is_none();
         if saved.engine.is_empty() {
             saved.engine = "blood".into()
         }
@@ -223,6 +248,7 @@ impl Session {
             saved.storage.clear();
         }
         Session {
+            unpicked,
             file,
             unavailable,
             saved,
@@ -239,7 +265,7 @@ impl Session {
             unsealed: false,
         }
     }
-    fn ready(&mut self) -> Result<()> {
+    pub(crate) fn ready(&mut self) -> Result<()> {
         if self.unavailable.is_some() {
             *self = Self::load(&self.saved.key);
             if let Some(e) = &self.unavailable {
@@ -266,8 +292,26 @@ impl Session {
     pub fn engine(&self) -> &str {
         &self.saved.engine
     }
+    pub fn lent(&self) -> bool {
+        self.context.as_ref().is_some_and(|c| c.browser.cdp.get().is_some())
+    }
+    pub fn prepare(&self, engines: &Engines, engine: Option<&str>, login: bool) -> Result<()> {
+        if engine.unwrap_or(self.engine()) == light::NAME {
+            self.public_only(login)?;
+            paths::which(light::NAME).ok_or("Lightpanda was not found on PATH.")?;
+        } else if let Some(name) = engine {
+            engines.get(name)?;
+        }
+        Ok(())
+    }
+    fn public_only(&self, login: bool) -> Result<()> {
+        if login || self.temporary || self.saved.login.is_some() || self.saved.his || self.approved.is_some() || self.disposable() {
+            return Err(light::PUBLIC.into());
+        }
+        Ok(())
+    }
     pub fn read_only(&self) -> bool {
-        self.saved.read_only || paths::config().is_ok_and(|c| c.access == "read")
+        self.engine() == light::NAME || self.saved.read_only || paths::config().is_ok_and(|c| c.access == "read")
     }
 
     /// An agent's own session that acts in nobody's name: no sign-in, and not a task or routine of the workspace.
@@ -303,29 +347,31 @@ impl Session {
         if let Some(l) = &self.saved.login {
             crate::workspace::parts::logins::available(&l.name)?
         }
+        if self.engine() == light::NAME {
+            self.public_only(false)?;
+        }
+        self.unpicked = false;
         self.saved.used = Some(crate::jobs::now());
         let lost = self.context.as_ref().is_some_and(|c| !c.browser.alive());
         if lost {
             self.drop_pages()
         }
         if self.context.is_none() {
+            if let Some(l) = &self.saved.login {
+                crate::workspace::parts::logins::bring::freshen(&l.name)
+            }
             self.meet_login()?;
             let browser = engines.get(self.engine())?;
             let made = browser.call(None, "Target.createBrowserContext", json!({}), SOON)?;
             let id = made["browserContextId"].as_str().ok_or("The browser made no context.")?.to_string();
             if self.engine() == "chrome" {
-                browser.call(
-                    None,
-                    "Browser.setDownloadBehavior",
-                    json!({"browserContextId":id,"behavior":"deny","eventsEnabled":true}),
-                    SOON,
-                )?;
+                browser.deny_downloads(&id)?;
             }
             if !self.saved.cookies.is_empty() {
                 browser.call(None, "Storage.setCookies", json!({ "browserContextId": id, "cookies": self.saved.cookies }), SOON)?;
             }
             self.context = Some(Context { browser, id });
-            self.restore_storage(&self.saved.storage)?;
+            self.restore_storage(&self.saved.storage).inspect_err(|_| self.close())?;
         } else if self.saved.login.as_ref().is_some_and(|l| login::changed(&l.name) != self.met) {
             self.save()?
         }
@@ -341,17 +387,25 @@ impl Session {
         }
         let made = browser.call(None, "Target.createTarget", options, SOON)?;
         let tab = attach(&browser, made["targetId"].as_str().unwrap_or_default())?;
+        browser.watch_load(&tab.session);
         let on = Some(tab.session.as_str());
         if self.read_only() || self.engine() == "blood" && !self.free() {
             browser.call(on, "Fetch.enable", json!({ "patterns": [{ "urlPattern": "*" }] }), SOON)?;
             browser.call(on, "Network.setBypassServiceWorker", json!({ "bypass": true }), SOON)?;
             browser.strict(&tab.target);
+        } else if self.engine() == "blood" {
+            // Only what is always a read, so that ads can be left out.
+            let reads = ["Script", "Image"].map(|t| json!({ "urlPattern": "*", "resourceType": t }));
+            browser.call(on, "Fetch.enable", json!({ "patterns": reads }), SOON)?;
+        }
+        if self.engine() == "blood" {
+            crate::workspace::parts::calm::hide(&browser, &tab.session)
         }
         Ok(tab)
     }
     fn restore_storage(&self, storage: &Storage) -> Result<()> {
         let Some(c) = self.context.as_ref().filter(|_| !storage.is_empty()) else { return Ok(()) };
-        let chrome = self.engine() == "chrome";
+        let chrome = self.engine() != "blood";
         let made = c.browser.call(None, "Target.createTarget", json!({ "url": "about:blank", "browserContextId": c.id }), SOON)?;
         let tab = attach(&c.browser, made["targetId"].as_str().unwrap_or_default())?;
         restore(&c.browser, &tab, storage, chrome)?;
@@ -404,6 +458,17 @@ impl Session {
         }
         self.ready()?;
         if self.browser().is_some() {
+            // The client may have opened or closed tabs. Reconcile on all
+            // save paths, including session stop, idle and daemon shutdown.
+            if let Some(c) = self.context.as_ref().filter(|c| c.browser.cdp.get().is_some()) {
+                let tabs = tabs(&c.browser, &c.id)?;
+                let names: HashMap<_, _> = self.tabs.drain().map(|(n, t)| (t.target, n)).collect();
+                self.saved.tabs.clear();
+                for tab in tabs {
+                    let name = names.get(&tab.target).cloned().unwrap_or_else(|| format!("tab-{}", &tab.target[..8]));
+                    self.tabs.insert(name, tab);
+                }
+            }
             self.saved.tabs = self.addresses();
             self.origins.extend(self.saved.tabs.values().filter_map(|url| origin(url)).map(String::from));
             let c = self.context.as_ref().unwrap();
@@ -465,7 +530,7 @@ impl Session {
                 let cookies = json!({ "browserContextId": c.id, "cookies": news.cookies });
                 c.browser.call(None, "Storage.setCookies", cookies, SOON)?;
             }
-            self.restore_storage(&news.storage)?
+            self.restore_storage(&news.storage).inspect_err(|_| self.close())?
         }
         Ok(())
     }
@@ -534,8 +599,12 @@ impl Session {
     /// Closes the pages. What `save` wrote brings them back.
     pub fn close(&mut self) {
         if let Some(c) = self.context.take() {
-            c.browser.begin(&c.id, false);
-            let _ = c.browser.call(None, "Target.disposeBrowserContext", json!({ "browserContextId": c.id }), SOON);
+            if self.engine() == light::NAME || c.browser.cdp.get().is_some() {
+                c.browser.stop();
+            } else {
+                c.browser.begin(&c.id, false);
+                let _ = c.browser.call(None, "Target.disposeBrowserContext", json!({ "browserContextId": c.id }), SOON);
+            }
         }
         self.drop_pages();
     }
@@ -565,7 +634,7 @@ impl Session {
         self.saved.storage = storage;
         Ok(())
     }
-    /// Starts over, signed in.
+    /// Starts over, signed in. Save once with the new engine and access, never in between.
     pub fn use_login(&mut self, name: &str) -> Result<()> {
         login::load(name)?;
         self.met = None;
@@ -578,7 +647,7 @@ impl Session {
             login: Some(Taken::new(name)),
             ..self.saved.clone()
         };
-        self.save()
+        Ok(())
     }
 }
 
@@ -590,17 +659,13 @@ pub fn restore(browser: &Browser, tab: &Tab, storage: &Storage, chrome: bool) ->
         browser.call(on, "Fetch.enable", json!({ "patterns": [{ "urlPattern": "*" }] }), SOON)?;
     }
     for (origin, items) in storage {
+        if self::origin(origin) != Some(origin) {
+            return Err("The browser could not restore storage. A saved site address is invalid.".into());
+        }
         if chrome {
             browser.call(on, "Page.navigate", json!({ "url": origin }), SOON)?;
         }
-        for (key, value) in items {
-            let id = json!({ "securityOrigin": origin, "isLocalStorage": true });
-            let item = json!({ "storageId": id, "key": key, "value": value });
-            if let Err(e) = browser.call(on, "DOMStorage.setDOMStorageItem", item, SOON) {
-                eprintln!("The storage of {origin} was not restored: {e}");
-                break;
-            }
-        }
+        sleep::put(browser, tab, origin, items)?;
     }
     if chrome {
         browser.blank.lock().unwrap().remove(&tab.session);

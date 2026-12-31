@@ -10,7 +10,7 @@ const ARGS = {
   'far.jobs': '', 'far.get': 'id before stop wake',
   'project.list': '', 'project.put': 'id name folder archived', 'draft.get': 'place', 'draft.put': 'place text data',
   'blob.put': 'id type name at data last', 'blob.get': 'id at', 'ask.list': '', 'ask.get': 'id', 'ask.answer': 'id hash choice text took grant',
-  'engine.list': '', 'engine.check': 'id', 'engine.enable': 'id enabled', 'engine.handoff': 'id engine text model review', 'engine.later': 'id cancel', 'engine.preview': 'id engine model text data remove', 'memory.search': 'query kinds only project site domain since until limit wrap prefix pinned', 'memory.note.get': 'id path', 'memory.get': 'id', 'memory.project': 'project', 'memory.pack': 'task project site query max_tokens', 'history.get': 'id url wrap', 'skill.list': '', 'thread.list': '', 'look.start': 'task thread', 'look.take': 'task thread', 'look.list': '', 'app.search': 'service query limit task', 'routine.budget': '', 'routine.budget.set': 'runs_day runs_week minutes_run minutes_day minutes_week tokens_day tokens_week cents_day cents_week tz reset', 'look.job': 'id', 'thread.act': 'id action text', 'desk.state': '', 'desk.pages': 'off number', 'agents.state': '', 'agents.pause': '', 'agents.go': '', 'history.search': 'query kinds only project site domain since until limit wrap prefix pinned', 'receipt.list': 'task state before', 'receipt.resolve': 'id outcome', 'grant.list': 'task', 'grant.revoke': 'id',
+  'engine.list': '', 'engine.check': 'id', 'engine.enable': 'id enabled', 'engine.handoff': 'id engine text model review', 'engine.later': 'id cancel', 'engine.preview': 'id engine model text data remove', 'memory.search': 'query kinds only project site domain since until limit wrap prefix pinned', 'memory.note.get': 'id path', 'memory.get': 'id', 'memory.project': 'project', 'memory.pack': 'task project site query max_tokens', 'history.get': 'id url wrap', 'skill.list': '', 'thread.list': '', 'look.list': '', 'wall.list': '', 'wall.look': 'keys open', 'wall.steps': 'key', 'wall.take': 'key back', 'app.search': 'service query limit task', 'routine.budget': '', 'routine.budget.set': 'runs_day runs_week minutes_run minutes_day minutes_week tokens_day tokens_week cents_day cents_week tz reset', 'look.job': 'id', 'thread.act': 'id action text', 'desk.state': '', 'desk.pages': 'off number', 'agents.state': '', 'agents.pause': '', 'agents.go': '', 'history.search': 'query kinds only project site domain since until limit wrap prefix pinned', 'receipt.list': 'task state before', 'receipt.resolve': 'id outcome', 'grant.list': 'task', 'grant.revoke': 'id',
 }
 const now = () => Date.now() / 1000
 
@@ -274,11 +274,17 @@ export class Fake {
   memory_pack() {
     return { pack: '', tokens: 0, facts: [] }
   }
-  look_start({ task, thread }) {
-    return { key: task || thread }
+  wall_list() {
+    return this.wall || []
   }
-  look_take() {
-    return { handed: true }
+  wall_look() {
+    return {}
+  }
+  wall_steps() {
+    return []
+  }
+  wall_take() {
+    return {}
   }
   app_search({ service, query }) {
     return { items: (this.mails || []).filter(m => m.text.includes(query)).map(m => ({ service, ...m })) }

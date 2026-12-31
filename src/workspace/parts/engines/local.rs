@@ -8,7 +8,7 @@ fn open(path: &str) -> Result<(Wire, Inbox, Value, paths::TempDir)> {
     let home = std::env::var_os("HOME").ok_or(UNAVAILABLE)?;
     let mut c = plans::command("/usr/bin/unshare");
     c.args(["-Urnpf", "--kill-child", "--mount-proc", "--"])
-        .arg(std::env::current_exe().map_err(|_| UNAVAILABLE)?)
+        .arg(crate::setup::me().map_err(|_| UNAVAILABLE)?)
         .arg("local-chat")
         .env_clear()
         .env("HOME", &dir.0)

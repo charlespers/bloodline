@@ -79,7 +79,7 @@ fn unsent(db: &Connection, task: &str) -> Result<Vec<Value>, Fault> {
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
-fn tell(db: &Connection, c: &mut Changes, id: &str) -> Result<(), Fault> {
+pub(super) fn tell(db: &Connection, c: &mut Changes, id: &str) -> Result<(), Fault> {
     let r = db.query_row(&format!("SELECT {COLUMNS} FROM receipt WHERE id=?"), [id], row)?;
     if let Some(task) = r["task"].as_str() {
         c.add(format!("task:{task}"), "receipt", id, r.clone())
@@ -87,7 +87,7 @@ fn tell(db: &Connection, c: &mut Changes, id: &str) -> Result<(), Fault> {
     c.add("asks", "receipt", id, r);
     Ok(())
 }
-fn finish(db: &Connection, c: &mut Changes, id: &str, status: Option<u16>) -> Result<(), Fault> {
+pub(super) fn finish(db: &Connection, c: &mut Changes, id: &str, status: Option<u16>) -> Result<(), Fault> {
     let state = match status {
         None => "unknown",
         Some(200..400) => "sent",

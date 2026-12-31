@@ -3,14 +3,14 @@ import { call, maybe } from '../link.js'
 import { load } from './blobs.js'
 import { ago, exact, h, line } from './dom.js'
 import * as drafts from './drafts.js'
-import { list, says, sift } from './facts.js'
-import { S, who } from './state.js'
+import { each, list, says, sift } from './facts.js'
+import { keyOf, S, who } from './state.js'
 
 const SLEEP = 400
 const no = c => c.key === 'no'
 const MORE = 5
 /** `scroller` is what the card scrolls in. `over(answered)` is called when it is dealt with. `here`: it stands in its own task. */
-export function card(ask, { scroller, over, open, opens, position, next, note, fresh, here }) {
+export function card(ask, { scroller, over, open, opens, position, next, note, wall, fresh, here }) {
   let sending = false
   let looked = 0 // milliseconds it was before his eyes
   let since = null // when it came before his eyes, this time
@@ -26,7 +26,10 @@ export function card(ask, { scroller, over, open, opens, position, next, note, f
   const choices = ask.choices || []
   const yes = choices.find(c => c.key === 'yes')
   const pick = ask.pick ?? ask.default?.choice
-  const { held, act: odd, sent, rows } = sift(ask, remote)
+  // Several requests of a recorded job, all of them under one yes.
+  const many = ask.source?.startsWith('show:') && ask.facts?.some(([name]) => name === 'Row')
+  const { held, act: odd, sent, rows: all } = sift(ask, remote || many)
+  const rows = many ? each(all) : all
   // Who, what about, the message and what is odd stand open. The rest is one press away, by name.
   const [shown, folded] = held ? [[...sent, ...rows].filter(r => r.first), [...sent, ...rows].filter(r => !r.first)] : [[], []]
   // Whom it goes to stands in the question itself, so it isn't said again below it.
@@ -56,12 +59,13 @@ export function card(ask, { scroller, over, open, opens, position, next, note, f
     return { c, b, key }
   })
   const secret = ask.kind === 'secret'
+  const code = secret && !remote && ask.job?.startsWith('keys-code-')
   const place = 'ask:' + ask.id
   // In its own task the box below is where he answers. A secret goes there never.
-  const own = ask.free && (!here || secret)
+  const own = code || ask.free && (!here || secret)
     ? h('input', {
         className: 'own', type: secret ? 'password' : 'text', autocomplete: 'off', dir: 'auto', value: secret ? '' : drafts.now(place).text,
-        placeholder: secret ? 'Goes only to the page' : choices.length ? 'Or write your own answer' : 'Your answer', 'aria-label': 'Your own answer',
+        inputMode: code ? 'numeric' : null, placeholder: code ? 'Code only' : secret ? 'Goes only to the page' : choices.length ? 'Or write your own answer' : 'Your answer', 'aria-label': 'Your own answer',
         oninput: () => {
           if (secret) return
           drafts.write(place, own.value)
@@ -103,14 +107,14 @@ export function card(ask, { scroller, over, open, opens, position, next, note, f
   // A command is what it is about. Where it would run comes after it.
   if (!held) rows.sort((a, b) => /^(command|input)$/i.test(b.name) - /^(command|input)$/i.test(a.name))
   const said = ask.words && [h('h4', {}, 'The agent says'), h('p', { className: 'words', dir: 'auto' }, exact(ask.words))]
-  const rest = held && h('details', { className: 'rest' },
+  const rest = held && !!(folded.length || ask.words || shot) && h('details', { className: 'rest' },
     h('summary', { 'aria-keyshortcuts': 'V', onclick: () => moved() }, `Also: ${[...folded.map(r => r.name), ask.words && 'what the agent says', shot && 'a picture of the page'].filter(Boolean).join(', ')} `, h('kbd', { 'aria-hidden': 'true' }, 'V')),
     folded.length ? list(folded) : null, said, shot)
 
   const at = h('span', {}, [position, ago(ask.made)].filter(Boolean).join(', '))
   const later = next && h('button', { type: 'button', hidden: !position, onclick: next }, 'Later ', h('kbd', {}, 'L'))
   const box = h('section', { className: `card ${fresh ? 'next' : ''}`, tabIndex: -1, 'aria-label': `Question: ${line(ask.title)}`, 'data-ask': ask.id },
-    h('p', { className: 'from', hidden: here && !position }, h('span', { dir: 'auto' }, here ? '' : line(who(ask.source))), at),
+    h('p', { className: 'from', hidden: here && !position }, h('span', { dir: 'auto' }, here ? '' : ask.job === 'cdp' ? 'Browser script' : line(who(ask.source))), at),
     remote && h('p', { className: 'now bad' }, 'Your answer goes to that machine. Check its claims separately.'),
     note && h('p', { className: 'now bad' }, note),
     h('h3', { dir: 'auto' }, to ? [exact(`${says(ask, yes)}?`), h('small', {}, `on ${ask.facts[1][1].split('/')[2]}`)] : exact(ask.title)),
@@ -142,7 +146,7 @@ export function card(ask, { scroller, over, open, opens, position, next, note, f
     // What he wrote himself is for this one only.
     if (more) more.hidden = mine
     more?.firstChild.setAttribute('aria-disabled', String(!ready(yes)))
-    hint.textContent = sending ? 'Sending' : !S.live.asks ? 'You can answer once bloodline is back' : !whole && slept ? `There is more you haven’t seen${yes ? '. Y goes there' : ''}` : sure ? 'Once more, or Enter, and it is done' : ''
+    hint.textContent = sending ? 'Recording your answer' : !S.live.asks ? 'You can answer once bloodline is back' : !whole && slept ? `There is more you haven’t seen${yes ? '. Y goes there' : ''}` : sure ? 'Once more, or Enter, and it is done' : ''
   }
   /** Where the first part begins that he hasn't seen. */
   function gap() {
@@ -210,10 +214,15 @@ export function card(ask, { scroller, over, open, opens, position, next, note, f
     const took = Math.round(looked + performance.now() - since) / 1000
     const arg = { id: ask.id, hash: ask.hash, choice: c.key, ...(text === undefined ? {} : { text }), ...(grant && { grant }) }
     try {
-      await call('ask.answer', { ...arg, took }, { again: true }).catch(e => (e.code === 'arguments' && /took/.test(e.message) ? call('ask.answer', arg, { again: true }) : Promise.reject(e)))
+      if (code && !no(c)) {
+        await call('login.code', { id: ask.id, hash: ask.hash, code: own.value })
+        text = 'Code sent'
+      } else await call('ask.answer', { ...arg, took }, { again: true }).catch(e => (e.code === 'arguments' && /took/.test(e.message) ? call('ask.answer', arg, { again: true }) : Promise.reject(e)))
       if (draft || (own && !secret)) drafts.write(place, '')
       if (own) own.value = ''
       over({ said: text ?? says(ask, c), yes: act && c.key === 'yes' })
+      // He said that he takes the page over, so he goes to it.
+      if (ask.kind === 'takeover' && c.key === 'yes') wall?.(ask.task ? await keyOf(ask.task) : ask.source.slice(ask.source.indexOf(':') + 1))
     } catch (e) {
       sending = false
       if (e.code !== 'stale') {

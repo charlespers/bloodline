@@ -1,7 +1,8 @@
 //! Delete referenced copies, not user files, configuration or independent backups.
 use super::super::blobs;
 use super::super::memory::{learned, privacy, search};
-use super::super::tasks;
+use super::super::{bend, calm, margin};
+use super::super::{tape, tasks};
 use crate::jobs::now;
 use crate::paths;
 use crate::workspace::{Caller, Changes, Fault, Reply, Workspace, args};
@@ -79,6 +80,9 @@ pub fn forget(ws: &Arc<Workspace>, caller: Caller, arg: Value) -> Reply {
     };
     let mut going = Going { what: json!({"pages":[],"facts":[],"chats":[]}), ids: vec![], room: 600_000 };
     let mut looked = None;
+    let mut shots = vec![];
+    // No earlier panel search may still be reading when we broadcast the erasure.
+    let searches = ws.store.search();
     let done = ws.change(|tx, c| {
         // Older bodies are deliberately absent from FTS, but still visible in diffs.
         let mut old = vec![];
@@ -110,7 +114,8 @@ pub fn forget(ws: &Arc<Workspace>, caller: Caller, arg: Value) -> Reply {
         let mut urls = HashSet::new();
         // Resolve the entire selection in the write transaction. Search display limits never apply.
         let mut rows = tx.prepare(
-            "SELECT doc_id,ref_id,url,url_hash,blob_id,title,ts FROM history_extra JOIN search_doc USING(doc_id)
+            "SELECT doc_id,ref_id,url,url_hash,blob_id,title,ts FROM (SELECT doc_id,url_hash,blob_id FROM history_extra
+            UNION ALL SELECT doc_id,url_hash,NULL FROM tide) JOIN search_doc USING(doc_id)
             WHERE (?1 IS NULL OR ts>=?1) AND (?2 IS NULL OR ts<=?2) AND (?3 IS NULL OR site=?3)
             AND (?4 IS NULL OR site=?4 OR substr(site,-length(?4)-1)='.'||?4)
             AND (?5 IS NULL OR doc_id IN (SELECT rowid FROM search_fts(?5)))",
@@ -186,15 +191,36 @@ pub fn forget(ws: &Arc<Workspace>, caller: Caller, arg: Value) -> Reply {
             going.add("facts", f.id.clone(), json!({"id":f.id,"title":f.title,"body":start(&f.body)}));
         }
 
+        // What he made on pages, and what he chose for sites: each names the site. Without a word to go by it is the time that counts.
+        let his = |text: &str, at: f64| within(at) && (needle.is_none() || holds(text.into()));
+        let mut marked = 0;
+        let marks = margin::forget(tx, c, |page, text, made| urls.contains(page) && !bounded || his(text, made))?;
+        let bends = bend::forget(tx, c, his)?;
+        let calm = calm::forget(tx, his)?;
+        for (title, list) in [("A mark", marks), ("A change of a site", bends), ("A choice for a site", calm)] {
+            for (id, text) in list {
+                marked += 1;
+                going.add("facts", format!("{title} {id}"), json!({"id":id,"title":title,"body":start(&text)}));
+            }
+        }
+        // One that waits in a Chrome comes later, and is held against this.
+        let by: Vec<_> = words.split('"').map(str::trim).filter(|w| !w.is_empty() && query.is_some()).map(paths::key).collect();
+        if url.is_none() && domain.is_none() {
+            margin::hold(tx, since, until, query.map(|_| by))?;
+        }
+
         // Other modules hold their own originals. Redact referenced transcripts and
         // results, retaining receipt state so an uncertain action is never retried.
-        let mut summary = json!({"history":removed,"tombstones":tombstones,"snapshots":snapshots,"versions":old.len(),"memory":facts.len(),
+        let mut summary = json!({"history":removed,"tombstones":tombstones,"snapshots":snapshots,"versions":old.len(),"memory":facts.len()+marked,
           "messages":0,"drafts":0,"tasks":0,"asks":0,"receipts":0,"unsettled":0,"other":0});
         // What the records that go name: files that go too, unless something else shows them.
         let mut named = HashSet::new();
+        let (lines, pictures) = tape::forget(tx, &needle, since, until, a.all)?;
+        shots = pictures;
         if chats {
             scrub(tx, c, &mut summary, &mut going, &mut named, &needle, since, until)?;
         }
+        summary["other"] = json!(summary["other"].as_i64().unwrap_or_default() + lines as i64);
         let requests = tx.execute(
             "DELETE FROM request WHERE (?1 IS NOT NULL AND instr(lower(key||' '||answer),?1))
             OR json_extract(answer,'$.url') IN (SELECT value FROM json_each(?2))",
@@ -260,6 +286,11 @@ pub fn forget(ws: &Arc<Workspace>, caller: Caller, arg: Value) -> Reply {
         return Ok(look);
     }
     let out = done?;
+    if let Ok(d) = ws.daemon() {
+        d.pages.clear();
+    }
+    calm::again(ws)?;
+    tape::delete(&shots);
     for id in blobs {
         if let Err(e) = fs::remove_file(blobs::path(&id)?)
             && e.kind() != std::io::ErrorKind::NotFound
@@ -267,7 +298,9 @@ pub fn forget(ws: &Arc<Workspace>, caller: Caller, arg: Value) -> Reply {
             return Err(e.to_string().into());
         }
     }
+    crate::workspace::parts::wall::forget();
     super::super::memory::tabs::evict(url.as_deref(), domain.as_deref(), needle.as_deref(), a.all);
+    drop(searches);
     super::super::memory::checkpoint(ws)?;
     Ok(out)
 }
@@ -314,7 +347,8 @@ fn stays(tx: &Connection, needle: &Option<String>, phrase: Option<String>) -> Re
         .into_iter()
         .map(|d| d.join("SKILL.md"))
         .chain(names(own.join("routine-notes")).into_iter().map(|d| d.join("MEMORY.md")));
-    out["files"] = files.filter(|f| fs::read_to_string(f).is_ok_and(|t| t.to_lowercase().contains(needle))).map(|f| json!(f)).collect();
+    let files = files.filter(|f| fs::read_to_string(f).is_ok_and(|t| t.to_lowercase().contains(needle)));
+    out["files"] = files.chain(margin::mentions(tx, needle)).map(|f| json!(f)).collect();
     Ok(out)
 }
 
@@ -354,6 +388,8 @@ fn scrub(
         files(tx, &data?, named)?;
     }
     summary["drafts"] = json!(tx.execute(&format!("DELETE {drafts}"), within)?);
+    let sheets = super::super::sheet::forget(tx, c, needle, since, until)?;
+    summary["other"] = json!(sheets);
     if let Some(needle) = needle
         && !bounded
     {
@@ -375,7 +411,8 @@ fn scrub(
             tx.execute("UPDATE search_doc SET title='' WHERE kind='message' AND ref_id=?", [&id])?;
             tx.execute("UPDATE message SET text=text WHERE id=?", [&id])?;
         }
-        let mut other = purge("DELETE FROM reviewed WHERE instr(lower(origin||' '||words),?)")?;
+        let mut other =
+            sheets + super::super::show::forget(tx, c, needle)? + purge("DELETE FROM reviewed WHERE instr(lower(origin||' '||words),?)")?;
         let asks = "SELECT id FROM ask WHERE instr(lower(body||source||coalesce(text,'')||coalesce(edited,'')||coalesce(choice,'')),?1)";
         for body in tx.prepare(&asks.replacen("id", "body", 1))?.query_map([&needle], |r| r.get::<_, String>(0))? {
             files(tx, &body?, named)?;
@@ -406,6 +443,7 @@ fn scrub(
         }
         other += threads.len();
         other += purge("DELETE FROM skill_proposal WHERE instr(lower(raw||diff||source),?)")?;
+        other += crate::workspace::parts::eye::forget(tx, c, needle)?;
         other += purge("DELETE FROM routine_watch_state WHERE instr(lower(url||normalized_text),?)")?;
         other += purge(
             "UPDATE routine_run SET summary='',error=NULL,diff_text=NULL,checkpoint_json='{}'
@@ -414,7 +452,8 @@ fn scrub(
         other += purge("DELETE FROM routine_alert WHERE instr(lower(message),?)")?;
         other += purge("DELETE FROM routine_digest WHERE instr(lower(title||body),?)")?;
         other += purge("DELETE FROM record_batch WHERE instr(lower(source||rows),?)")?;
-        purge("DELETE FROM event WHERE kind='draft' AND instr(lower(id),?)")?;
+        // Drafts and recorded jobs are named by what they are for.
+        purge("DELETE FROM event WHERE instr(lower(id),?)")?;
         summary["other"] = json!(other);
     }
     Ok(())

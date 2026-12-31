@@ -9,7 +9,7 @@ import { load as others, readers } from './readers.js'
 import { S, touch, who } from './state.js'
 import { visit } from './tabs.js'
 
-const KIND = { memory: 'fact', history: 'page', snapshot: 'page', bookmark: 'bookmark', note: 'note', task: 'task', message: 'chat', ask: 'question' }
+const KIND = { memory: 'fact', history: 'page', snapshot: 'page', bookmark: 'bookmark', note: 'note', task: 'task', message: 'chat', ask: 'question', shelf: 'put away' }
 /** All facts. They come in parts, because Chrome takes 1 MB at a time. */
 async function facts() {
   const all = new Map()
@@ -161,6 +161,7 @@ export function open(root, id, me) {
     node?.focus()
   }
   const go = (hit, node) => {
+    if (hit.kind === 'shelf') return import('./tide.js').then(m => m.bring(hit.id)).catch(e => tip(e.message))
     if (hit.kind === 'memory') return (want = hit.id), clear()
     if (hit.task) return page.go({ id: hit.task })
     if (hit.kind === 'ask') return S.tasks.has(hit.url) ? page.go({ id: hit.url }) : tip('That question came from outside, and is closed.')

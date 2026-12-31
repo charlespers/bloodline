@@ -123,12 +123,12 @@ pub fn socket() -> Result<PathBuf> {
     Ok(dir.join(format!("{}.sock", key(&state().to_string_lossy()))))
 }
 
-/// Claude Code and Antigravity get T3 Code's variable. Codex names the thread in each call instead, and Cursor and Grok only in
-/// their shell, so over MCP each of their connections is a thread of its own: guessing could mix two threads' sign-ins.
+/// Use only conversation IDs the tool actually gives us. Cursor can give one to its shell but not its MCP server.
+/// Sharing by folder, parent process or trace could mix sign-ins.
 pub fn thread() -> String {
-    ["BLOODLINE_THREAD", "CODEX_THREAD_ID", "T3CODE_THREAD_ID", "CLAUDE_CODE_SESSION_ID", "CURSOR_CONVERSATION_ID"]
+    ["BLOODLINE_THREAD", "CODEX_THREAD_ID", "T3CODE_THREAD_ID", "CLAUDE_CODE_SESSION_ID", "CURSOR_CONVERSATION_ID", "GROK_SESSION_ID"]
         .iter()
-        .find_map(|name| env::var(name).ok().filter(|v| !v.is_empty()))
+        .find_map(|name| env::var(name).ok().filter(|v| !v.trim().is_empty()))
         .unwrap_or_else(|| format!("connection-{}", random()))
 }
 
@@ -160,14 +160,32 @@ pub fn blood() -> Result<PathBuf> {
         .ok_or_else(|| "blood-browser is not installed. See https://bloodbrowser.context.dev/docs/install".into())
 }
 pub fn chrome() -> Result<PathBuf> {
-    let mac =
-        ["Google Chrome", "Chromium", "Brave Browser"].map(|app| PathBuf::from(format!("/Applications/{app}.app/Contents/MacOS/{app}")));
-    let names = ["google-chrome-stable", "google-chrome", "chromium", "chromium-browser", "brave"];
-    config()?
-        .chrome
-        .or_else(|| names.iter().find_map(|n| which(n)))
-        .or_else(|| mac.into_iter().find(|p| p.is_file()))
-        .ok_or_else(|| "No Chrome, Chromium or Brave was found.".into())
+    use crate::workspace::parts::desk::kin;
+    if let Some(program) = config()?.chrome {
+        return Ok(program);
+    }
+    if let Some(program) = kin::selected().iter().find_map(|app| app.program()) {
+        return Ok(program);
+    }
+    let mut installed = kin::ALL.iter().filter_map(|app| app.program());
+    if let Some(first) = installed.next() {
+        // Only consult the desktop if there's actually a choice, once per daemon.
+        static DEFAULT: std::sync::OnceLock<Option<kin::App>> = std::sync::OnceLock::new();
+        if installed.any(|path| path != first)
+            && let Some(program) = DEFAULT.get_or_init(|| kin::desktop().ok().flatten()).and_then(|b| b.program())
+        {
+            return Ok(program);
+        }
+        return Ok(first);
+    }
+    #[cfg(target_os = "macos")]
+    for app in ["Google Chrome", "Chromium", "Brave Browser"] {
+        let path = PathBuf::from(format!("/Applications/{app}.app/Contents/MacOS/{app}"));
+        if path.is_file() {
+            return Ok(path);
+        }
+    }
+    Err(format!("Install a native browser: {}.", kin::ids(kin::ALL.iter())))
 }
 
 /// What a command says, ended with all it started when `over` comes true.

@@ -48,13 +48,21 @@ Fields below are JSON keys, not positional arguments. `?` means optional, `[]` a
 
 | Operation | Mode | Arguments | Value of `ok` |
 | --- | --- | --- | --- |
-| `hello` | P | profile? (Chrome id, up to 64 bytes); first message | {protocol}; no reply without a call id. First profile allowed, others may get `unpaired` |
+| `hello` | P | profile? (Chrome id, up to 64 bytes); first message | {protocol,own}; own says that it is the browser of `bloodline browser`; no reply without a call id. First profile allowed, others may get `unpaired` |
 | `watch` | P | scopes[] (nonempty; trailing * matches prefixes) | {protocol,version,seq,forgot}; replaces the preceding watch. `forgot` is when something was last erased: throw away every copy kept from before it, also on a live change of kind `forgot` in `tasks` |
+| `show.list` | R | — | [{name,url,status,running,due}] recorded jobs. Front only, like all that follow. See parts/SHOW.md |
+| `show.get` | R | name | {name,url,steps[],run,status,schedule,due,rows[],shared} |
+| `show.save` | W | name, url, steps[{kind,label,row?,input?}] | {}. Kinds: click, submit, link, and with an input text, email, date (YYYY-MM-DD), number, select, file (blob) |
+| `show.drop` | W | name | {} |
+| `show.run` | S | name, rows[object] | {run}; watch show and load show.get again |
+| `show.stop` | W | name, run | {} |
+| `show.schedule` | W | name, schedule (empty stops), rows?[object] | {due}; local time |
+| `show.share` | W | name, shared (boolean) | {}; offers it to agents as the tool show_NAME |
 | `task.local` | R | text, tab? (a web tab goes with it) | "memory" (no page needed), "watch" (address only) or null. Only checks words. Does not read the page or run a task |
 | `task.list` | R | project?, archived?=false, limit?=200 (max 1000) | Task[], newest change first |
 | `task.get` | R | id, before? (exclusive message id), limit?=50 (max 200) | {task:Task,messages:Message[],more}; oldest message first. Use its id as `before` for the next page |
 | `task.new` | W | text?, title?, project?, engine?, model?, access?=guard, source?=user, data? | Task. Nonblank text starts the first turn |
-| `task.set` | W | id, title?, project?, engine?, model?, access?, archived?, seen? (true marks read) | Task. Empty project or model clears it; route changes apply to future messages |
+| `task.set` | W | id, title?, project?, engine?, model?, access?, archived?, seen? (true marks read) | Task. Empty project or model clears it; a new plan or model applies to future messages, new access at once: to the turn under way, its open site and sign-in questions, and the messages behind it |
 | `task.send` | W | id, text, data?, now? (try to steer instead of queueing) | {message} with the new message number. Watch the task for delivery |
 | `task.stop` | W | id | Task; cancels active work and queued messages |
 | `task.resume` | W | id | {message}; front only, continue a stopped Claude or Codex conversation read-only. No action or queued message is replayed. Resolve unknown receipts first. For routines use run.resume |
@@ -106,6 +114,7 @@ Fields below are JSON keys, not positional arguments. `?` means optional, `[]` a
 | `claim.take` | S | owner, resource (site URL, login:name or absolute folder), release? | Claim + held flag (wait if false) or {released}; ten-minute claim |
 | `port.list` | S | port?, logs? (front only, for one port; include recent errors from redirected output) | [{port,address,pid,folder,root,branch,agent,project,name,errors?}] |
 | `branch.compare` | S | id (watch branch:ID), pid and port from port.list, path (no query or fragment) | {} after live {rows:[{branch,folder,url?,agent?,why?}]} then {index,picture? (JPEG),why?} per server. Stops when unwatched |
+| `qa.check` | S | url (HTTP or HTTPS, no credentials, query or fragment), pages? (also outside arg for Chrome), press? (exact origin: his yes to press and type on a site that isn’t on his computer) | {url, looked (true: nothing was pressed or typed), paths:[{width, steps, blocked, findings:[{after,kind,what,where,picture,source?}]}],spec}. Front only. Pictures are temporary JPEG blobs |
 | `t3.status` | R | — | {port,state,why} |
 | `t3.connect` | S | port (0 disconnects) | {port,state,why}; watch threads for changes |
 | `routine.list` | R | project?, enabled?, kind? | Routine[] |
@@ -127,6 +136,12 @@ Fields below are JSON keys, not positional arguments. `?` means optional, `[]` a
 | `routine.wait` | S | task, kind?=page, url?, selector?, render?, match?, text?, folder?, glob?, watch_task?, states?[], repo?, pr?, on?, checks?, version?, header?, field?, status?, pid?, host?, port?, every?, note? | Routine. Kinds: page, file, task, mail, pr, deploy, process, port. Match: change, contains, not_contains, absent, exact |
 | `routine.waits` | R | task?, all?=false | Routine[] of waits |
 | `routine.unwait` | S | id | {id,cancelled:true} |
+| `eye.list` | R | — | Eye[], the newest first: what he watches on pages. Front only, as all of eye: it can hold what his own pages say. See [parts/eye.md](parts/eye.md) |
+| `eye.propose` | S | page (complete blob: HTML from `ext/eye-read.js`, with the thing marked; consumed), part? (the words he marked) | {place,kind,value,shown,name,title,offers:[{is,words,than}]}. `than` is a limit he may change, empty where he has to write words, or null |
+| `eye.put` | S | url, place, kind, value and name from eye.propose, is and than? from one of its offers, title? | Eye, after the first look. `lost` or `note` says what is different without him |
+| `eye.set` | S | id, seen?, login? (true lends his sign-in for that site to each look) | Eye |
+| `eye.look` | S | id | Eye, after a look now |
+| `eye.drop` | W | id, undo? | {} or Eye. Can be undone until the daemon starts again |
 | `run.list` | R | routine?, status?, limit?=50 (max 500) | Run[], newest first |
 | `run.get` | R | id | Run |
 | `run.report` | W | id or task, status (running/done/failed/interrupted), summary?, error?, tokens_in?, tokens_out?, cost_cents?, diff?, diff_blob?, checkpoint?, offline? | Run. For engines, not a panel acknowledgement |
@@ -143,6 +158,8 @@ Fields below are JSON keys, not positional arguments. `?` means optional, `[]` a
 | `memory.accept` | S | id, title?, body?, scope?, project?, routine?, site? | Fact |
 | `memory.drop` | S | id, undo? (true for a spoken note: restores what it replaced, unless edited or forgotten) | {deleted:id} |
 | `memory.search` | S | Search input | Search result across kinds |
+| `tide.save` | S | document, seen, url, title, text, x, y, pages (also outside arg) | {id} of a tab that is put away. Found with memory.search only=shelf, taken away by history.forget. The same words of a page are kept once, other versions three times |
+| `tide.get` | R | id | {url,x,y,text}. Front only |
 | `memory.pick` | R | query?, project?, limit?=20 (max 50) | {query,ms,items:[{kind,id,title,subtitle,chars,tokens,ts,...}]}; `@`-box picker for pages, notes, facts |
 | `memory.tabs` | W | tabs?[], groups?[] | {tabs,groups}; live in memory only, never written to disk, incognito dropped |
 | `memory.pack` | S | task?, project?, site?, query?, max_tokens?=1500 (max 4000) | {pack,tokens,facts:[ids],trust_tiers:[]} |
@@ -172,7 +189,8 @@ Fields below are JSON keys, not positional arguments. `?` means optional, `[]` a
 | `history.diff` | S | id or url | {id,url,title,changed,current_at,prev_at,diff,added_lines,removed_lines} |
 | `history.gc` | S | keep_days?=90 | {expired_snapshots,kept_pinned,keep_days} |
 | `history.stats` | R | — | {total_history,bookmarks,snapshots,pinned,raw_snapshot_bytes,compressed_snapshot_bytes,imported_at,following (profile or null)} |
-| `history.chrome` | R | — | [{path,name,app}]; the profiles of his browsers, last used first |
+| `history.import_firefox` | S | profile (path from history.chrome) | {imported_history,imported_bookmarks,skipped} One copy from Firefox or Zen. Front only |
+| `history.chrome` | R | — | [{path,name,app,browser}]; the profiles of his browsers, last used first |
 | `history.import_chrome` | S | profile (directory), limit?, follow?=false (take in later visits and deletions too) | Changes in `history` with {done,of} while it runs, then {imported_history,imported_bookmarks,skipped_privacy,skipped_password,skipped_tombstone,ms} |
 | `history.sync_chrome` | S | stop?=false (follow no more) | {synced,imported_history,imported_bookmarks,deleted,skipped_privacy,skipped_password,skipped_tombstone,ms} |
 | `skill.list` | S | query?, source?, url? | Skill[] |
@@ -192,37 +210,73 @@ Fields below are JSON keys, not positional arguments. `?` means optional, `[]` a
 | `login.checkout` | S | url, confirm (exact origin), cart (draft, no card details), currency, minor | {id,site} Review, then watch logins for {opened,error?}. No payment is submitted |
 | `login.refusals` | S | — | [{thread,kind,count,muted,suppressed}] Grouped browser refusals. Watch asks and reload |
 | `login.mute` | S | thread, kind (act/sign-in/secret/takeover), muted (flag) | Same list. Suppress future questions of this kind from this thread until unmuted or restart. Never grants access |
+| `login.chrome` | S | profile? (directory of a browser profile) | {profile,sites:[{site,visits,used,name?}]} Sites his Chrome is signed in to, most visited first. No names or values of cookies. AI plans are left out. `name` if it was imported from that profile already. Firefox and Zen give no visits and used |
+| `login.bring` | S | sites:[1-200], profile? (needed if there are several) | {saved:[{name,site,cookies}],left:[{site,why}]} Copies these sign-ins from his Chrome for agents, without a window. Needs unlocked storage. Never an AI plan. When a browser opens with one, what that profile has got since is taken first: some sites replace a sign-in every few minutes. If its account name was read, the page must still show it. Signing out there signs agents out too |
 | `login.status` | S | — | {enrolled,locked,moved,logins,threads,jobs,asks}. Each folder has plain and encrypted file counts |
 | `login.protect` | S | — | Status. Set up the keyring and encrypt old sign-in and thread files. Repeat if interrupted |
 | `login.unlock` | S | — | Status. Open with the existing key after screen unlock or daemon restart |
 | `login.lock` | S | — | {locked:true} Close protected browser sessions and drop the key |
-| `login.list` | S | — | [{name,site,account,used,confirmed,threads:[],status}] status: unknown, expired, signed-out (reported by a thread), locked, unavailable. Does not contact sites |
-| `login.chrome` | S | profile? (directory of a browser profile) | {profile,sites:[{site,visits,used,name?}]} Sites his Chrome is signed in to, most visited first. No names or values of cookies. AI plans are left out |
-| `login.bring` | S | sites:[1-200], profile? | {saved:[{name,site,cookies}],left:[{site,why}]} Copies these sign-ins from his Chrome for agents, without a window. Needs unlocked storage. Never an AI plan |
+| `login.list` | S | — | [{name,site,account,imported,profile?,revision?,remembered?:[{for,site}],lastTask?:{id,title,at},used,confirmed,threads:[],status}] status: unknown, expired, signed-out (reported by a thread), locked, unavailable. Does not contact sites |
 | `login.handoff` | S | url, confirm (exact HTTPS origin) | {site,shared:false,check} Open your Chrome, disconnect pages and leave them off |
 | `login.secret` | S | url, confirm (exact HTTPS origin) | {site,shared:false,check,id} Type **only** into the site form. The question takes Done or No. No automatic verification or return of the field |
+| `login.code` | S | id, hash, code | {} Answer a manager code question. Front only, never retry. Use the panel, not command line arguments |
+| `login.keys` | S | name, url, account, manager, item?, database? | {id,site} Review and save an exact-site sign-in. Front only. Watch logins for {keys:true,id,saved,error?}. [Managers](parts/KEYS.md) |
 | `login.open` | S | name, url? (HTTPS, or HTTP on localhost or 127.0.0.1; omit to reopen), account? (label) | {id,site} Answer the sign-in question to save. Watch logins for {saved,error?} |
 | `login.refresh` | S | name, account? | Same, using the saved address |
-| `login.forget` | S | name, confirm (repeat the name) | {forgotten,threads,remote} Local only. Retires the name, closes affected sessions, removes their job files and disables linked routines |
+| `login.reset` | W | name | {} Ask again before using this account for future reads. Front only |
+| `login.identify` | S | name, url, account? (exact line) | {account} Read an imported account's name on that page. Front only |
+| `login.forget` | S | name, confirm (repeat the name), revision? (from login.list) | {forgotten,threads,remote} Local only. Retires the name, closes affected sessions, removes their job files and disables linked routines |
+| `password.list` | S | — | [{name,site,user,chrome}] Never a password. chrome: it came from there |
+| `password.bring` | S | sites?:[], not?:[], profile? | {saved:[{name,site,user}],left:[{site,why}]} Copies passwords his Chrome has saved, all without sites. Needs unlocked storage. Never an AI plan |
+| `password.add` | S | site, user, password | {name} One he gives himself. Chrome never replaces it. Use `bloodline password add`, which doesn’t show it |
+| `password.forget` | S | name | {} |
 | `screen.attach` | W | task or discard:true, blob (completed Screen PNG from bloodline screen) | {message} or {} on discard; keeps a note in the chosen task, not model input |
+| `sheet.list` | R | — | [{id,title,state,line,rows,changed}] his tables, newest change first. Front only, like all that follow. States: working, done, stopped, stuck |
+| `sheet.get` | R | id, after? (row number) | {sheet,rows,more}; ask again with the last `n` while more is true. Watch sheet:ID for `sheet` and `row`. See parts/SHEET.md |
+| `sheet.new` | W | text, rows?[] (names or addresses, one each) | Sheet. Starts at once on his Claude Code or Codex plan |
+| `sheet.ask` | S | id, text | {columns[],rules,more,say}; what he typed over a table, as columns, rows, conditions or order |
+| `sheet.add` | W | id, column?, rows?[] | {rows:number added} |
+| `sheet.set` | W | id, title?, rules?[], sort?, row? or column? with gone (flag) | Sheet. gone=false brings it back with all that was in it |
+| `sheet.fill` | W | id, how? (refresh/further) | Sheet. Goes on with what waits, reads all pages again, or searches the web for what wasn’t found |
+| `sheet.stop` | W | id | Sheet |
+| `sheet.drop` | W | id, undo? | {}; kept for a day |
 | `desk.state` | R | — | Desk |
 | `desk.front` | S | title (Chrome window title prefix) | Boolean |
 | `desk.link` | S | url (HTTP or HTTPS) | true. Opens it in the window for links, as `bloodline open URL` does. The panel uses it in a window of its own |
 | `desk.look` | S | — | Refreshed Desk |
 | `desk.locked` | W | locked (boolean) | {} |
-| `desk.browser` | S | — | {came?} Opens the browser of its own, or brings it to the front. The first time it says what came over from Chrome |
 | `desk.pages` | W | off (boolean), number? | {off,number}; higher number wins, off wins ties |
 | `desk.profiles` | R | — | [{id,allowed,first,seen,open:count}] |
 | `desk.profile` | W | id, allowed (boolean) | Updated profile list. Closes this profile's connections |
 | `desk.test` | W | end? (string) | {id} of the setup question; with end withdraws it and returns {} |
 | `desk.doctor` | S | — | [{name,state (fine/not/broken),text,mend (here/terminal/null)}] What `bloodline doctor` says |
+| `desk.browser` | S | url? (web address), review? | {} Opens the browser or the first page. Front only |
+| `desk.move` | S | action? (list, preview, bring, skip, tabs, forgetTabs, extensions, again, undoAgain, undo, cancel), profile? (path from list), revision? (from list to reject stale choices) | {profiles,revision,installed,running,tabs,result,changes}, {source?,counts,notes}, tab or extension list, or change result. Front only. Progress on desk. [Moving in](parts/MOVE.md) |
 | `desk.mend` | S | name (one with mend) | The same list, after it was repaired. With mend=terminal a terminal opens for his password |
-| `look.start` | S | task or thread (as in thread.list) | {key}; watch `look:KEY` and call it again: {live:{picture (base64 JPEG),url}} whenever the page changed, up to two a second, or {live:{why}}: none (no page open) or yours (he has it). Ends when nobody watches |
-| `look.take` | S | task or thread | {handed}; the page in a window of his, its agent waits; answers when he hands it back |
-| `look.list` | S | — | [{thread,open,idle (seconds),engine,login,tabs:{name:url}}]; open=false is asleep |
-| `look.job` | S | id (j and 8 letters) | {id,thread,state (running/asking/done/failed/cancelled),text,ended?}; the agent that waits for it still gets it |
+| `launcher.ask` | S | want (who, tabs, past, tab, page, task, start), arg?, to? (one page) | [{from,got,error}] of the open pages of the panel; [] when none is open. Kept nowhere. See parts/DOCK.md |
+| `launcher.here` | W | id, from, got?, error? | {}; a page of the panel answers launcher.ask |
+| `tape.get` | R | task, brief?=false | {task,title,share,project,days,steps:[{id,message,at,took,waited,kind,label,url,signed,words,share:{words,error},error,why[],wrong,sent:[{words,bad,facts,share}],before,after,spot,cost}],turns:[{message,text}],rules:[{id,words}]}, the last 1,000 steps; with brief {steps,wrong}. `share` is without accounts, addresses of people and what fields about a person held. took, waited (for him) in seconds, cost (what the agent waited for the tape) in milliseconds. Front only. See [parts/TAPE.md](parts/TAPE.md) |
+| `tape.pictures` | R | ids[] | [{id,data? (base64 WebP),view,signed}] as many as fit in 700 KB, in that order; without data it is gone. view.marks are parts to cover for others. Front only |
+| `tape.again` | S | id (step), words? | {message}; sends the task a message that starts at this step. `busy` while it works. Front only |
+| `tape.never` | S | id (step), words | {id} of the fact that keeps the rule. The step is refused in later tasks of the project. memory.drop takes it back. Front only |
+| `tape.forget` | S | task | {pictures}; its steps and pictures. Front only |
+| `look.list` | S | — | [{thread,open,queued?,idle (seconds),engine,login,tabs:{name:url}}]; open=false is asleep or not started. A waiting first run has only thread, open and queued |
+| `cdp.open` | S | thread, engine? (chrome), login? | {url} One local WebSocket connection to this thread. Front only. See [CDP](parts/CDP.md) |
+| `look.job` | S | id (j and 8 letters) | {id,thread,state (queued/running/asking/done/failed/cancelled),text,ended?}; the agent that waits for it still gets it |
+| `wall.list` | S | — | [{key,page (has one open),idle (seconds),busy (in a step),task?,since?,step?,login?,hand?}] every agent with a browser, and tasks at work. Front only, as all of wall |
+| `wall.steps` | R | key | [{at,text}] its last steps, newest first |
+| `wall.look` | S | keys?[] (small), open? (key, large) | {}; watch `wall:KEY` or `wall-open:KEY` first: {live:{picture (base64 JPEG),w,h,url}} on a change, small at most once a second, or {live:{why}}: none, private (a sign-in or card, never shown small), busy. Ends when nobody watches |
+| `wall.take` | S | key, back? (true hands it back) | {}; `wall-open:KEY` says {live:{hand}}: yours once its step has ended, null when it is back. Given back after ten minutes without a watcher |
+| `wall.hand` | R | key, does[] ({do:move/press/release,x,y,…}, {do:wheel,x,y,dx,dy}, {do:key,key,code,number,mods}, {do:text,text}) | {}; only while he has the page, otherwise `stale` |
+| `wall.cancel` | S | key | {stopped} steps in its browser. The agent goes on |
 | `reach.hook` | S | id (enabled routine), host? (Tailscale DNS name with :8443), off? (true revokes) | {path,socket,secret,url} or {} on revoke. Replaces key. Front only. See reach/README.md |
 | `reach.phone` | S | host? (Tailscale DNS name with :8443, replaces phone), off? (true revokes), ready? (true asks Tailscale) | {code} to pair within five minutes; with ready {installed,why?,host?,url?,qr?[] (rows of 0 and 1),serve?,served?}; otherwise {until,paired,alerts,peer}. Front only |
+| `bend.list` | R | — | Change[]: {id,site (host with port),path,state (new/on/off/broken),work (""/making/ready/failed),why,source (user/file),run,now,next,mend,made,changed}. `now` is kept, `next` waits to be looked at: {name,words?,css,steps[],selectors[],marks?}. All `bend` operations are front only. Watch bend |
+| `bend.make` | W | site, words, page (outline of the page), id? (change or mend that one), engine?, model? | Change with work=making; asked once, outside any task, on Claude Code or Codex. Send `pages` outside arg |
+| `bend.ready` | S | engine?, model? | {}; starts the plan’s program, as he has begun to write. Asks nothing and ends after a minute |
+| `bend.set` | W | id, keep? (marks to know the page by), marks? (the same for one from a file), drop?, on?, path?, broken? ({why,mend:[[old,new]]}), mend?, gone? (false brings it back until the next start) | Change. keep takes `next` into `now` and turns it on |
+| `bend.add` | W | text (of a file from `bend.file`) | Change, off. Refused if anything in it could name an address or isn’t a known step |
+| `bend.file` | R | id | {name,text} without his words or what is remembered of the page |
 | `far.check` | S | name (SSH alias or bx_ ID), engine (claude/codex), dedicated? (required for Boat), setup? (true puts this program there, connects the plan and turns on lingering first; `setup` as an error code means it is needed) | Machine {name,engine,version,why,mb,awake,linger}. Front only |
 | `far.list` | R | — | Machine[] from last checks, plus usage and asleep (0/1) for Boat. Front only |
 | `far.probe` | S | engine | Machine checks on the receiving side. Front only |
@@ -230,6 +284,7 @@ Fields below are JSON keys, not positional arguments. `?` means optional, `[]` a
 | `far.node` | R | — | Workspace id. Front only |
 | `far.run` | S | name, key (lasting run id seed), engine, model?, text, schedule?, tz?, plan_ok?, budget? | {id}. Guard task or time routine there. Front only |
 | `far.pin` | S | id (time routine), name, review?, plan_ok? | {review,routine}; repeat with review and plan_ok=true for {id}. Cedes permanently. Front only |
+| `calm.sync` | W | sites? ({site: {what (hide/no/ads/off, empty for as everywhere), at}}, site "" for all). ads: nothing is hidden. off: as the site made it, also without his own changes | {sites}: all of them after taking what is newer. Front only. What agents' pages hide and leave out goes by it too |
 | `far.jobs` | R | — | [{id,far,title,state,line,made,changed,scheduled,next?}], watch tasks for kind far. Front only |
 | `far.get` | S | id, before?, stop?, wake? (paid Boat resume) | {messages:[{id,user,text}],more,stopping?}. Stop is a request, not confirmation. It also turns off a schedule. Front only |
 | `far.receive` | S | id, engine, text, model?, schedule?, tz?, plan_ok?, budget?, transfer? (reviewed handoff or schedule cursor) | {}. Receiver reservation. Front only |
@@ -237,6 +292,15 @@ Fields below are JSON keys, not positional arguments. `?` means optional, `[]` a
 | `far.move` | S | id (local task to move or far run to take back), name? (outbound), engine, text, review? or cancel=true | Stops first. {context,base,patch,review}; repeat with review for {id} there or {task} here. Front only |
 | `far.take` | S | id, cancel? or seal?, epoch? | Receiver stop and snapshot or seal. Front only |
 | `far.stage` | S | name, base, patch, run | Separate project id on receiver. Front only |
+| `home.get` | R | — | {waits[],done[],projects:[{id,name,working}],plan (name of the one a new task would use, or null)}. Rows are {kind (ask/task/agent/routine),id,title,line,at,source}, up to 50 each. `done` is what ended in the last seven days and he hasn't read. See parts/home.md |
+| `home.seen` | W | items:[[id,at]] (as in `done`), undo?=false | {}; what ended after `at` stays new. Front only |
+| `margin.put` | S | url, quote, id? (letters and digits, the same twice is kept once), title?, before?, after?, at? (0 to 1), note?, made? | Mark + why? (the file could not be written) |
+| `margin.set` | S | id, note?, was? (the note he saw; `stale` if it changed in its file), state? (there/changed/gone) | Mark + why? |
+| `margin.drop` | S | id | {dropped,in_file} true: he changed it in the file, where it stays |
+| `margin.list` | S | query?, url?, offset?, agent? (agents only) | {pages:[{url,title,file,marks:[{id,quote,before,after,at,note,state,made}]}],next,found,total,folder,why,projects}. Agents get [{url,title,marked,users_note}] where their project is allowed |
+| `margin.sync` | R | since? | {pages:[{url,marks}],at,more}: pages that changed, also those without marks now |
+| `margin.folder` | S | path ("" to stop; one new folder is made) | {path,files}. Writes all marks there. Old files stay |
+| `margin.allow` | W | project, allowed (boolean) | {project,allowed}. Agents of this project may read his marks |
 | `page.pdf` | S | blob or path (absolute .pdf), attachment? (true consumes uploaded PDF and returns just pages and text_blob for a tab) | {text,pages,chars,truncated,ms,text_blob?}; incomplete blob: `incomplete` |
 | `page.tts.speak` | W | sentences[], index?=0, speed?=1, dry_run_wav? (absolute path) | Speech or {ok:true,backend,wav,bytes} for a file |
 | `page.tts.control` | W | action (pause/resume/stop/skip/speed), delta?, speed? | Speech |
@@ -259,12 +323,13 @@ Fields below are JSON keys, not positional arguments. `?` means optional, `[]` a
 - **Receipt** {id,answer,task,source,made,request:[[label,value]],state,status,ended,resolved,check}. State: pending, sent, failed, unknown or not-sent, and unsent in the list of a task. Status is HTTP status or null. A missing response, including a restart after release, means unknown, not failure. Check the site before resolving. **Claim** {resource,owner,expires,waiting:[]}.
 - **Routine input** {name,instructions,id?,kind?=time,schedule?,tz?,trigger?,project?,engine?,model?,access?,plan_ok?=false,catch_up?=true,keep_awake?=true,delivery?=task,target_task?,budget?,enabled?=true}. Time needs a schedule; use routine.preview first. Page needs trigger {url,selector?,render?,ignore?[],fire_on_first?}. File needs {folder,glob?,include_existing?}; the folder may start with ~, the glob may be several with commas between, and capitals don't matter. Mail needs {maildir|command,from?,subject?,label?,include_existing?}; a command prints one JSON object a line, each with a lasting id, and repeats what wasn’t taken yet. Any trigger may have `once` (it runs once and is off then) and `schema` (the name of a stored schema: each answer is rows for it). Without an engine a new routine gets the plan a new task would. Task uses {task?,project?,states?[],once?}. For wait use routine.wait. Delivery is task, own, digest or append (needs target_task). Budget fields are optional numbers: runs_hour, runs_day, runs_week, minutes_run, minutes_day, minutes_week, tokens_run, tokens_day, tokens_week, cents_day, cents_week. A consumer plan requires plan_ok. Token limits act on usage reports, not a guaranteed ceiling on what the provider has already processed.
 - **Routine** adds own_task, paused_reason, budget_until (automatic reset at local midnight for daily limits; explicitly turning it off cancels the reset), proposal_ask, next_due, next_three, last_due, last_run, consecutive_failures, alerted_streak, made, changed and optional project_folder, agents_md. **Run** {id,routine,slot_key,reason,status,stage0_skipped,coalesced_slots,task,summary,error,diff,diff_blob,tokens_in,tokens_out,cost_cents,duration_ms,resumable,checkpoint,digest_id,started,ended}. Short statuses have {routine,status,run?,error?,summary?,slot_key?}; a blocked run can return `ok` with status failed. **Digest** {id,title?,body,run_count,items,at?}; id is null if empty.
+- **Eye** {id,name,title,url,site,kind (price/number/stock/status/text/area),words,value,holds,made,looked,looks,next,past:[[at,value,number?]],told:{at,text}?,fresh,lost:{since,code,why,looks,said}?,note,login?}. `fresh` until he has seen what was told. Lost codes: missing, gone, sign-in, refused, busy, down, offline, moves, blocked, locked.
 - **Privacy** {paused,snapshot_mode,blocked:[],snapshot_allow:[]}. **Fact** {id,scope,project,routine,site,title,body,source,trust,state,made,updated,file}. Scope: global, project, routine or site. **Search input** {query?,kinds?[],only?,project?,site?,domain?,since?,until?,limit?=20,wrap?,pinned?=false,prefix?=false}. With prefix the last word may be unfinished. `only` takes one kind or chats. **Search result** {query,ms,hits:[{doc_id,kind,id,url,title,snippet,project,site,trust,ts,score,task?,envelope?}]}.
 - **Schema** {id,name,strict,fields,made,updated}. Fields: {name,type,required?=true,non_empty?,min?,max?,values?[],unique?}. Types: string, number, integer, boolean, null, url, date (ISO date prefix), enum (needs values), array, object. Strict rejects extra fields. In `data.schema` or `record.check` use a stored id or name, inline {name,strict?,fields}, or JSON Schema {type:"array",items:{type:"object",properties:{field:{type,enum?}},required?[],additionalProperties?}} with primitive field types only. Up to 100 fields. Only stored schemas support save. An answer to `data.schema` that names a stored one is saved with its task and routine; rows that don't fit are not, and the turn fails with the first of them. **Batch** {id,schema_id,task,routine,source,row_count,made}.
 - **Skill** {slug,name,description,source,path,sites,tools,approval,read_only}; full includes body and raw. **Desk** {quiet,why,theme,corners,panel,pages:{off,number},working,waiting}. Quiet reasons: away, sharing, silenced or fullscreen. **Speech** {state,index,total,speed,backend,sentence,message}.
 - Errors are `{code,message}`. Fix input for `arguments`, reduce size for `large`, refresh for `missing`, `stale` or `conflict`. A policy or access check may say `forbidden`, `blocked`, `paused`, `unpaired` or `detached`. Do not retry automatically. `unknown` means unsupported operation; `leaving` means reconnect. `storage`, `import` and `failed` carry details in message. A task or run can fail after the call succeeded. Reload the record, not just its last live line.
 
-Scopes: `tasks` (tasks, projects and far jobs), `far` (machines and power), `task:ID` (task, messages, receipts and live text), `asks` (questions, receipts, grants, site blocks and pause), `engines`, `routines`, `drafts`, `threads`, `t3`, `desk`, `history`, `memory`, `skills`, `look:KEY` (pictures, only while watched). A null change removes an item from that list, not necessarily from the store. Changes can be summaries; reload for detail.
+Scopes: `tasks` (tasks, projects and far jobs), `far` (machines and power), `task:ID` (task, messages, receipts and live text), `asks` (questions, receipts, grants, site blocks and pause), `engines`, `routines`, `eyes` (watched pages), `drafts`, `threads`, `t3`, `desk`, `history`, `memory`, `skills`, `wall:KEY` and `wall-open:KEY` (pictures, only while watched). A null change removes an item from that list, not necessarily from the store. Changes can be summaries; reload for detail.
 
 ### Questions
 
@@ -290,11 +355,20 @@ In the panel a letter acts only on a question: where there is no field in sight,
 | `manifest.json`, `sw.js`, `link.js` | permissions, commands, the connection to the daemon (`call(op, arg)`, `watch(scopes, onChange)`, reconnects) | panel |
 | `task.html/js/css`, `panel/*` | the one page, used as side panel, tab and small window | panel |
 | `groups.js` | tab groups for tasks | panel |
-| `panel/screens.js`, `panel/{routines,memory,history,skills,safety,leaving}.js` | the pages beside tasks and questions, each loaded when first opened. A file exports `open(root, id, screen)`; its own style sheet is a `link` it adds to the head | one owner each |
+| `home.html/js/css`, `home-sw.js`, `page/middle.js`, `page/middle-key.js` | the new tab of the Bloodline browser, and what notices pages left halfway | first page |
+| `panel/grow.js` | long answers as they are written: see [parts/panel-speed.md](parts/panel-speed.md) | panel |
+| `panel/screens.js`, `panel/{routines,memory,history,skills,safety,leaving}.js` | the pages beside tasks and questions, each loaded when first opened. A file exports `open(root, id, screen)`; its own style sheet is a `link` it adds to the head. `rest: true` puts it under "Everything else" in the menu | one owner each |
 | `panel/know.js`, `panel/know.css` | what the pages for memory, history, skills and permissions share: loading again on a change, rows that survive typing, differences | those pages |
 | `visits.js` | records what he read, once he has turned it on in this Chrome | history page |
 | `panel/screens.js`, `panel/{routines,project,memory,skills,safety}.js` | the pages beside tasks and questions, each loaded when first opened. A file exports `open(root, id, screen)`; its own style sheet is a `link` it adds to the head | one owner each |
+| `eye.js`, `eye-read.js`, `eye-sw.js`, `panel/eye.js`, `panel/eyes.js` | "Tell me when": pointing at something, what can be seen of a page (also used by the daemon), the worker’s half, the list, and its rows on the first page | watched pages |
 | `panel/due.js`, `panel/say.js`, `panel/routine-form.js`, `panel/records.js` | which routines need him (for the first page), the reader that turns a sentence into a routine, the fields to set one up or change it, and rows as a table | routines |
+| `page/reel.js`, `panel/reel*.js` | what is said in a video: finding its captions, and the page for them ([reel](parts/reel.md)) | videos |
+| `margin.js`, `margin-sw.js`, `page/{margin,reading}.js`, `panel/margin.js` | marks on pages, the reading view, and going to the words a source names ([margin](parts/margin.md)) | marks |
+| `tide.js`, `panel/tide.js` | tabs he left are put away, once he has turned it on in this Chrome ([tide](parts/tide.md)) | tabs |
+| `site.js`, `calm.js`, `calm-*.js`, `bend.js`, `page/bend*.js`, `rules/`, `panel/{bend,calm,bend-told}.js` | what is done to pages before he sees them: clutter hidden, ads left out, his own changes. One list says where, one screen shows it ([calm](parts/calm.md), [bend](parts/bend.md)) | this site |
+| `forgot.js`, `erase.js` | every part drops its copies when he has something forgotten, then Chrome’s files are written anew | panel |
+| `show.js`, `sheet.html/js/css`, `panel/{show,sheet,tape}*.js` | recorded jobs, tables, and what a task did ([SHOW](parts/SHOW.md), [SHEET](parts/SHEET.md), [TAPE](parts/TAPE.md)) | tasks |
 | `page/*` | what runs in web pages: selection bar, capture, reading, tables, translation | page tools |
 | `sw-page.js` | the worker's half of the page tools, imported by `sw.js` as one line | page tools |
 
@@ -315,7 +389,11 @@ A fresh Chrome data folder does not inherit your extensions. [Chrome looks for u
 
 On a task without sign-in storage, choose **Open sign-in window**, sign in on the named site, then choose **Use once**. Only this read and its steps get the sign-in. A new read needs another sign-in. Use HTTPS, or HTTP on localhost or 127.0.0.1 for your own apps.
 
-Run `bloodline ws login.status`, then `bloodline ws login.protect` from the signed-in desktop. Use an encrypted Secret Service collection. Install secret-tool (libsecret) and keep the bar running for lock events. `login.protect` moves the old sign-in and browser thread files in place. If interrupted, repeat it. After restart or screen lock, public pages still open. To use a saved sign-in, choose Unlock sign-ins or run `bloodline ws login.unlock`. A routine waits for you. `bloodline ws login.lock` stops protected browser sessions, not other terminals. Watch `logins` for changes. A workspace backup excludes these files. If moving the folder yourself, keep the original keyring and logins/.key-id together. A second machine without the matching key cannot read it. Do not remove the key or its id.
+Run `bloodline ws login.status`, then `bloodline ws login.protect` from the signed-in desktop. Use an encrypted Secret Service collection. Install secret-tool (libsecret) and keep the bar running for lock events. `login.protect` moves the old sign-in and browser thread files in place. If interrupted, repeat it. A screen lock takes them away, and public pages still open. They come back with your screen, and after a restart when the bar says that the screen is open. Without the bar, or after `login.lock`, choose Unlock sign-ins or run `bloodline ws login.unlock`. A routine waits for you. `bloodline ws login.lock` stops protected browser sessions, not other terminals.
+
+Passwords are in `passwords/all`, under the same key. On a page an agent calls `passwords()` and gets names and user names for exactly that origin. `fillSecret(locator, name)` types one without telling the agent, and answers never contain it. There is no question: whoever adds a password lets every agent of his use it. Where nobody is signed in yet, the one request that carries it goes to that site too, and so does one with the user name from a sign-in page. From then on the session is his: whatever else it sends needs a yes. The page itself gets what is typed, and code an agent runs in that page could read the field. A task in the panel has no `fillSecret`. It uses saved sign-ins, with **Full access** without a question when your message names the site and one account fits. Watch `logins` for changes. A workspace backup excludes these files. If moving the folder yourself, keep the original keyring and logins/.key-id together. A second machine without the matching key cannot read it. Do not remove the key or its id.
+
+A task he starts in the panel or from the address bar has full access unless he picks less. One from a page, an agent or a routine doesn’t. A task in the panel with full access has the same browser as an agent in a terminal: `run` with his saved sign-ins (`login`) and passwords, without a question. It is told the names and sites of both. It counts for requests in his own words only, not for routines, waits or what an agent sends. What such a task sends is held and shown as always. Without full access `run` refuses and `read` and `press` are what there is. Taking full access back cancels a script under way.
 
 Only the named sign-ins and enrolled browser thread files are encrypted. Jobs and approval pictures are counted, not moved. Chats, old backups, browser caches, swap and processes running as you are not protected by this key. Use disk encryption. In an isolated headless BLOODLINE_HOME without a desktop bus or display, legacy HTTP 127.0.0.1 test fixtures can still be plain until enrollment. Never use real accounts there.
 

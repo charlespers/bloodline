@@ -1,7 +1,7 @@
 //! One SQLite file that only this user can open.
 use super::{Fault, Hub, Module, Reply};
 use crate::paths::Result;
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior::Immediate, functions::FunctionFlags, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior::Immediate, functions::FunctionFlags, params};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::os::unix::fs::OpenOptionsExt;
@@ -11,6 +11,7 @@ use std::{fs, mem};
 
 pub struct Store {
     db: Mutex<Connection>,
+    search: Mutex<Connection>,
     /// The keys of requests under way.
     busy: Mutex<HashSet<String>>,
     done: Condvar,
@@ -54,8 +55,10 @@ impl Store {
                 break;
             }
         }
+        // Install the whole version or none. One durable commit, not one disk sync per migration.
+        let tx = db.transaction().map_err(fail)?;
         for module in modules {
-            let had = had(&db, module)?;
+            let had = had(&tx, module)?;
             if had as usize > module.migrations.len() {
                 let older = file.with_file_name("backups");
                 return Err(format!(
@@ -65,19 +68,32 @@ impl Store {
                 ));
             }
             for (number, sql) in module.migrations.iter().enumerate().skip(had as usize) {
-                let tx = db.transaction().map_err(fail)?;
                 tx.execute_batch(sql).map_err(|e| format!("{} {number}: {e}", module.name))?;
                 tx.execute("INSERT INTO migration VALUES (?, ?)", params![module.name, number as i64]).map_err(fail)?;
-                tx.commit().map_err(fail)?;
             }
+        }
+        tx.commit().map_err(fail)?;
+        // Ranking a common word can read the entire index. One WAL reader, not one per keystroke.
+        let search = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(fail)?;
+        // Use the same mapped pages for restart checks as for normal work.
+        for conn in [&db, &search] {
+            conn.execute_batch("PRAGMA temp_store=MEMORY; PRAGMA mmap_size=268435456;").map_err(fail)?;
         }
         db.execute("DELETE FROM request WHERE at < unixepoch() - 86400", []).map_err(fail)?;
         db.execute("DELETE FROM event WHERE at < unixepoch() - 30 * 86400", []).map_err(fail)?;
-        Ok(Store { db: Mutex::new(db), busy: Mutex::default(), done: Condvar::new() })
+        Ok(Store { db: Mutex::new(db), search: Mutex::new(search), busy: Mutex::default(), done: Condvar::new() })
     }
     /// For reading. Don't hold it while waiting for anything else.
     pub fn read(&self) -> MutexGuard<'_, Connection> {
         self.db.lock().unwrap()
+    }
+    /// Only for read-only searches and as a barrier when forgetting. Always take it before the main lock.
+    pub fn search(&self) -> MutexGuard<'_, Connection> {
+        self.search.lock().unwrap()
+    }
+    /// Single SELECTs can borrow the WAL reader, but shouldn't queue behind a long search.
+    pub fn list(&self) -> MutexGuard<'_, Connection> {
+        self.search.try_lock().unwrap_or_else(|_| self.read())
     }
     pub fn seq(&self) -> std::result::Result<i64, Fault> {
         Ok(self.read().query_row("SELECT COALESCE(MAX(seq), 0) FROM event", [], |r| r.get(0))?)

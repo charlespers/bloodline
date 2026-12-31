@@ -1,6 +1,6 @@
 // What is set up and what isn't, one row each. A row says how it stands, and opens to what can be done about it.
 import { call, maybe } from '../link.js'
-import { keep } from './commands.js'
+import { keep, page } from './commands.js'
 import { tip } from './composer.js'
 import { ago, h, line as plain } from './dom.js'
 import { act, begin, copy, count, line, list, say, told } from './know.js'
@@ -35,6 +35,7 @@ const terminals = {
     const names = list(d.names)
     const after = terminal.words(d)
     told(box, JSON.stringify([d, after]),
+      h('p', { className: 'dim' }, 'Connect coding tools to the browser. Review the changes in a terminal: bloodline setup agents. ', act('Copy command', () => copy('bloodline setup agents', 'Copied. Run it in a terminal.'))),
       h('p', { className: after ? 'text' : 'dim' }, after || (d.state === 'none' ? 'Claude Code and Codex would show here, with what they do and what they ask.'
         : d.state === 'fine' ? `${names} show here: what they do, and what they ask. A page can be handed to them with Alt+Shift+H.`
           : d.state === 'old' ? `${names} show here, but from an older version. Without the new one an idle agent doesn’t start on a page you hand it.`
@@ -67,7 +68,7 @@ const t3 = {
 
 // ---- his Chrome
 const profiles = {
-  title: 'Your Chrome',
+  title: 'Profiles',
   load: async () => ({ all: (await maybe('desk.profiles')) || [], mine: (await chrome.storage.local.get('profile')).profile, keys: await chrome.commands.getAll() }),
   state: d => list([S.away ? 'Kept from agents' : 'Pages go only when attached', d.all.length > 1 && count(d.all.length, 'profile')]),
   draw(box, d) {
@@ -91,18 +92,16 @@ const profiles = {
 // ---- a browser of its own
 const browser = {
   title: 'Bloodline browser',
-  state: () => 'Beside your Chrome',
+  state: () => 'Separate profile',
   draw(box) {
-    told(box, '', h('p', { className: 'dim' }, 'A browser of its own with this panel in it. The first time it starts with a copy of what you have in Chrome: sign-ins, bookmarks, history and passwords. Extensions stay in Chrome.'),
-      act('Open it', async () => {
-        const { came } = await call('desk.browser')
-        if (came) tip(`Brought over ${came}.`)
-      }, { kind: 'btn' }))
+    told(box, '', h('p', { className: 'dim' }, 'A browser of its own with this panel in it. Choose a profile on the first start or start empty.'),
+      h('div', { className: 'acts' }, act('Open it', () => call('desk.browser'), { kind: 'btn' }),
+        act('Move to Bloodline', () => page.screen('move'))))
   },
 }
 
 // ---- the parts on this computer, as `bloodline doctor` tests them
-const NAMES = { 'blood-browser': 'Blood Browser', chrome: 'Chrome for agents', config: 'Settings file', state: 'Where everything is kept', panel: 'This panel', link: 'Its way to bloodline', key: 'Keys of the desktop', bar: 'The bar', links: 'Links from other apps', browser: 'Bloodline in the launcher', hyprland: 'Hyprland', answer: 'Bloodline answers', profile: 'The panel has called', 'system check': 'Your password before a yes', private: 'Private questions offline' }
+const NAMES = { 'blood-browser': 'Blood Browser', chrome: 'Browser for agents', 'browser program': 'Bloodline browser', config: 'Settings file', state: 'Where everything is kept', panel: 'This panel', link: 'Its way to bloodline', key: 'Keys of the desktop', bar: 'The bar', links: 'Links from other apps', browser: 'Bloodline in the launcher', desktop: 'Its key and place on the desktop', answer: 'Bloodline answers', profile: 'The panel has called', 'system check': 'Your password before a yes', private: 'Private questions offline' }
 // These stand in rows of their own, or say nothing to him here.
 const ELSEWHERE = /^(agents|sign-ins|outside encryption|keyring|screen|manager|same user|key: .*)$/
 const parts = d => d.filter(c => !ELSEWHERE.test(c.name))

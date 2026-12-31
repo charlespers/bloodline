@@ -242,9 +242,7 @@ pub const MODULE: Module = Module {
     start: |ws| {
         {
             let db = ws.store.read();
-            let _ = db.execute_batch(
-                "PRAGMA secure_delete = ON; PRAGMA cache_size = -32768; PRAGMA temp_store = MEMORY; PRAGMA mmap_size = 268435456;",
-            );
+            let _ = db.execute_batch("PRAGMA secure_delete = ON; PRAGMA cache_size = -32768;");
             let _ = scopes::prune_audit(&db);
         }
         let _ = learned::sync_from_disk(ws);
@@ -502,12 +500,13 @@ fn rebuild_op(ws: &Arc<Workspace>, caller: Caller, _: Value) -> Reply {
         // 2. Vault notes
         n += vaults::reindex_all(tx)?;
 
-        // 3. History, bookmarks, and snapshots
+        // 3. History, bookmarks, snapshots, and tabs that were put away
         {
             let mut stmt = tx.prepare(
                 "SELECT d.doc_id, d.title, d.url, h.folder, s.body_z
                  FROM search_doc d JOIN history_extra h ON h.doc_id = d.doc_id
-                 LEFT JOIN history_snapshot s ON s.doc_id = d.doc_id",
+                 LEFT JOIN history_snapshot s ON s.doc_id = d.doc_id
+                 UNION ALL SELECT d.doc_id, d.title, d.url, '', t.body FROM search_doc d JOIN tide t ON t.doc_id = d.doc_id",
             )?;
             let rows: Vec<_> = stmt
                 .query_map([], |r| {
@@ -579,6 +578,7 @@ fn rebuild_op(ws: &Arc<Workspace>, caller: Caller, _: Value) -> Reply {
 }
 
 pub fn checkpoint(ws: &Workspace) -> Result<(), crate::workspace::Fault> {
+    let _searches = ws.store.search();
     if ws.store.read().query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get::<_, i64>(0))? != 0 {
         return Err(crate::workspace::Fault::new("busy", "A reader still holds the log. Close it and retry."));
     }

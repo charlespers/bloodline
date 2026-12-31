@@ -275,7 +275,10 @@ pub fn search_op_named(ws: &Arc<Workspace>, caller: Caller, arg: Value, op_name:
     let until = a.until.or(plan.until);
     let model = caller == Caller::Agent;
     let limit = a.limit.unwrap_or(20).clamp(1, 200);
-    let db = ws.store.read();
+    // Keep scope checks for agents serialized with edits. Panel searches can run beside the writer,
+    // but ranking and fetching the rows must see the same version.
+    let mut reader = if model { ws.store.read() } else { ws.store.search() };
+    let db = reader.transaction()?;
     let agent_scope = if model { Some(scopes::resolve(&db, a.agent.as_deref())?) } else { None };
     let want_tabs = !a.pinned
         && a.project.is_none()
@@ -296,6 +299,7 @@ pub fn search_op_named(ws: &Arc<Workspace>, caller: Caller, arg: Value, op_name:
         if kinds.is_empty() && !want_tabs && !want_groups {
             let agent_name = scope.agent.clone();
             drop(db);
+            drop(reader);
             scopes::log_query(ws, &agent_name, op_name, &a.query, &[], true);
             return Ok(json!({"query":a.query,"ms":t.elapsed().as_secs_f64()*1000.0,"hits":[]}));
         }
@@ -405,6 +409,7 @@ pub fn search_op_named(ws: &Arc<Workspace>, caller: Caller, arg: Value, op_name:
         }
     }
     drop(db);
+    drop(reader);
 
     if !plan.fts_or.is_empty() {
         ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| b.1.total_cmp(&a.1)).then_with(|| b.2.cmp(&a.2)));

@@ -1,0 +1,17 @@
+// The panel stands at the right side, beside the windows. The key brings it there and puts it away.
+binds {
+    Super+KEY hotkey-overlay-title="Bloodline" { spawn "PROGRAM" "dock"; }
+    Super+Alt+KEY hotkey-overlay-title="Save part of the screen to a task" { spawn "PROGRAM" "screen"; }
+}
+window-rule {
+    match app-id="^chrome-ID"
+    exclude app-id="^chrome-ID__little"
+    open-floating true
+}
+window-rule {
+    match app-id="^chrome-ID__task"
+    default-column-width { fixed 480; }
+    default-floating-position x=0 y=0 relative-to="right"
+}
+// The room for it, only while it is shown. The file goes when he signs out.
+include optional=true "ROOM"

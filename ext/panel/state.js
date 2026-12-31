@@ -13,6 +13,7 @@ export const S = {
   projects: new Map(),
   routines: new Map(),
   alerts: new Map(),
+  eyes: new Map(), // what he watches on pages: see eye.js
   engines: null,
   skills: null,
   paused: false, // whether every agent is held
@@ -24,13 +25,17 @@ export const S = {
 const LISTS = ['tasks', 'asks', 'threads', 'projects', 'routines']
 const listeners = new Set()
 let asked = 0
-/** Calls back once per frame in which something changed. */
+let wide = false // whether more than the open task has changed
+/** Calls back once per frame in which something changed, with 'talk' when that was only in the open task. */
 export const listen = f => listeners.add(f)
-export function touch() {
+export function touch(only) {
+  if (only !== 'talk') wide = true
   asked ||= requestAnimationFrame(() => {
     asked = 0
     if (pressed) return (missed = true)
-    listeners.forEach(f => f())
+    const what = wide ? undefined : 'talk'
+    wide = false
+    listeners.forEach(f => f(what))
   })
 }
 // Nothing is drawn anew while a button of the mouse is down: a row that is replaced under it loses the click.
@@ -55,22 +60,25 @@ export function remember() {
   S.engines = kept.engines || null
 }
 let keeping = 0
+let kept = 0 // when that was
 function keep() {
-  // Soon, because what a closing page still writes is lost.
-  keeping ||= setTimeout(keepNow, 200)
+  // Soon, because what a closing page still writes is lost. But while agents work something changes all the time, and this is written
+  // whole: then every five seconds. A page nobody sees has written it when it went out of sight.
+  if (document.visibilityState === 'visible') keeping ||= setTimeout(keepNow, Math.max(200, kept + 5000 - Date.now()))
 }
 export function keepNow() {
   clearTimeout(keeping)
   keeping = 0
   if (!S.live.tasks) return
-  const kept = { engines: S.engines }
-  kept.tasks = needy([...S.tasks.values()]).slice(0, 200).map(t => ({ ...t, title: short(t.title, 200), line: short(t.line, 200) }))
+  kept = Date.now()
+  const copy = { engines: S.engines }
+  copy.tasks = needy([...S.tasks.values()]).slice(0, 200).map(t => ({ ...t, title: short(t.title, 200), line: short(t.line, 200) }))
   // Only what a row shows: the question itself is looked at live.
-  kept.asks = open().map(({ id, kind, source, task, title, made, default: d }) => ({ id, kind, source, task, title: short(title, 200), made, default: d, old: true }))
-  kept.threads = [...S.threads.values()].slice(0, 100)
-  kept.projects = [...S.projects.values()]
-  kept.routines = [...S.routines.values()].map(r => ({ ...r, instructions: short(r.instructions, 200), next_three: undefined }))
-  copies.put(KEPT, kept)
+  copy.asks = open().map(({ id, kind, source, task, title, made, default: d }) => ({ id, kind, source, task, title: short(title, 200), made, default: d, old: true }))
+  copy.threads = [...S.threads.values()].slice(0, 100)
+  copy.projects = [...S.projects.values()]
+  copy.routines = [...S.routines.values()].map(r => ({ ...r, instructions: short(r.instructions, 200), next_three: undefined }))
+  copies.put(KEPT, copy)
 }
 
 // ---- what he had forgotten is gone from here too
@@ -87,7 +95,7 @@ async function forget(at) {
   const erased = copies.erase((k, is) => k.startsWith('draft:') && is?.own)
   clearTimeout(keeping)
   keeping = 0
-  for (const list of [...LISTS, 'far', 'alerts']) S[list].clear()
+  for (const list of [...LISTS, 'far', 'alerts', 'eyes']) S[list].clear()
   forgotten.forEach(f => f())
   touch()
   // What he wrote here and nobody else has yet is no copy.
@@ -117,6 +125,7 @@ const lists = {
   threads: { op: 'thread.list', arg: {} },
   routines: { op: 'routine.list', arg: {} },
   alerts: { op: 'routine.alerts', arg: { limit: 100 } },
+  eyes: { op: 'eye.list', arg: {} },
 }
 // Changes that arrive while a list is on its way. The list may be older than they are, so they are done again after it.
 let during = null
@@ -204,7 +213,7 @@ function take(m) {
   if (m.live) return
   const { kind, id, now: row, scope } = m
   if (kind === 'forgot') return void forget(Number(row?.at ?? row) || Date.now() / 1000).then(load)
-  const map = { far: S.far, task: S.tasks, ask: S.asks, thread: S.threads, project: S.projects, routine: S.routines, alert: S.alerts }[kind]
+  const map = { far: S.far, task: S.tasks, ask: S.asks, thread: S.threads, project: S.projects, routine: S.routines, alert: S.alerts, eye: scope === 'eyes' && S.eyes }[kind]
   if (scope === 'engines') return void engines()
   if (scope === 'logins') return void locks()
   if (scope === 'skills') return void (S.skills = null)
@@ -251,6 +260,7 @@ export function who(source = '') {
   const [kind, id] = [source.split(':')[0], source.slice(source.indexOf(':') + 1)]
   if (kind === 'undo') return 'Undo a send'
   if (kind === 'far') return 'Remote · ' + id.split(':')[0]
+  if (kind === 'show') return '/' + id
   if (kind === 'task') return S.tasks.get(id)?.title || 'A task'
   const known = threadOf(source)
   return known?.unused ? known.title : known ? `${known.title}, ${FROM[known.id.split(':')[0]] || FROM[kind] || kind}` : FROM[kind] || source || 'An agent'
@@ -258,7 +268,7 @@ export function who(source = '') {
 
 /** Loads now, and each time the connection comes back. */
 export function start() {
-  watch('tasks', 'asks', 'threads', 'engines', 'skills', 'desk', 'routines', 'logins')
+  watch('tasks', 'asks', 'threads', 'engines', 'skills', 'desk', 'routines', 'logins', 'eyes')
   chrome.storage.local.onChanged.addListener(c => c.pages && pages())
   pages()
   onChange(m => {
@@ -277,9 +287,14 @@ export function start() {
   const look = () => {
     clearTimeout(away)
     if (document.visibilityState === 'visible') connect()
-    else away = setTimeout(disconnect, 60_000)
+    else {
+      away = setTimeout(disconnect, 60_000)
+      if (keeping) keepNow()
+    }
   }
   document.addEventListener('visibilitychange', look)
   addEventListener('pagehide', keepNow)
   look()
 }
+/** The name a task's browser goes by. A routine keeps one over all its runs. */
+export const keyOf = async task => (await call('wall.list')).find(x => x.task === task)?.key || 'task-' + task

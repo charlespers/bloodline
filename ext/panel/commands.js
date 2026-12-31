@@ -14,10 +14,12 @@ import { beside, go } from './tabs.js'
 import { isWatching, watching } from './talk.js'
 import { tidy } from './tidy.js'
 
-const TOOLS = ['lend', 'branches'] // what works on his tabs
+const TOOLS = ['tide', 'lend', 'branches'] // what works on his tabs
+const PAGE = ['site', 'reel'] // and on the page he looks at
 /** Set by the page: ways to move about in it. */
 export const page = {}
 
+const screens = which => names.filter(n => which(n.name)).map(n => ({ title: n.title, also: n.also, rest: n.rest, run: () => page.screen(n.name) }))
 export function commands() {
   const t = S.tasks.get(S.now)
   const p = S.projects.get(shown())
@@ -28,14 +30,15 @@ export function commands() {
     ...group('This task', !t ? [] : [
       t.state === 'stopped' && !origin(t) && ['codex', 'claude'].includes(tool(t.engine)) && { title: 'Go on', small: 'Continue read-only. Queued messages stay here.', run: () => call('task.resume', { id: t.id }).catch(e => tip(e.message)) },
       busy && { title: 'Stop this task', key: 'Ctrl+.', run: stop },
-      { title: 'Watch it work', key: 'Alt+W', also: 'beside look over', run: watch },
+      { title: 'See its page', key: 'Alt+W', also: 'watch it work beside look over', run: watch },
+      { title: 'What it did, step by step', key: 'Alt+S', also: 'tape record replay pictures steps again never', run: () => page.screen('tape', t.id) },
       { title: 'What it may do', also: 'access ask first read only full', run: () => access() },
-      { title: 'Open as a tab', key: 'Ctrl+Shift+Enter', run: () => page.wide('tab') },
-      { title: 'Open as a window', also: 'popup', run: () => page.wide('window') },
-      { title: 'Put it beside this page', also: 'split compare source', run: () => beside({ url: chrome.runtime.getURL(`task.html?id=${encodeURIComponent(t.id)}`) }) },
-      origin(t) && { title: 'Open its routine', also: 'schedule', run: () => page.screen('routines', origin(t).id) },
-      t.source === 'user' && { title: 'Hand over this task', also: 'run it there remote', run: () => page.screen('far', t.id) },
-      { title: 'Rename', run: async () => {
+      { rest: true, title: 'Open as a tab', key: 'Ctrl+Shift+Enter', run: () => page.wide('tab') },
+      { rest: true, title: 'Open as a window', also: 'popup', run: () => page.wide('window') },
+      { rest: true, title: 'Put it beside this page', also: 'split compare source', run: () => beside({ url: chrome.runtime.getURL(`task.html?id=${encodeURIComponent(t.id)}`) }) },
+      origin(t) && { rest: true, title: 'Open its routine', also: 'schedule', run: () => page.screen('routines', origin(t).id) },
+      t.source === 'user' && { rest: true, title: 'Hand over this task', also: 'run it there remote', run: () => page.screen('far', t.id) },
+      { rest: true, title: 'Rename', run: async () => {
         const title = await askLine('Name of the task', t.title)
         if (title) set({ title })
       } },
@@ -55,28 +58,33 @@ export function commands() {
       open().length && { title: 'Answer questions', key: 'Alt+A', small: `${open().length} waiting`, also: 'deck', run: () => page.deck() },
       { title: 'New task', key: 'Alt+N', run: () => page.home(true) },
       { title: 'New routine', key: 'Alt+R', also: 'schedule every day watch', run: routine },
-      { title: 'New project', run: async () => {
+      { rest: true, title: 'New project', run: async () => {
         const name = await askLine('Name of the project')
         if (name) call('project.put', { name }).then(p => (S.projects.set(p.id, p), page.project(p)), e => tip(e.message))
       } },
-      !t && { title: 'What a new task may do', also: 'access ask first read only full', run: () => access() },
+      !t && { rest: true, title: 'What a new task may do', also: 'access ask first read only full', run: () => access() },
     ]),
-    ...group('This page', page.tools || []),
-    ...group('Look at', names.filter(n => !TOOLS.includes(n.name)).map(n => ({ title: n.title, also: n.also, run: () => page.screen(n.name) }))),
+    ...group('This page', [...screens(n => PAGE.includes(n)), ...(page.tools || [])]),
+    ...group('Look at', screens(n => !TOOLS.includes(n) && !PAGE.includes(n))),
     ...group('This Chrome', [
       { title: 'Tidy tabs', also: 'group sort', run: tidy },
-      ...names.filter(n => TOOLS.includes(n.name)).map(n => ({ title: n.title, also: n.also, run: () => page.screen(n.name) })),
+      ...screens(n => TOOLS.includes(n)),
       S.away ? { title: 'Let agents have my pages again', also: 'connect attach privacy', run: keep } : { title: 'Keep my pages to myself', also: 'disconnect detach privacy', run: keep },
-      { title: 'Keys of the panel', also: 'shortcuts settings', run: () => chrome.tabs.create({ url: 'chrome://extensions/shortcuts' }) },
+      { rest: true, title: 'Keys of the panel', also: 'shortcuts settings', run: () => chrome.tabs.create({ url: 'chrome://extensions/shortcuts' }) },
     ]),
     ...group('Plans', [
-      ...offers().filter(o => o.run).map(o => ({ title: `Connect ${o.title}`, also: 'plan sign in', small: o.small, run: o.run })),
-      ...ready().filter(e => e.enabled).map(e => ({ title: `Disconnect ${line(e.name)}`, also: 'plan', run: () => disconnect(e) })),
+      ...offers().filter(o => o.run).map(o => ({ rest: true, title: `Connect ${o.title}`, also: 'plan sign in', small: o.small, run: o.run })),
+      ...ready().filter(e => e.enabled).map(e => ({ rest: true, title: `Disconnect ${line(e.name)}`, also: 'plan', run: () => disconnect(e) })),
     ]),
     ...group('All agents', [S.paused ? { title: 'Let agents work again', also: 'resume go on', run: hold } : { title: 'Stop everything', also: 'pause all agents', run: hold }]),
   ]
 }
 
+/** What is behind ⋯: what he needs every day, and one line that leads to the rest. By name all of it is in Find and after "/". */
+export function menu(show) {
+  const all = commands()
+  return [...all.filter(c => !c.rest), { title: 'Everything else', key: 'Ctrl+K', small: 'Also found by its name', group: 'More', run: () => show(all.filter(c => c.rest)) }]
+}
 /** What he has written goes along: he may have thought of the time only while writing. */
 export function routine() {
   const box = $('box')

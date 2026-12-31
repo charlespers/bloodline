@@ -4,12 +4,17 @@ mod away;
 pub mod backup;
 pub mod bar;
 pub mod crash;
+pub mod dock;
+pub mod fox;
+pub mod kin;
+pub mod launcher;
 mod moment;
 pub mod open;
 pub mod own;
 pub mod pages;
 pub mod profiles;
 mod theme;
+pub mod update;
 
 use super::asks::{self, Ask, Choice};
 use crate::setup::Place;
@@ -48,8 +53,12 @@ pub const MODULE: Module = Module {
         ("desk.profile", Op::Write(profile)),
         ("desk.test", Op::Write(test)),
         ("desk.doctor", Op::Slow(|_, _, _| Ok(crate::doctor::seen()))),
+        ("history.import_firefox", Op::Slow(fox::import)),
         ("desk.browser", Op::Slow(own::open)),
+        ("desk.move", Op::Slow(own::move_in)),
         ("desk.mend", Op::Slow(mend)),
+        ("launcher.ask", Op::Slow(launcher::ask)),
+        ("launcher.here", Op::Write(launcher::here)),
     ],
     start: |ws| {
         moment::start(ws.clone());
@@ -110,7 +119,7 @@ fn state(ws: &Arc<Workspace>) -> Reply {
     Ok(json!({
         "quiet": why.is_some(), "why": why, "theme": now.theme, "corners": now.corners, "panel": now.panel, "pages": pages,
         "working": count("SELECT COUNT(*) FROM task WHERE NOT archived AND state IN ('queued', 'working')")?,
-        "waiting": count("SELECT COUNT(*) FROM ask WHERE state = 'open'")?,
+        "waiting": count("SELECT COUNT(*) FROM ask WHERE state = 'open'")? + super::eye::waiting(&db)?,
     }))
 }
 /// After setup: the panel on the disk may be a new one.
@@ -197,7 +206,8 @@ fn locked(ws: &Arc<Workspace>, _: Caller, arg: Value) -> Reply {
     if a.locked {
         away::went(ws)?
     } else {
-        away::came_back(ws)?
+        away::came_back(ws)?;
+        super::logins::vault::again(ws)
     }
     Ok(json!({}))
 }

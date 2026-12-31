@@ -36,6 +36,7 @@ use std::io::{BufRead, BufReader};
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::{env, fs, thread};
+pub(super) use systemd::nudge;
 use systemd::sync_timer;
 pub(super) use tz::TimeZone;
 use watch::check;
@@ -276,6 +277,11 @@ fn tick(ws: &Arc<Workspace>, caller: Caller, a: Value) -> Reply {
         return Err(Fault::new("paused", "Agents are paused."));
     }
     let _hold = ws.hold("routine.tick");
+    // Before the routines, where one that can't be read would end this here.
+    if a["id"].is_null() {
+        super::show::tick(ws)?;
+    }
+    super::eye::due(ws);
     let reason = a["reason"].as_str().unwrap_or("timer");
     let now = now_secs();
     reconcile(ws, false)?;

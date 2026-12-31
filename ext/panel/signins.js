@@ -1,10 +1,13 @@
 // The accounts he lets agents use: what each is used by, adding one, renewing, forgetting, and the lock on all of them.
 import { call } from '../link.js'
+import { keys } from './keys.js'
 import { page } from './commands.js'
 import { tip } from './composer.js'
 import { ago, exact, h, keyed, line as plain } from './dom.js'
 import { act, count, list, site, still, told } from './know.js'
 import { visit } from './tabs.js'
+import { choose } from './kin.js'
+import { identify, remembered } from './who.js'
 import { owner } from './where.js'
 
 /** Without a key an agent that needs an account comes to a dead end, in the middle of its work. */
@@ -33,8 +36,8 @@ const host = l => URL.parse(l.site || '')?.host || ''
 /** The question that keeps it is answered where all are. */
 const asked = ({ id }) => page.deck(id)
 function draw(box, d) {
-  if (!box.firstChild) box.append(h('div'), h('div'), fromChrome(), adding(), h('div'))
-  const [lock, rows, , , more] = box.children
+  if (!box.firstChild) box.append(h('div'), h('div'), fromBrowser(), adding(), keys(field, address, name, asked), h('div'))
+  const [lock, rows, picker, , , more] = box.children
   const { status: s, all, limits } = d
   encrypted = s.enrolled
   const old = plainly(s)
@@ -43,7 +46,10 @@ function draw(box, d) {
       : s.locked ? h('p', { className: 'from' }, h('span', { className: 'bad' }, 'Locked. No agent can use them, and those that need one wait.'), act('Unlock', () => call('login.unlock').then(() => tip('Unlocked, until you lock the screen.'))))
         : h('p', { className: 'from' }, h('span', {}, 'Encrypted by your keyring, and locked with your screen.'), act('Lock now', () => call('login.lock').then(() => tip('Locked. Browsers of agents were closed.')))),
     s.enrolled && old ? h('p', { className: 'from' }, h('span', {}, `${count(old, 'older file isn’t', 'older files aren’t')} encrypted yet.`), act('Encrypt them', protect)) : null)
+  const current = document.activeElement.closest('[data-login]')
+  if (current && rows.contains(current) && !all.some(l => l.name === current.dataset.login)) box.parentElement.querySelector('summary').focus()
   keyed(rows, all, l => l.name, account)
+  picker.sync(all)
   told(more, JSON.stringify([s.jobs, s.asks, limits]), h('details', {}, h('summary', {}, 'More'),
     h('p', { className: 'from' }, h('span', {}, limits.currency ? 'Your password or fingerprint is asked for before every yes that sends, and before one is forgotten.' : 'Your password or fingerprint can be asked for as well, before every yes that sends.'), act(limits.currency ? 'Don’t ask for it' : 'Ask for it', () => confirming(!limits.currency))),
     h('p', { className: 'dim' }, `Not encrypted: ${list([count(s.jobs.plain, 'result', 'results') + ' of agents’ jobs', count(s.asks.plain, 'picture') + ' from questions'])}, your chats and backups. Programs that run as you can reach an account while it is unlocked.`),
@@ -73,17 +79,20 @@ const account = still(l => JSON.stringify([encrypted, l, who(l), ago(l.used || 0
   const acts = h('div', { className: 'acts' })
   const usual = [act('Sign in again', () => call('login.refresh', { name: l.name }).then(asked), { kind: ended(l) ? 'btn go' : 'btn' }), act('Forget', sure, { kind: 'btn' })]
   const box = h('div', { 'data-login': l.name },
-    h('p', { className: 'from' }, h('span', { className: 'name', dir: 'auto' }, exact([l.name, l.account].filter(Boolean).join(', '))), h('span', {}, l.used ? `used ${ago(l.used) === 'now' ? 'just now' : ago(l.used)}` : 'not used yet')),
-    h('p', { className: ended(l) || (encrypted && l.status === 'unavailable') ? 'bad' : 'dim', dir: 'auto' }, [host(l), l.status === 'unavailable' && !encrypted ? 'Agents can use it once it is encrypted.' : STATUS[l.status]].filter(Boolean).join('. ')),
+    h('p', { className: 'from' }, h('span', { className: 'name', dir: 'auto' }, exact(l.imported ? l.account || l.name : [l.name, l.account].filter(Boolean).join(', '))), h('span', {}, l.used ? `used ${ago(l.used) === 'now' ? 'just now' : ago(l.used)}` : 'not used yet')),
+    h('p', { className: ended(l) || (encrypted && l.status === 'unavailable') ? 'bad' : 'dim', dir: 'auto' }, [host(l), l.profile && (l.account ? l.name : plain(l.profile.split('/').slice(-2).join(' / '))), l.status === 'unavailable' && !encrypted ? 'Agents can use it once it is encrypted.' : STATUS[l.status]].filter(Boolean).join(' · ')),
+    l.lastTask && h('p', { className: 'from' }, 'Last task', act(plain(l.lastTask.title) || 'Open task', () => page.go(l.lastTask))),
     by.length ? h('p', { className: 'dim', dir: 'auto' }, `Used by ${list(by.length > 4 ? [...by.slice(0, 3), `${by.length - 3} more`] : by)}.`) : null, acts)
   acts.append(...usual)
+  if (l.remembered?.length) box.append(remembered(l))
+  if (l.imported && !l.account) box.append(identify(l))
   function sure() {
     box._busy = true
-    acts.replaceChildren(h('p', { className: 'text' }, by.length ? `This stops ${list(by)}. A routine among them is turned off.` : 'No agent uses it.', ` The name can’t be used again. On ${host(l) || 'the site'} itself you stay signed in.`),
-      act(`Forget ${l.name}`, async () => {
-        await call('login.forget', { name: l.name, confirm: l.name })
-        box._busy = false
-        await self.again()
+    acts.replaceChildren(h('p', { className: 'text' }, by.length ? `This stops ${list(by)}. A routine among them is turned off.` : 'No browser uses it now.', ` The saved sign-in is removed here. On ${host(l) || 'the site'} itself you stay signed in.`),
+      act(`Forget ${l.imported && l.account || l.name}`, async () => {
+        try { await call('login.forget', { name: l.name, confirm: l.name, revision: l.revision }) }
+        catch (e) { box._sign = null; throw e }
+        finally { box._busy = false; await self.again() }
         tip(`Forgotten here. To end it everywhere, sign out of all devices on ${host(l) || 'the site'}.`, l.site && 'Open the site', () => visit(l.site))
       }, { kind: 'btn danger' }), act('Keep it', () => {
         box._busy = false
@@ -109,43 +118,70 @@ async function name(u) {
   for (let n = 1; ; n++) if (!had.has(n > 1 ? `${base}-${n}` : base)) return [base, n]
 }
 /** The accounts he already has in his Chrome. Nothing is copied before he says which, and it takes no window and no password. */
-function fromChrome() {
+function fromBrowser() {
   const MOST = 12
   const chosen = new Set()
   const box = h('div', { className: 'bring' })
   const find = field('Find a site')
   const rows = h('div', { role: 'group', 'aria-label': 'Sites you are signed in to' })
+  const where = field('Account page', { type: 'url' })
+  const read = h('label', { className: 'where' }, 'Read the name once from (optional)', where)
+  let profile, status
   const go = act('', async () => {
-    const sites = [...chosen]
+    const from = profile, selected = [...chosen], url = where.value.trim()
     if (!(await call('login.status')).enrolled) await call('login.protect')
-    const { saved, left } = await call('login.bring', { sites })
-    chosen.clear()
-    await Promise.all([look(), self.again()])
+    const { saved, left } = await call('login.bring', { profile: from, sites: selected })
+    if (from === profile) for (const { site } of saved) chosen.delete(site)
+    show()
+    await self.again()
+    if (url && selected.length === 1 && saved.length === 1) {
+      try { await call('login.identify', { name: saved[0].name, url }) }
+      catch { return tip('Saved. Choose Read name on the sign-in to check who it belongs to.') }
+    }
     tip([saved.length && `Agents can use ${list(saved.slice(0, 3).map(s => s.site).concat(saved.length > 3 ? `${saved.length - 3} more` : []))} now.`, left.length && `Not brought over: ${list(left.map(s => s.site))}. ${left[0].why}`].filter(Boolean).join(' '))
   }, { kind: 'btn go' })
-  let sites = []
+  let sites = [], saved = []
+  box.sync = all => {
+    saved = all
+    if (profile) show()
+  }
   function show() {
+    const site = chosen.size === 1 && [...chosen][0]
+    read.hidden = !site
+    if (read.site !== site) {
+      where.value = ''
+      where.placeholder = site ? 'https://' + site + '/' : ''
+      read.site = site
+    }
     const words = find.value.trim().toLowerCase()
     const fit = sites.filter(s => s.site.includes(words))
     const some = fit.filter((s, n) => n < MOST || chosen.has(s.site))
-    keyed(rows, some, s => s.site, one)
+    const had = new Set(saved.filter(l => l.profile === profile).map(host))
+    keyed(rows, some.map(s => ({ site: s.site, saved: had.has(s.site) })), s => s.site, one)
     go.textContent = chosen.size ? `Let agents use ${count(chosen.size, 'account')}` : 'Choose the sites first'
     go.disabled = !chosen.size
-    note.textContent = !sites.length ? 'No site with an account was found in your Chrome.' : !fit.length ? 'No site of that name.' : fit.length > some.length ? `${fit.length - some.length} more. Type to find one.` : ''
+    note.textContent = status || (!sites.length ? 'No accounts found in this profile.' : !fit.length ? 'No site of that name.' : fit.length > some.length ? `${fit.length - some.length} more. Type to find one.` : '')
   }
   const note = h('p', { className: 'dim', role: 'status' })
   const one = still(s => JSON.stringify([s, chosen.has(s.site)]), s => h('label', { className: 'pick' },
     h('input', { type: 'checkbox', checked: chosen.has(s.site), onchange: e => (chosen[e.target.checked ? 'add' : 'delete'](s.site), show()) }),
-    h('span', { className: 'name', dir: 'auto' }, exact(s.site)), h('span', { className: 'dim' }, s.name ? 'Agents have it. Choose it to renew it.' : '')))
-  async function look() {
-    ({ sites } = await call('login.chrome'))
+    h('span', {}, h('span', { className: 'name', dir: 'auto' }, exact(s.site)), s.saved && h('span', { className: 'dim' }, ' Agents have it. Choose it to renew it.'))))
+  function use(path, all, message) {
+    if (profile !== path) find.value = ''
+    chosen.clear()
+    where.value = ''
+    profile = path
+    sites = all
+    status = message
     show()
   }
   find.addEventListener('input', show)
-  box.append(act('Use accounts from your Chrome', async () => {
-    await look()
-    box.replaceChildren(h('p', { className: 'dim' }, 'Agents then work signed in, in browsers of their own that you don’t see. They ask before anything is sent. Your AI plans are left out.'), h('div', { className: 'where' }, find), rows, note, h('div', { className: 'acts' }, go))
-    find.focus()
+  box.append(act('Use browser accounts', async () => {
+    const picker = await choose(use)
+    box.replaceChildren(picker)
+    if (!profile) return
+    box.append(h('p', { className: 'dim' }, 'Agents work signed in and ask before sending. Your AI plans are left out.'), h('div', { className: 'where' }, find), rows, note, read, h('div', { className: 'acts' }, go))
+    ;(picker.querySelectorAll('input').length > 1 ? picker.querySelector('input') : find).focus()
   }, { kind: 'btn' }))
   return box
 }
@@ -174,7 +210,7 @@ function adding() {
   }, { kind: 'btn' })
   for (const f of [where, label]) f.addEventListener('keydown', e => e.key === 'Enter' && !e.isComposing && (e.preventDefault(), add.click()))
   return h('div', { className: 'it add', tabIndex: -1 }, h('div', { className: 'where' }, where, label), h('div', { className: 'acts' }, add, mine),
-    h('p', { className: 'dim' }, 'Sign in opens a window for you and keeps the account for agents. Only for me opens a private window of your own Chrome, where your password manager can fill in. Agents get nothing of that one.'))
+    h('p', { className: 'dim' }, 'Sign in opens a window for you and keeps the account for agents. Only for me opens a private browser window, where your password manager can fill in. Agents get nothing of that one.'))
 }
 function order() {
   const [where, what, price] = [field('Address of the cart'), field('What should be in it'), field('Price, such as 24.50 USD')]

@@ -157,7 +157,7 @@ export async function run() {
       }
       process.env.PATH = `${join(home, '.local/bin')}:${path}`
       await d.start()
-      c = await Chrome.start({ home, args: how.rules ? [await how.rules()] : [] })
+      c = await Chrome.start({ home, args: how.rules ? [await how.rules()].flat() : [] })
       const late = sleep(how.limit || 60_000).then(() => Promise.reject(new Error('It took too long.')))
       late.catch(() => {})
       await Promise.race([f(d, c), late])
@@ -170,7 +170,7 @@ export async function run() {
       try {
         d.stop()
       } catch {}
-      rmSync(home, { recursive: true, force: true })
+      rmSync(home, { recursive: true, force: true, maxRetries: 9, retryDelay: 100 })
     }
   }
   rmSync(join(root, 'ext/_metadata'), { recursive: true, force: true })

@@ -799,7 +799,7 @@ test('PLAN-04 each task keeps the model it was given', async (d, c) => {
   await p.type('one')
   await p.key('Enter')
   await until('the task', () => heard(d, 'task.new').length === 1)
-  assert.deepEqual([heard(d, 'task.new')[0].engine, heard(d, 'task.new')[0].model], ['claude', 'Opus'])
+  assert.deepEqual([heard(d, 'task.new')[0].engine, heard(d, 'task.new')[0].model, heard(d, 'task.new')[0].access], ['claude', 'Opus', 'full'])
   await until('it is open', async () => (await p.run('document.body.dataset.view')) === 'talk')
   await p.key('Escape')
   await until('the next one has it too', async () => (await p.text('#model')) === 'Claude, Opus')
@@ -812,7 +812,7 @@ test('PLAN-04 each task keeps the model it was given', async (d, c) => {
   // A daemon without plans: that part is left out.
   d.without.add('engine.list')
   const q = await c.open('task.html', [380, 700])
-  await until('the rest is there', async () => (await q.text('#access')) === 'Asks first')
+  await until('the rest is there', async () => (await q.text('#access')) === 'Full access')
   await sleep(200)
   assert.equal(await q.text('#model'), null)
 })
@@ -824,15 +824,16 @@ test('UI-09 three letters find one of 200 tabs, and Enter goes there', async (d,
   for (let i = 0; i < 1000; i++) d.task({ title: `Task about thing ${i}`, state: 'done', seen: now() })
   await c.worker.run(`Promise.all(Array.from({ length: 200 }, (_, i) => chrome.tabs.create({ url: '${at}/' + i, active: false })))`)
   await until('the tabs', () => c.worker.run(`chrome.tabs.query({ status: 'complete' }).then(all => all.length > 200)`), 30_000)
-  await sleep(1000)
   const p = await c.open('task.html', [420, 700])
   await until('the tasks', async () => (await p.all('#list')).includes('thing 999'))
   await p.key('Ctrl+k')
   await until('all of it', () => p.run(`document.querySelectorAll('.found .row').length === 40`))
+  // Measure typing after the initial list has painted, not while it opens.
+  await p.run('document.fonts.ready.then(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true)))))')
   await p.run(`window.took = []; document.querySelector('dialog input').addEventListener('input', () => { const t = performance.now(); requestAnimationFrame(() => setTimeout(() => took.push(Math.round(performance.now() - t)))) })`)
   await p.type('qua')
   await until('it is first', async () => (await p.text('.found .row')).startsWith('Quarterly numbers'))
-  await sleep(50)
+  await until('all three frames measured', () => p.run('took.length === 3'))
   const took = await p.run('took')
   measured('UI-09 from a letter to the results, 200 tabs and 1,000 tasks, ms', took.join(' '))
   assert(Math.max(...took) < 50)
@@ -900,8 +901,8 @@ test('UI-15 the agent’s tab shows beside his, he keeps the keyboard, and a sec
   await until('the worker listens', () => [...d.links].some(l => l.scopes.includes('tabs')))
   await p.key('Alt+w')
   await until('the place for a picture, as it has no tab here', () => p.run(`!!document.querySelector('.look')`))
-  await until('it watches', () => [...d.links].some(l => l.scopes.includes('look:' + t.id)))
-  d.tell('look:' + t.id, { live: { why: 'none' } })
+  await until('it watches', () => [...d.links].some(l => l.scopes.includes('wall-open:task-' + t.id)))
+  d.tell('wall-open:task-' + t.id, { live: { why: 'none' } })
   await until('it says there is none', async () => (await p.text('.look'))?.includes('no page open now'))
   d.tell('tabs', { live: { task: t.id, open: at + '/agent' } })
   await until('the tab', () => c.worker.run(`chrome.storage.local.get('groups').then(({ groups }) => groups['${t.id}']?.tabs.length === 1)`))
@@ -926,12 +927,15 @@ test('UI-15 the agent’s tab shows beside his, he keeps the keyboard, and a sec
 test('UI-17 Alt+N, and he can write at once; Ctrl+T stays Chrome’s', async (d, c) => {
   d.task({ title: 'Broke', state: 'failed' })
   d.project_put({ name: 'Shop' })
-  await c.tab('data:text/html,hi')
-  await sleep(300)
+  const old = await c.tab('data:text/html,hi')
+  await until('the original tab is active', () => old.run('document.hasFocus()'))
   press('alt+n')
-  await sleep(120) // Chrome takes some 80 ms to make a tab, and what is typed before that goes to the old one
-  press('h', 'i')
+  // What is typed before the new tab has the keys goes to the old one, and Chrome gives them to a page that has drawn something.
   const p = await c.attach(t => t.type === 'page' && t.url.endsWith('/task.html'))
+  // Type as soon as the new tab is in front. Don't focus the field for it.
+  await until('the new tab gives the box the keyboard', () => p.run('document.hasFocus() && document.activeElement === box'))
+  await p.run('new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))')
+  press('h', 'i')
   await until('the letters', async () => (await p.run('box.value')) === 'hi')
   await until('what needs him, and his projects', async () => /Broke[\s\S]*Shop/.test(await p.text('#list')))
   press('ctrl+t')
@@ -1490,16 +1494,15 @@ test('UI-15 a background browser as a small picture, only while he looks, and in
   measured('UI-15 from the key to the picture of a background page, ms', Date.now() - from)
   assert.equal(await p.text('.look span'), at.slice(7))
   await p.shot('/tmp/panel/look.png')
-  await p.run(`[...document.querySelectorAll('.look button')].find(b => b.textContent === 'Take over').click()`)
-  const windows = () => execFileSync('sh', ['-c', 'xdotool search --name "Take over" || true'], { env: { ...process.env, DISPLAY: process.env.DISPLAY || ':0' } }).toString().trim().split('\n').filter(Boolean)
-  const win = await until('his window', () => windows().at(-1), 15_000)
-  await sleep(1500)
-  const x = (...words) => execFileSync('xdotool', words, { env: { ...process.env, DISPLAY: process.env.DISPLAY || ':0' } })
-  x('windowactivate', '--sync', win)
-  x('mousemove', '--window', win, '500', '420', 'click', '1')
+  const push = words => p.press(words, `[...document.querySelectorAll('.look button, .wall-one button')].find(b => b.checkVisibility() && b.textContent === ${JSON.stringify(words)})`)
+  await push('Take over')
+  await until('the page is his', async () => (await p.text('.wall-one'))?.includes('Yours now'))
+  const at_ = await p.run(`(() => { const r = document.querySelector('.hands').getBoundingClientRect(); return [r.x + r.width / 4, r.y + r.height / 2] })()`)
+  for (const type of ['mousePressed', 'mouseReleased']) await p.cdp('Input.dispatchMouseEvent', { type, x: at_[0], y: at_[1], button: 'left', clickCount: 1 })
   await until('his own click sends the form', () => posted === 'user=charles')
-  x('mousemove', '--window', win, '1190', '117', 'click', '1')
-  await until('handed back', async () => (await p.text('#tip'))?.includes('handed it back'), 10_000)
+  await push('Hand back')
+  await until('handed back', async () => (await p.text('#tip'))?.includes('has its page back'), 10_000)
+  await push('Open the task')
   await until('the picture goes on, of what he left there', () => p.run(`document.querySelector('.look img')?.naturalWidth > 200 && document.querySelector('.look button')?.checkVisibility()`))
   await p.key('Alt+w')
   await until('it is closed', async () => !(await p.run(`!!document.querySelector('.look')`)))
@@ -1581,6 +1584,18 @@ test('ASK-06 what he writes below answers the question, whole or not at all', as
   await until('he is sent to the card', async () => (await p.text('#tip'))?.includes('on the card itself'))
   assert.deepEqual([d.asks.get(b.id).state, await p.run('box.value'), heard(d, 'task.send').length], ['open', 'send', 1])
 })
+test('ASK-06 a message that waits behind a question says so', async (d, c) => {
+  const t = d.task({ title: 'Order', state: 'asking' })
+  d.say(t.id, 'user', 'I changed the access', { state: 'waiting' })
+  const a = d.ask({ task: t.id, title: 'This?', choices: [{ key: 'keep', label: 'Keep' }, { key: 'drop', label: 'Dismiss' }] })
+  const p = await c.open(`task.html?id=${t.id}`, [360, 700])
+  await until('it says why', async () => (await p.text('.said.user .state')) === 'Waits until you answer the question')
+  await until('the card', () => p.run(`document.querySelector('.card')?.dataset.ask === '${a.id}'`))
+  await p.click('#box')
+  await p.type('Keep')
+  await p.key('Enter')
+  await until('it no longer does', async () => !(await p.run(`document.querySelector('.said.user .state')?.textContent`)))
+})
 test('ASK-15 the questions window says what became of a send, and shows who, what about and the message', async (d, c) => {
   const t = d.task({ title: 'Mail', state: 'asking' })
   const a = held({ task: t.id, text: 'Dear Ana, it is on its way.' })
@@ -1606,6 +1621,7 @@ test('UI-09 a page from long ago is found, and a match is never behind a new tas
   await until('Chrome remembers', () => c.worker.run(`chrome.history.search({ text: 'returns' }).then(all => all.length > 0)`))
   await old.close()
   const p = await c.open('task.html', [420, 700])
+  await until('it listens', () => heard(d, 'task.list').length > 0)
   await p.key('Ctrl+k')
   await until('the box', () => p.run(`document.querySelectorAll('.found .row').length > 2`))
   // His words and Enter in one go, before anything was looked up.
@@ -1855,12 +1871,12 @@ test('ARC-10 ARC-20 whose each browser is, which sleep and what waking them lose
     { thread: 'task-' + t.id, open: false, idle: 7300, engine: 'chrome', login: null, tabs: { main: 'https://booking.example/lisbon' } },
     { thread: 'abc', open: true, idle: 0, engine: 'chrome', login: 'github', tabs: { main: 'https://github.example/login' } },
   ]
+  d.wall = [{ key: 'abc', page: true, idle: 0, busy: true, login: 'github' }]
   const p = await c.open(`task.html?id=${t.id}`, [380, 700])
   await until('in the task', async () => (await p.text('.place'))?.startsWith('Its own browser, asleep for 2 h, no saved sign-in: booking.example'))
   await p.click('.place')
-  await until('all of them', async () => (await p.text('.where'))?.includes('Fix the login'))
-  const text = await p.text('.where')
-  assert.match(text, /Browsers of their own\s+Fix the login\s+Its own browser, at work, signed in with “github”: github\.example/)
+  await until('all of them', async () => /Fix the login[^]*Asleep/.test(await p.text('.wall')) && p.run(`!!document.querySelector('.tile')`))
+  const text = await p.text('.wall')
   assert.match(text, /Asleep\s+✓?\s*Compare hotels/)
   assert.match(text, /what was typed there and not sent is gone/)
   await p.shot('/tmp/panel/where.png')
@@ -1996,7 +2012,7 @@ const rich = d => {
   d.say(l.id, 'user', 'Go', { state: 'cut' })
   d.threads = [{ id: 't3:7', title: 'Fix the login', state: 'stuck', line: 'No progress after 3 tries: npm test', folder: '/home/c/shop', changed: now(), since: now() }]
   d.sessions = [{ thread: 'task-' + t.id, open: false, idle: 7300, engine: 'chrome', login: null, tabs: { main: 'https://a-rather-long-name.booking.example/lisbon' } }]
-  return ['task.html', `task.html?id=${t.id}`, `task.html?id=${l.id}`, 'task.html?screen=agent&of=t3:7', 'task.html?screen=where', 'task.html?deck']
+  return ['task.html', `task.html?id=${t.id}`, `task.html?id=${l.id}`, 'task.html?screen=agent&of=t3:7', 'task.html?screen=wall', 'task.html?deck']
 }
 test('NAT-23 Tab comes past everything there is to press, on every page', async (d, c) => {
   for (const path of rich(d)) {

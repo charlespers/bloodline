@@ -91,3 +91,17 @@ export function cursor() {
   at.blur()
   at.focus()
 }
+/** The colours of his desktop. Kept, so that the next page has them from the start. */
+export const paint = theme => {
+  const set = Object.entries(theme).filter(([k, v]) => /^(bg|fg|dim|accent|ask|bad)$/.test(k) && /^#[0-9a-f]{6}$/i.test(v))
+  if (!set.length) return
+  const css = document.documentElement
+  const all = Object.fromEntries(set)
+  for (const [k, v] of set) css.style.setProperty('--' + k, v)
+  if (all.bg) {
+    const [r, g, b] = [1, 3, 5].map(i => parseInt(all.bg.slice(i, i + 2), 16))
+    css.dataset.theme = r * 0.299 + g * 0.587 + b * 0.114 < 128 ? 'dark' : 'light'
+    css.style.colorScheme = css.dataset.theme
+  }
+  localStorage.theme = JSON.stringify(all)
+}

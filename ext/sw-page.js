@@ -4,11 +4,9 @@
 //
 // `link` has `call(op, arg)` and `watch(scopes, onChange)` per docs/WORKSPACE.md.
 import { StreamingPng } from './page/png-stitch.js';
-import { COSMETIC_CSS, READER_STRIP_CSS } from './page/cosmetic.js';
 
 const BLOB_PART = 128 * 1024;
 let lastCaptureMs = 0;
-const readerTabs = new Set();
 
 let daemonLink = null;
 let started = false;
@@ -91,7 +89,7 @@ const MODULE_FILES = {
   translate: ['page/ui.js', 'page/translate.js'],
   'read-aloud': ['page/ui.js', 'page/read.js', 'page/read-aloud.js'],
   'handle-this': ['page/ui.js', 'page/handle-this.js'],
-  cosmetic: ['page/cosmetic.js'],
+  eye: ['page/ui.js', 'eye-read.js', 'eye.js'],
 };
 
 async function injectModule(tabId, frameId, mod) {
@@ -198,13 +196,15 @@ function setupContextMenus() {
       const items = [
         { id: 'bl-sel-ask', title: 'Ask about selection', contexts: ['selection'] },
         { id: 'bl-sel-sum', title: 'Summarise selection', contexts: ['selection'] },
+        { id: 'bl-eye', title: 'Tell me when this changes…', contexts: ['page', 'selection', 'link', 'image'] },
         { id: 'bl-page-read', title: 'Read page as Markdown', contexts: ['page'] },
         { id: 'bl-page-pdf', title: 'Read PDF', contexts: ['page'] },
         { id: 'bl-page-tables', title: 'Extract table as CSV', contexts: ['page'] },
         { id: 'bl-page-diff', title: 'Show what changed', contexts: ['page'] },
         { id: 'bl-page-translate', title: 'Translate page in place', contexts: ['page'] },
         { id: 'bl-page-aloud', title: 'Read aloud', contexts: ['page', 'selection'] },
-        { id: 'bl-page-reader', title: 'Toggle reader strip mode', contexts: ['page'] },
+        { id: 'bl-margin-read', title: 'Reading view', contexts: ['page'] },
+        { id: 'bl-margin-mark', title: 'Mark these words', contexts: ['selection'] },
         { id: 'bl-page-cap-vis', title: 'Capture visible page', contexts: ['page'] },
         { id: 'bl-page-cap-reg', title: 'Capture region', contexts: ['page'] },
         { id: 'bl-page-cap-full', title: 'Capture full page', contexts: ['page'] },
@@ -244,8 +244,6 @@ function setupContextMenus() {
         await dispatchPageAction(tab.id, 'translate', {});
       } else if (info.menuItemId === 'bl-page-aloud') {
         await dispatchPageAction(tab.id, 'read-aloud', { text: info.selectionText || '' });
-      } else if (info.menuItemId === 'bl-page-reader') {
-        await dispatchPageAction(tab.id, 'reader-strip', {});
       } else if (info.menuItemId === 'bl-page-lasso') {
         await dispatchPageAction(tab.id, 'lasso', {});
       } else if (info.menuItemId === 'bl-page-cap-vis') {
@@ -777,21 +775,6 @@ export async function dispatchPageAction(tabId, action, opts = {}) {
     });
     return result;
   }
-  if (action === 'cosmetic-apply') {
-    await chrome.scripting.insertCSS({ target: { tabId }, css: COSMETIC_CSS, origin: 'USER' });
-    return { ok: true };
-  }
-  if (action === 'reader-strip') {
-    const enable = opts.enable !== undefined ? !!opts.enable : !readerTabs.has(tabId);
-    if (enable) {
-      await chrome.scripting.insertCSS({ target: { tabId }, css: READER_STRIP_CSS, origin: 'USER' });
-      readerTabs.add(tabId);
-    } else {
-      await chrome.scripting.removeCSS({ target: { tabId }, css: READER_STRIP_CSS, origin: 'USER' });
-      readerTabs.delete(tabId);
-    }
-    return { ok: true, enabled: enable };
-  }
   if (action === 'read') {
     const tab = await chrome.tabs.get(tabId);
     if (looksLikePdfUrl(tab.url)) return await readPdfTab(tab, opts);
@@ -846,23 +829,6 @@ export function start(link) {
 
   setupContextMenus();
   registerLocalErrorTap();
-
-  if (chrome.tabs && chrome.tabs.onUpdated) {
-    chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
-      if (changeInfo.status !== 'complete' || !tab || !tab.url || !/^https?:\/\//i.test(tab.url)) return;
-      try {
-        const host = new URL(tab.url).hostname;
-        const res = await chrome.storage.local.get('bl_adblock_off');
-        if (res && res.bl_adblock_off && res.bl_adblock_off[host]) return;
-        await chrome.scripting.insertCSS({ target: { tabId }, css: COSMETIC_CSS, origin: 'USER' });
-      } catch {
-        // ignore restricted pages
-      }
-    });
-  }
-  if (chrome.tabs && chrome.tabs.onRemoved) {
-    chrome.tabs.onRemoved.addListener((tabId) => readerTabs.delete(tabId));
-  }
 
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (!msg || typeof msg.type !== 'string' || !msg.type.startsWith('page.')) return false;

@@ -104,7 +104,7 @@ fn who(ws: &Workspace, name: &str, before: &Option<String>) -> Option<Vec<(Strin
 fn put(
     ws: &Arc<Workspace>,
     name: &str,
-    site: &str,
+    (site, binding): (&str, Option<&keys::Binding>),
     before: &Option<String>,
     texts: [&str; 3],
     saving: Option<&str>,
@@ -112,13 +112,17 @@ fn put(
 ) -> paths::Result<Option<bool>> {
     let facts = || {
         let mut facts = vec![("Site".to_string(), site.to_string())];
+        if let Some(b) = binding {
+            b.describe(&mut facts);
+        }
         facts.extend(who(ws, name, before)?);
         Some(facts)
     };
     let mut q = ask::card(Kind::SignIn, texts[0], "", texts[1]);
     q.choices[1].label = texts[2].into();
     q.source = format!("login:{name}");
-    q.job = Some(format!("login-{}", paths::random()));
+    q.choices[0].danger = binding.is_some();
+    q.job = Some(format!("{}-{}", if binding.is_some() { "keys" } else { "login" }, paths::random()));
     let Some(now) = facts() else { return Ok(None) };
     q.task = now.iter().find_map(|(k, _)| k.strip_prefix("Waits for it · task:").map(String::from));
     q.facts = now;
@@ -157,7 +161,9 @@ fn ask(ws: &Arc<Workspace>, name: &str) -> paths::Result<Option<bool>> {
     // He may have signed in again in his own Chrome since. Then one press is enough, and no window opens.
     let fresh = bring::newer(&old);
     let (press, saving) = if fresh.is_some() { ("Take it from Chrome", Some(generation.as_str())) } else { ("Open the window", None) };
-    let said = put(ws, name, &site, &before, [&title, press, "Not now"], saving, || false)?;
+    let seen = keys::now();
+    let (press, saving) = keys::offer(ws, &old, &generation)?.unwrap_or((press, saving));
+    let said = put(ws, name, (&site, old.keys.as_ref()), &before, [&title, press, "Not now"], saving, || false)?;
     if said != Some(true) {
         if said.is_some() && !asks::paused() {
             LEFT.lock().unwrap().insert(name.into(), old.signed);
@@ -167,6 +173,9 @@ fn ask(ws: &Arc<Workspace>, name: &str) -> paths::Result<Option<bool>> {
     if signed(name) != before {
         return Ok(Some(false));
     }
+    if old.keys.is_some() {
+        return keys::renew(ws, name, &old, generation, seen);
+    }
     if let (Some(from), Some(cookies)) = (&old.from, fresh) {
         login::bring(name, &old.url, cookies, std::path::Path::new(from), generation)?;
         let _ = tell(ws, name, json!({"saved":true}));
@@ -174,7 +183,7 @@ fn ask(ws: &Arc<Workspace>, name: &str) -> paths::Result<Option<bool>> {
     }
     let window = Window::open(name, &old.url)?;
     let title = format!("Signed in to {name}?");
-    let said = put(ws, name, &site, &before, [&title, "Save it and go on", "Stop"], Some(&generation), || !window.browser.alive())?;
+    let said = put(ws, name, (&site, None), &before, [&title, "Save it and go on", "Stop"], Some(&generation), || !window.browser.alive())?;
     if said == Some(true) {
         if signed(name) != before || asks::paused() || asks::blocked(&old.url) {
             return Ok(Some(false));
@@ -189,4 +198,8 @@ fn ask(ws: &Arc<Workspace>, name: &str) -> paths::Result<Option<bool>> {
 pub(super) fn renewed(name: &str) {
     LEFT.lock().unwrap().remove(name);
     asks::moved();
+}
+
+pub(super) fn waiting(name: &str, generation: &str) -> bool {
+    WAITING.lock().unwrap().get(name).into_iter().flatten().any(|w| w.approved.as_deref() == Some(generation) && !(w.gone)())
 }

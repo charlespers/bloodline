@@ -51,7 +51,7 @@ pub fn models(path: &str) -> Reply {
 }
 
 pub fn run(turn: &mut Turn) -> Result<()> {
-    if turn.scope.access != "full" || turn.previous.is_some() {
+    if turn.scope.access(&turn.ws) != "full" || turn.previous.is_some() {
         return Err("Start a new full-access project task for Copilot.".into());
     }
     let folder: String = turn

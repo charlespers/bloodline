@@ -68,6 +68,10 @@ impl Record {
             out.push(format!("Job {} {} in {:.1} s", self.id, self.status, self.seconds))
         }
         match self.text.char_indices().nth(max) {
+            // The restricted task tools cannot open local files.
+            Some((cut, _)) if crate::workspace::parts::owner(&self.thread) != self.thread => {
+                out.push(format!("{}\n… Partial page. Use visible filters if allowed.", &self.text[..cut]));
+            }
             Some((cut, _)) => {
                 paths::write_private(&self.text_file(), self.text.as_bytes())?;
                 out.push(self.text[..cut].into());

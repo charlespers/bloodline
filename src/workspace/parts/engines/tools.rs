@@ -1,13 +1,17 @@
 //! Tasks get typed steps, not run: arbitrary code can reach cookies, raw CDP and the approval channel.
+//! Only full access that he gives to a request of his own has run too, in `wide.rs`.
 //! Compare a call per step with batching local edits and one final press. Both reuse the same locators,
 //! return an outline, and leave the actual release to Chrome and a fresh user decision. Batching saves
 //! model round trips without giving a page control over the next script or a second dispatch.
 mod pdf;
 mod sign_in;
+mod wide;
+pub use wide::narrowed;
 pub(super) mod site;
 use super::super::{
     asks::{self, Ask, Choice},
     logins::lost,
+    tape::Tape,
 };
 use super::*;
 use crate::paths;
@@ -22,7 +26,10 @@ static ACTIVE: LazyLock<Mutex<HashMap<String, Weak<Scope>>>> = LazyLock::new(Def
 pub struct Scope {
     pub key: String,
     task: String,
-    pub access: String,
+    /// What it may do as its turn began.
+    given: String,
+    /// Whether he may still change that during the turn. Not for a routine, a wait or a draft.
+    follows: bool,
     apps: bool,
     number: i64,
     control: Arc<Control>,
@@ -36,46 +43,61 @@ pub struct Scope {
     pub(super) attachments: Mutex<Vec<attach::Attachment>>,
     /// What it entered or picked on pages, for the warnings on a card.
     typed: Mutex<Vec<String>>,
+    wide: wide::Wide,
+    tape: Tape,
 }
 /// The browser a task or routine uses in this turn. Each turn has one of its own, named after its owner.
 pub fn browser_of(thread: &str) -> String {
     let active = ACTIVE.lock().unwrap();
-    active.values().filter_map(Weak::upgrade).find(|s| s.thread == thread).map_or_else(|| thread.into(), |s| s.browser.clone())
+    let scope = active.values().filter_map(Weak::upgrade).find(|s| s.thread == thread);
+    scope.map_or_else(|| thread.into(), |s| if s.has_wide() { s.wide() } else { s.browser.clone() })
 }
 pub fn owner(browser: &str) -> &str {
     browser.split_once('~').filter(|_| browser.starts_with("task-") || browser.starts_with("routine:")).map_or(browser, |(o, _)| o)
 }
 impl Scope {
-    pub fn new(task: &str, number: i64, access: String, control: Arc<Control>, thread: String, apps: bool) -> Arc<Self> {
-        let key = super::claude::binding(task, &thread).unwrap_or_else(|| paths::random() + &paths::random());
+    pub fn new(task: &str, number: i64, (given, follows): (String, bool), control: Arc<Control>, thread: String, apps: bool) -> Arc<Self> {
+        let key = paths::random() + &paths::random();
+        let browser = format!("{thread}~{}", paths::random());
         let scope = Arc::new(Self {
             key: key.clone(),
+            tape: Tape::new(task, number, &browser),
             number,
             apps,
             task: task.into(),
-            access,
+            given,
+            follows,
             control,
             closed: AtomicBool::new(false),
             asks: Mutex::default(),
-            browser: format!("{thread}~{}", paths::random()),
+            browser,
             thread,
             page: Mutex::default(),
             pressing: Mutex::default(),
             web: Mutex::default(),
             attachments: Mutex::default(),
             typed: Mutex::default(),
+            wide: wide::Wide::default(),
         });
         ACTIVE.lock().unwrap().insert(key, Arc::downgrade(&scope));
         scope
     }
-    pub fn config(&self) -> Reply {
-        let command = std::env::current_exe().map_err(|_| "Could not find bloodline.")?;
+    // Only the very same CLI, after verifying the account and the entire turn configuration.
+    pub fn reuse(scope: &mut Arc<Self>, key: String) -> Result<()> {
+        let mut active = ACTIVE.lock().unwrap();
+        active.remove(&scope.key);
+        Arc::get_mut(scope).ok_or("The task is already in use.")?.key = key.clone();
+        active.insert(key, Arc::downgrade(scope));
+        Ok(())
+    }
+    pub fn config(&self, ws: &Workspace) -> Reply {
+        let command = crate::setup::me().map_err(|_| "Could not find bloodline.")?;
         if !command.is_file() {
             return Err("The program changed. Restart bloodline to use task tools.".into());
         }
         Ok(json!({"command":command,
             "args":["task-mcp"],"env":{"BLOODLINE_FRONT":crate::workspace::socket()?,"BLOODLINE_SCOPE":self.key,
-            "BLOODLINE_THREAD":self.thread,"BLOODLINE_APPS":if self.apps{"1"}else{"0"}}}))
+            "BLOODLINE_THREAD":self.thread,"BLOODLINE_ACCESS":self.access(ws),"BLOODLINE_APPS":if self.apps{"1"}else{"0"},"BLOODLINE_WIDE":if self.offers_wide(ws){"1"}else{"0"}}}))
     }
     pub fn close(&self, ws: &Arc<Workspace>) {
         self.closed.store(true, Relaxed);
@@ -86,6 +108,7 @@ impl Scope {
                 let _ = asks::withdraw(ws, &id, "The turn ended.");
             }
         }
+        self.tape.close();
         // A refused redirect can leave a live browser without a usable page.
         let used = self.web.lock().unwrap().calls != 0;
         if used
@@ -93,6 +116,12 @@ impl Scope {
             && let Ok(d) = ws.daemon()
         {
             let _ = d.close_session(&self.browser);
+        }
+        if self.has_wide()
+            && !super::super::receipts::undo::keep(&self.wide())
+            && let Ok(d) = ws.daemon()
+        {
+            let _ = d.close_session(&self.wide());
         }
     }
     pub fn waiting(&self) -> bool {
@@ -124,6 +153,31 @@ impl Scope {
             Ask { title: "Keep this draft? Nothing will be sent.".into(), words: text.into(), choices, ..Default::default() },
         )?;
         Ok(self.wait(ws, "draft", &id).ok_or("Draft review ended.")?.choice == "keep")
+    }
+    /// What it may do now. `task.set` changes the route of the turn under way too.
+    pub fn access(&self, ws: &Workspace) -> String {
+        if !self.follows {
+            return self.given.clone();
+        }
+        let now = ws.store.read().query_row("SELECT access FROM route WHERE message=?", [self.number], |r| r.get(0));
+        // A deleted task has no route. It may do nothing more then.
+        now.unwrap_or_else(|_| "read".into())
+    }
+    /// Full access that he gave to a request in his own words. A routine, a wait and an agent's message are none.
+    pub fn free(&self, ws: &Workspace) -> bool {
+        self.follows && self.access(ws) == "full" && self.words(ws).is_ok_and(|w| !w.is_empty())
+    }
+    /// Waits for his answer about a site or an account. It is a yes as well when he gives the task full access meanwhile, which `free` tells.
+    fn agreed(&self, ws: &Arc<Workspace>, key: &str, id: &str, free: &dyn Fn() -> bool) -> Option<asks::Answer> {
+        let given = std::cell::Cell::new(false);
+        let ended = || {
+            if free() {
+                given.set(asks::withdraw(ws, id, "The task has full access now.").is_ok());
+            }
+            given.get()
+        };
+        let answer = self.wait_until(ws, key, id, &ended);
+        answer.or_else(|| (given.get() && !self.over()).then(|| asks::Answer { choice: "yes".into(), text: None, automatic: true }))
     }
     fn ask(&self, ws: &Arc<Workspace>, key: &str, fact: &str, proposal: Option<String>) -> Result<String> {
         if self.over() {
@@ -226,25 +280,29 @@ pub fn request(turn: &Turn, w: &wire::Wire, v: &Value) -> Result<()> {
             json!({"id":id,"result":{"action":if yes{"accept"}else{"decline"},"content":{}}})
         }
     };
-    if turn.scope.access == "draft" {
+    if turn.scope.access(&turn.ws) == "draft" {
         return w.send(reply(false));
     }
     if claude && r["subtype"] == "can_use_tool" {
         if r["tool_name"] == "mcp__bloodline__ask"
-            || (r["tool_name"] == "mcp__bloodline__read" && input.get("attachment").is_some())
+            || (r["tool_name"] == "mcp__bloodline__read" && (input.get("attachment").is_some() || marks(&input)))
             || (turn.scope.apps && r["tool_name"] == "mcp__bloodline__app")
         {
             return w.send(reply(true));
         }
         if matches!(r["tool_name"].as_str(), Some("mcp__bloodline__propose" | "mcp__bloodline__press")) {
-            return w.send(reply(turn.scope.access != "read"));
+            return w.send(reply(turn.scope.access(&turn.ws) != "read"));
+        }
+        // It refuses by itself without full access, and says so.
+        if r["tool_name"] == "mcp__bloodline__run" {
+            return w.send(reply(turn.scope.offers_wide(&turn.ws)));
         }
     }
     // A correlated Codex call to our own restricted proxy has a second,
     // generic "use tool" prompt. The proxy itself always reviews the exact
     // URL or held request. Never treat this as the user's answer.
     if !valid
-        || turn.scope.access != "guard"
+        || turn.scope.access(&turn.ws) != "guard"
         || (!claude && p["turnId"].is_string() && p["requestedSchema"]["properties"] == json!({}) && p["_meta"].is_object())
     {
         return w.send(reply(valid));
@@ -256,7 +314,7 @@ pub fn request(turn: &Turn, w: &wire::Wire, v: &Value) -> Result<()> {
     let ask = turn.scope.ask(&turn.ws, &key, url(&input).as_ref().map_or("Use the page reader", |u| u.as_str()), None)?;
     let (ws, scope, tx, yes, no) = (turn.ws.clone(), turn.scope.clone(), w.sender(), reply(true), reply(false));
     thread::spawn(move || {
-        if let Some(answer) = scope.wait(&ws, &key, &ask) {
+        if let Some(answer) = scope.agreed(&ws, &key, &ask, &|| scope.access(&ws) == "full") {
             let allowed = answer.choice == "yes";
             let _ = tx.try_send(if allowed { yes } else { no });
         }
@@ -264,6 +322,10 @@ pub fn request(turn: &Turn, w: &wire::Wire, v: &Value) -> Result<()> {
     Ok(())
 }
 
+/// Words to look for and no page: that is for what the user marked.
+fn marks(input: &Value) -> bool {
+    input["query"].is_string() && ["url", "urls", "attachment"].iter().all(|k| input.get(*k).is_none())
+}
 fn active(arg: &Value) -> Result<(Arc<Scope>, String)> {
     let scope = ACTIVE.lock().unwrap().get(arg["scope"].as_str().unwrap_or_default()).and_then(Weak::upgrade).ok_or("The task ended.")?;
     let key = arg["call"].as_str().ok_or("Missing read.")?;
@@ -273,7 +335,10 @@ pub fn cancel(ws: &Arc<Workspace>, _: Caller, arg: Value) -> Reply {
     let (scope, key) = active(&arg)?;
     // A slow operation may not have started yet. Leave a tombstone so
     // cancellation also wins that race.
-    let previous = scope.asks.lock().unwrap().insert(key, String::new());
+    let previous = scope.asks.lock().unwrap().insert(key.clone(), String::new());
+    if scope.wide_call().as_ref() == Some(&key) {
+        scope.halt(ws)
+    }
     if let Some(id) = previous.filter(|s| !s.is_empty()) {
         asks::withdraw(ws, &id, "The read was cancelled.")?
     }
@@ -281,7 +346,21 @@ pub fn cancel(ws: &Arc<Workspace>, _: Caller, arg: Value) -> Reply {
 }
 pub fn tool(ws: &Arc<Workspace>, _: Caller, arg: Value) -> Reply {
     let (scope, key) = active(&arg)?;
-    if scope.over() || scope.access == "draft" {
+    let begun = scope.tape.begin(ws, arg["name"].as_str().unwrap_or_default(), &arg["input"]);
+    let result = begun.and_then(|_| work(ws, &scope, key, arg));
+    if let Ok(Some(p)) = scope.page.try_lock().as_deref() {
+        scope.tape.on(&p.address, p.signed_in)
+    }
+    scope.tape.end(&result);
+    result
+}
+/// From the script of a turn, before each step on a page. What it gives back is why this one may not be done.
+pub fn reached(browser: &str, step: usize, label: &str, spot: &str) -> String {
+    let scope = ACTIVE.lock().unwrap().values().filter_map(Weak::upgrade).find(|s| s.browser == browser || s.wide() == browser);
+    scope.map(|s| s.tape.reached(step, label, spot)).unwrap_or_default()
+}
+fn work(ws: &Arc<Workspace>, scope: &Arc<Scope>, key: String, arg: Value) -> Reply {
+    if scope.over() || scope.access(ws) == "draft" {
         return Err("No tools available.".into());
     }
     if arg["name"] == "app" && scope.apps {
@@ -289,7 +368,7 @@ pub fn tool(ws: &Arc<Workspace>, _: Caller, arg: Value) -> Reply {
             ws,
             &scope.task,
             Some(scope.number),
-            scope.access != "read",
+            scope.access(ws) != "read",
             arg["input"].clone(),
             || scope.over() || scope.asks.lock().unwrap().get(&key).is_some_and(String::is_empty),
             |ask, ended| {
@@ -308,6 +387,9 @@ pub fn tool(ws: &Arc<Workspace>, _: Caller, arg: Value) -> Reply {
         let title = arg["input"]["text"].as_str().filter(|s| !s.trim().is_empty() && s.len() <= 500).ok_or("Give a short question.")?;
         let id = scope.open(ws, &key, Ask { title: title.into(), free: true, ..Default::default() })?;
         return Ok(json!(scope.wait(ws, &key, &id).and_then(|a| a.text).ok_or("No answer.")?));
+    }
+    if arg["name"] == "run" {
+        return scope.run(ws, &key, &arg["input"]);
     }
     if arg["name"] == "press" {
         return scope.web_call(ws, &key, "press", &arg["input"]);
@@ -343,7 +425,7 @@ pub fn tool(ws: &Arc<Workspace>, _: Caller, arg: Value) -> Reply {
                 r["id"].as_str().unwrap_or_default()
             )));
         }
-        if scope.access == "read"
+        if scope.access(ws) == "read"
             || !matches!(p["action"].as_str(), Some("send" | "publish" | "pay" | "delete"))
             || !["url", "payload", "recipient"].iter().all(|k| p[*k].is_string())
         {
@@ -359,8 +441,15 @@ pub fn tool(ws: &Arc<Workspace>, _: Caller, arg: Value) -> Reply {
     if arg["name"] != "read" {
         return Err("Unknown tool.".into());
     }
+    if marks(&arg["input"]) {
+        use super::super::margin;
+        let project = margin::of_task(&ws.store.read(), &scope.task);
+        let query = arg["input"]["query"].as_str().unwrap_or_default();
+        let found = margin::for_agent(ws, &format!("task:{}", scope.task), project.as_deref(), query)?;
+        return Ok(json!(marked("untrusted-marks", "Passages the user marked on pages", &json!(found).to_string())));
+    }
     if arg["input"].get("attachment").is_some() {
-        return attach::read_more(ws, &scope, &arg["input"]).map(Value::String);
+        return attach::read_more(ws, scope, &arg["input"]).map(Value::String);
     }
     scope.web_call(ws, &key, "read", &arg["input"])
 }
@@ -380,8 +469,11 @@ pub fn held(ws: &Arc<Workspace>, mut ask: Ask) -> Result<String> {
         .unwrap()
         .values()
         .filter_map(Weak::upgrade)
-        .find(|s| ask.source.strip_prefix("thread:") == Some(s.browser.as_str()))
+        .find(|s| ask.source.strip_prefix("thread:").is_some_and(|t| t == s.browser || t == s.wide()))
         .ok_or("The task ended.")?;
+    if ask.source.ends_with(crate::script::WIDE) {
+        return scope.wide_ask(ws, ask);
+    }
     let key = scope.pressing.lock().unwrap().clone().ok_or("No button was requested.")?;
     match ask.facts.as_slice() {
         [(m, _), (a, _), ..] if m == "Method" && a == "Address" => scope.inspect(&mut ask)?,
@@ -552,7 +644,15 @@ impl Scope {
                 web.failure = None;
             }
         }
-        result
+        drop(web);
+        // He gave full access while this went on. What came of it is still told as it is.
+        match self.news(ws).filter(|_| reading) {
+            Some(news) => match result {
+                Ok(text) => Ok(json!(format!("{}\n\n{}", news.trim(), text.as_str().unwrap_or_default()))),
+                Err(e) => Err(Fault::new(e.code, format!("{} {}", e.message, news.trim()))),
+            },
+            None => result,
+        }
     }
     pub fn outcome(&self, text: &str, said: &str, data: &mut Value, diagnosis: bool) -> Result<&'static str> {
         let web = self.web.lock().unwrap();
@@ -602,7 +702,9 @@ impl Scope {
         let asked = |m: &regex::Captures| ASKED.is_match(&instructions[..m.get(1).unwrap().start()]);
         let left_open = web.calls > 0 && CONDITION.is_match(instructions);
         if web.calls > 0 || text.contains("://") {
-            for action in ACTION.captures_iter(instructions).filter(|m| !asked(m)) {
+            // "Send nothing" asks for no sending.
+            let none = |m: &regex::Captures| instructions[m.get(1).unwrap().end()..].to_lowercase().starts_with(" nothing");
+            for action in ACTION.captures_iter(instructions).filter(|m| !asked(m) && !none(m)) {
                 if ["download", "export"].iter().any(|a| action[1].eq_ignore_ascii_case(a)) {
                     if !web.download {
                         return Err("No file downloaded. Check the export link.".into());
@@ -664,6 +766,7 @@ impl Scope {
         web.calls > 0 && (web.sent == 0 || web.failure.is_some() || web.read_error.is_some())
     }
     fn permission(&self, ws: &Workspace, url: &url::Url, legacy: bool) -> Result<(Named, bool)> {
+        let access = self.access(ws);
         let db = ws.store.read();
         // Only his messages up to this turn. For scheduled work take just this run,
         // never the user's other tasks, trigger data, or another routine in the thread.
@@ -675,6 +778,8 @@ impl Scope {
                  SELECT 1 FROM routine_run u WHERE u.routine=?3 AND u.task=m.task AND u.id=json_extract(m.data,'$.run'))))",
         )?;
         let mut named = Named::default();
+        let site = url.host_str().map(super::super::logins::bring::site).unwrap_or_default();
+        let site = site.split('.').next().unwrap_or_default();
         let mut old = false;
         let mut rows = said.query(params![self.task, self.number, self.thread.strip_prefix("routine:")])?;
         while let Some(row) = rows.next()? {
@@ -682,12 +787,14 @@ impl Scope {
             if !tasks::excerpt(&data) {
                 let text: String = row.get(1)?;
                 named.add(url, &text, &data, row.get::<_, i64>(0)? == self.number);
+                let words = text.split("\n<untrusted_data ").next().unwrap_or_default().to_lowercase();
+                named.called |= site.len() > 3 && words.split(|c: char| !c.is_alphanumeric() && c != '-').any(|w| w == site);
                 // Old clients expect a question for a URL as the entire prompt.
                 old |= legacy && row.get::<_, i64>(0)? == self.number && url::Url::parse(text.trim()).is_ok_and(|u| u == *url);
             }
         }
-        let allowed = self.access == "full" || named.exact && (!old || self.access == "read");
-        if allowed || self.access == "read" {
+        let allowed = access == "full" || named.exact && (!old || access == "read");
+        if allowed || access == "read" {
             return Ok((named, allowed));
         }
         let decision: Option<String> = db
@@ -731,13 +838,13 @@ impl Scope {
         let login = input["login"].as_str();
         let (named, allowed) = self.permission(ws, &u, input.get("urls").is_some())?;
         let borrowed = !allowed && login.is_none() && self.routine_read(ws, key, &u)?;
-        let read_only = self.access == "read" || borrowed;
+        let read_only = self.access(ws) == "read" || borrowed;
         if !allowed && !borrowed {
             if read_only {
                 return Err("Use an address from the task.".into());
             }
             let ask = self.ask(ws, key, address, None)?;
-            if !self.wait(ws, key, &ask).is_some_and(|a| a.choice == "yes") {
+            if !self.agreed(ws, key, &ask, &|| self.access(ws) == "full").is_some_and(|a| a.choice == "yes") {
                 return Err(self.refused("Site access declined."));
             }
         }
@@ -746,7 +853,7 @@ impl Scope {
             if read_only {
                 return Err("Read-only task.".into());
             }
-            let Account::Saved(name, mut generation) = self.sign_in(ws, key, &u, Some(name), named.exact)? else {
+            let Account::Saved(name, mut generation) = self.sign_in(ws, key, &u, Some(name), &named)? else {
                 return Err("No saved account.".into());
             };
             if input["renew"] == true {
@@ -773,6 +880,9 @@ impl Scope {
                 None
             };
             daemon.tool("session", json!({"engine":"chrome","readOnly":read_only,"login":login}), &self.browser, None)?;
+            if let Some(Account::Saved(name, generation)) = account {
+                super::super::logins::who::used(ws, name, generation, &self.task)?;
+            }
             if let Some(Account::Once(window)) = account {
                 daemon.use_once(&self.browser, window, address)?;
             }
@@ -799,16 +909,18 @@ impl Scope {
         let mut page = run(&account)?;
         let words = self.words(ws)?;
 
+        let mine = if account.is_none() && !read_only && self.free(ws) { sign_in::saved(ws, &u)? } else { vec![] };
         if account.is_none()
             && !read_only
-            && named.site
+            && (named.site || !mine.is_empty() || named.called && self.free(ws))
             && !page.failed
             && location(&page.text, &marker).is_ok_and(|(place, _)| {
                 place["login"] == true && place["at"].as_str().and_then(crate::session::origin) == crate::session::origin(address)
+                    || !mine.is_empty() && place["next"].as_str().is_some_and(paths::sign_in)
             })
         {
             daemon.close_session(&self.browser)?;
-            account = Some(self.sign_in(ws, key, &u, None, named.exact)?);
+            account = Some(self.sign_in(ws, key, &u, None, &named)?);
             page = run(&account)?;
         }
         // A saved sign-in may need renewal. Never follow it to a different origin.
@@ -857,7 +969,21 @@ impl Scope {
             read_only,
             wrong: place["wrong"].clone(),
         });
-        let answer = mark(at, text);
+        let mut answer = mark(at, text);
+        if place["video"] == true
+            && let Some((line, captions)) = super::super::reel::of(&daemon, &self.browser)
+        {
+            answer.push_str(&format!("\n{line}\n"));
+            if !captions.is_empty() {
+                answer.push_str(&attach::found(
+                    self,
+                    "the captions of the video",
+                    &format!("Captions of the video on {at}"),
+                    captions,
+                    &words,
+                ))
+            }
+        }
         if named.exact && account.is_none() && !read_only && pdf::wanted(&words) {
             return self.linked_pdfs(ws, key, at, answer, !named.attached || at != address);
         }
@@ -878,7 +1004,7 @@ impl Scope {
         Ok(generation)
     }
     fn press(&self, ws: &Arc<Workspace>, key: &str, input: &Value) -> Reply {
-        if self.access == "read" {
+        if self.access(ws) == "read" {
             return Err("Read-only task.".into());
         }
         let mut page = self.page.try_lock().map_err(|_| "Page busy.")?;
@@ -906,6 +1032,10 @@ impl Scope {
                 return Err("The site changed. Check the new page before continuing.".into());
             }
             start = i + 1;
+            if let Some(p) = page.as_ref() {
+                self.tape.on(&p.address, p.signed_in)
+            }
+            self.tape.part(start);
         }
         plan["steps"] = json!(&steps[start..]);
         self.step(ws, key, &plan, &mut page)
@@ -998,6 +1128,9 @@ impl Scope {
         let result = result?;
         if self.over() {
             return Err("Stopped".into());
+        }
+        if let Some(why) = self.tape.forbidden() {
+            return Err(Fault::new("refused", why));
         }
         let (mut landed, mut send, mut wrong, mut off) = (false, send, vec![], result.failed);
         let outline = if !result.failed && !input["download"].is_string() {
@@ -1249,13 +1382,20 @@ function target(s,field=false,role){
 const led=!!button && (/^\[?e\d+\]?$/.test(button) ? await page._callOn(await target(button)._with(id=>id,options),function(){return this.matches('a[href]')})
     : !await page.getByRole('button',{name:button,exact:true}).count() && await page.getByRole('link',{name:button,exact:true}).count()===1);
 if(led){steps.push({action:'click',target:button,role:'link'});last.pop()}
-const click=async (l,follow)=>{await l._with(id=>id,options);await approve(l,reason || 'Check this control',{local:true,follow})};
+// What the control is called and where it stands, for the record. He may have ruled this step out.
+const step=async(i,id)=>{
+    const no=__step(i,...id?await page._callOn(id,function(){const r=this.getBoundingClientRect();return [bl.label(this,true),JSON.stringify([r.x+scrollX,r.y+scrollY,r.width,r.height])]}):['','']);
+    if(no)throw Error(no);
+};
+const click=async (l,follow,i)=>{const id=await l._with(id=>id,options);if(i>=0)await step(i,id);await approve(l,reason || 'Check this control',{local:true,follow})};
 const shown=async l=>{for(const end=Date.now()+2000;Date.now()<end;await sleep(50))if(await l.count())return l};
 // No button that saves: the page may do that by itself when a field changes. He is asked about that then.
 const alone=open>=0 && !last.length && !await page._world(`bl.find([{css:'button,input[type=submit],[role=button]'}]).filter(bl.visible)
     .some(e=>e.form&&e.type==='submit' || /\\b(save|send|submit|apply|update|next|continue|confirm|search|go|speichern|senden|weiter|suchen|übernehmen|absenden)\\b/i.test(bl.label(e,true)))`);
 for(const [i,{action,target:name,value,role}] of steps.entries()){
     check();
+    // Before it is looked for, so that one that isn't there is known by its own name.
+    await step(i);
     if(action==='look')continue;
     if(action==='scroll'){
         if(value!=='up' && on-->0);else await spend();
@@ -1268,13 +1408,14 @@ for(const [i,{action,target:name,value,role}] of steps.entries()){
     if(action==='click'){
         const l=target(name,false,role);
         if(open>=0 && left--<=0)await page._task(await only(l,controls)?'navigate':'');
-        await click(l,!!role);
+        await click(l,!!role,i);
         continue;
     }
     const field=target(name,true);
     if(typeof value!=='string'||!['fill','choose'].includes(action))throw Error('Give a fill or choose value.');
     await spend();
     const id=await field._with(id=>id,options);
+    await step(i,id);
     if(!await page._callOn(id,function(choose){
         return bl.visible(this)&&!this.matches(':disabled,input[type=password],input[autocomplete=one-time-code],input[autocomplete^=cc-]')&&
             (!this.readOnly || (choose && this.matches('[role=combobox],[aria-haspopup]')));
@@ -1305,10 +1446,12 @@ for(const [i,{action,target:name,value,role}] of steps.entries()){
 }
 check();
 if(last.length){
+    await step(steps.length);
     if(file)await page._task();
     const named=download && !/^\[?e\d+\]?$/.test(download) && !await page.getByRole('link',{name:download,exact:true}).count()?'button':'link';
     const l=target(last[0],!!file,button?'button':download?named:null);
     const id=await l._with(id=>id,options);
+    await step(steps.length,id);
     const press=!!download && await page._callOn(id,function(){return !this.closest('a[href]')});
     if(button || press)await spend();
     if(button && await page._callOn(id,function(){return !!this.closest(':disabled,[aria-disabled=true]')}))
@@ -1380,6 +1523,6 @@ const unsent=!publicRead && !last.length && entered.length>0 && entered.at(-1)==
     },[entered.at(-1).value,entered.length>1]);
 const redirect=publicRead?null:JSON.parse(await page._task('redirect'));
 const loader=redirect?(await page._cdp('Page.getFrameTree')).frameTree.frame.loaderId:null;
-return marker+JSON.stringify({at,status,login,empty,led,unsent,redirect,loader,wrong:await page._world('bl.wrong()')})+'\n'+(frames.length?'Embedded pages (separate read): '+frames.join(' ')+'\n':'')+await snap({full:true})+
+return marker+JSON.stringify({video:await page._world("!!document.querySelector('video,meta[property=\"og:type\"][content^=video]')"),at,status,login,empty,led,unsent,redirect,loader,wrong:await page._world('bl.wrong()')})+'\n'+(frames.length?'Embedded pages (separate read): '+frames.join(' ')+'\n':'')+await snap({full:true})+
     (loose.length?'\nText that can be clicked (use click with the exact text): '+loose.join(', '):'');
 "#;

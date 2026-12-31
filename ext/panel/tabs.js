@@ -37,8 +37,10 @@ export async function go(tab) {
   await chrome.windows.update(tab.windowId, { focused: true })
 }
 /** Opens an address he chose, as a tab of `task` when there is one. The worker keeps the groups. */
-export async function visit(url, { task = null, active = true } = {}) {
+export async function visit(url, { task = null, active = true, mark = null } = {}) {
   if (!address(url)) return
+  // To the words that something rests on, in the tab that has the page already if there is one.
+  if (mark?.quote) return void chrome.runtime.sendMessage({ margin: 'go', url, mark, task, active })
   await chrome.runtime.sendMessage({ visit: url, task, active })
 }
 

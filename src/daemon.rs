@@ -1,12 +1,15 @@
 //! One per user. Holds the threads' sessions, their jobs and the browsers, and puts away what is idle.
+mod update;
 use crate::ask::{Asks, Out};
 use crate::jobs::{Job, Record, Slots, seconds};
-use crate::markdown::{self, Page};
+#[path = "session/read.rs"]
+pub mod read;
 use crate::mcp;
 use crate::paths::{self, Result};
 use crate::script::{self, Outcome, Picture, Script};
 use crate::session::{Engines, Session};
 use crate::workspace::Workspace;
+use crate::workspace::parts::engines::pick;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -15,12 +18,27 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, Once, mpsc};
 use std::time::{Duration, Instant, SystemTime};
-use std::{env, fs, mem, process, thread};
+use std::{fs, mem, process, thread};
+use update::Nudge;
+
+#[path = "cdp/lease.rs"]
+mod lease;
 
 struct Thread {
     session: Mutex<Session>,
     used: Mutex<Instant>,
     unsaved: AtomicBool,
+}
+impl Thread {
+    /// Finish the previous browser before changing engine or owner.
+    fn park(&self, session: &mut Session) -> Result<()> {
+        if session.is_open() {
+            session.save()?;
+            session.close();
+            self.unsaved.store(false, Relaxed);
+        }
+        Ok(())
+    }
 }
 pub struct Daemon {
     engines: Engines,
@@ -29,12 +47,13 @@ pub struct Daemon {
     pub asks: Arc<Asks>,
     pub workspace: Arc<Workspace>,
     background: Slots,
+    room: crate::session::room::Room,
     reading: Slots,
-    pages: Mutex<HashMap<String, (Instant, Arc<Read>)>>,
+    pub(crate) pages: read::Pages,
     calls: Mutex<Calls>,
     leaving: AtomicBool,
     left: Once,
-    nudge: mpsc::Sender<()>,
+    nudge: mpsc::Sender<Nudge>,
     /// Threads whose page he has in his own hands. Their agents wait.
     pub(crate) hands: Mutex<HashSet<String>>,
 }
@@ -42,10 +61,6 @@ pub struct Daemon {
 struct Calls {
     open: usize,
     last: Instant,
-}
-struct Read {
-    page: Page,
-    chrome: Option<String>,
 }
 /// The answer to a tool call.
 #[derive(Default)]
@@ -76,17 +91,6 @@ struct JobArgs {
     #[serde(default)]
     all: bool,
 }
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ReadArgs {
-    urls: Vec<String>,
-    selector: Option<String>,
-    #[serde(default)]
-    main: bool,
-    #[serde(default)]
-    offset: usize,
-    max: Option<usize>,
-}
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct SessionArgs {
@@ -99,7 +103,7 @@ struct SessionArgs {
 }
 
 impl Daemon {
-    fn with(workspace: Arc<Workspace>) -> (Arc<Daemon>, mpsc::Receiver<()>) {
+    fn with(workspace: Arc<Workspace>) -> (Arc<Daemon>, mpsc::Receiver<Nudge>) {
         let (nudge, nudges) = mpsc::channel();
         let daemon = Daemon {
             engines: Engines::default(),
@@ -108,8 +112,9 @@ impl Daemon {
             asks: Arc::new(Asks::new(workspace.clone())),
             workspace,
             background: Slots::default(),
+            room: Default::default(),
             reading: Slots::default(),
-            pages: Mutex::default(),
+            pages: read::Pages::default(),
             calls: Mutex::new(Calls { open: 0, last: Instant::now() }),
             leaving: AtomicBool::new(false),
             left: Once::new(),
@@ -124,6 +129,16 @@ impl Daemon {
     }
     /// `chat` is there when the caller's app puts questions to its user.
     pub fn tool(self: &Arc<Self>, name: &str, args: Value, thread: &str, chat: Option<&Out>) -> Result<Answer> {
+        self.tool_progress(name, args, thread, chat, None)
+    }
+    pub fn tool_progress(
+        self: &Arc<Self>,
+        name: &str,
+        args: Value,
+        thread: &str,
+        chat: Option<&Out>,
+        progress: Option<read::Progress>,
+    ) -> Result<Answer> {
         {
             // Under the lock, so that `leave_if_idle` sees either this call or none.
             let mut calls = self.calls.lock().unwrap();
@@ -132,11 +147,18 @@ impl Daemon {
             }
             *calls = Calls { open: calls.open + 1, last: Instant::now() };
         }
-        let answer = self.answer(name, args, thread, chat);
+        let answer = self.answer(name, args, thread, chat, progress);
         self.calls.lock().unwrap().open -= 1;
         answer
     }
-    fn answer(self: &Arc<Self>, name: &str, args: Value, thread: &str, chat: Option<&Out>) -> Result<Answer> {
+    fn answer(
+        self: &Arc<Self>,
+        name: &str,
+        args: Value,
+        thread: &str,
+        chat: Option<&Out>,
+        progress: Option<read::Progress>,
+    ) -> Result<Answer> {
         fn parse<T: serde::de::DeserializeOwned>(args: Value) -> Result<T> {
             serde_json::from_value(args).map_err(|e| e.to_string())
         }
@@ -144,7 +166,7 @@ impl Daemon {
             _ if name != "job" && crate::workspace::parts::asks::paused() => Err("Agents are paused.".into()),
             "run" | "exec" => self.run(thread, parse(args)?, chat),
             "job" => self.job(thread, parse(args)?, chat),
-            "read" if args.get("action").is_none() => self.read(thread, parse(args)?),
+            "read" if args.get("action").is_none() => self.read(thread, parse(args)?, progress),
             "session" if args.get("action").is_none() || matches!(args["action"].as_str(), Some("stop" | "resume")) => {
                 self.session(thread, parse(args)?)
             }
@@ -166,11 +188,35 @@ impl Daemon {
     // ---- what he looks at
     /// The page a thread works on, without waking it or keeping it awake.
     pub fn page_of(&self, key: &str) -> Option<(Arc<crate::browser::Browser>, crate::session::Tab)> {
+        self.any_page_of(key).filter(|(browser, _)| browser.holds)
+    }
+    /// The same in either browser.
+    pub fn any_page_of(&self, key: &str) -> Option<(Arc<crate::browser::Browser>, crate::session::Tab)> {
         let thread = self.threads.lock().unwrap().get(key)?.clone();
         let s = thread.session.lock().unwrap();
         let tab = s.tabs.get("main").or_else(|| s.tabs.values().next())?.clone();
-        (s.engine() == "chrome").then_some(())?;
+        matches!(s.engine(), "chrome" | "blood").then_some(())?;
         Some((s.browser()?, tab))
+    }
+    /// Who has a page open, for how many seconds nobody used it, and its saved sign-in. Asks no browser.
+    pub(crate) fn open_pages(&self) -> Vec<(String, u64, Option<String>)> {
+        let open = |(key, t): (String, Arc<Thread>)| {
+            let idle = t.used.lock().unwrap().elapsed().as_secs();
+            // One that is held is at work this moment.
+            let Ok(s) = t.session.try_lock() else { return Some((key, idle, None)) };
+            (!s.tabs.is_empty() && s.browser().is_some()).then(|| (key, idle, s.saved.login.as_ref().map(|l| l.name.clone())))
+        };
+        self.idle_for(0.).into_iter().filter_map(open).collect()
+    }
+    /// He has `tab` in his own hands, and may have signed in there: with the mouse alone he can too. So it doesn't matter what he does.
+    pub(crate) fn in_his_hands(&self, key: &str, browser: &crate::browser::Browser, tab: &crate::session::Tab) -> Result<()> {
+        let thread = self.thread(key);
+        let his = thread.session.lock().unwrap().saved.his;
+        if his || !crate::session::others(browser, tab) {
+            return Ok(());
+        }
+        let mut s = thread.session.lock().unwrap();
+        s.now_his(tab)
     }
     /// Every thread's browser: open, or put away with its addresses. For the panel.
     pub fn sessions(&self) -> Vec<Value> {
@@ -199,12 +245,14 @@ impl Daemon {
             let idle = file.metadata().and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok()).map(|d| d.as_secs());
             all.push(json!({"thread":v["key"],"open":false,"idle":idle,"engine":v["engine"],"login":v["login"]["name"],"tabs":v["tabs"]}))
         }
+        crate::session::room::queued(&mut all, self.jobs.lock().unwrap().values());
         all
     }
     /// What a job is or was, without giving out its result.
     pub fn job_seen(&self, id: &str) -> Option<Value> {
         if let Some(j) = self.jobs.lock().unwrap().get(id) {
             let state = if j.asking.load(Relaxed) { "asking" } else { "running" };
+            let state = if !j.runs() && !j.ended() { "queued" } else { state };
             return Some(json!({"id":id,"thread":j.thread,"state":state,"text":""}));
         }
         let r = Record::load(id)?;
@@ -213,38 +261,9 @@ impl Daemon {
     pub fn undo<T>(&self, key: &str, account: &str, work: impl FnOnce() -> T) -> Result<T> {
         crate::session::review(&self.thread(key).session, account, work)
     }
+
     pub fn taken(&self, key: &str) -> bool {
         self.hands.lock().unwrap().contains(key)
-    }
-    /// Puts the page in a window of his, and keeps the agent off it until he hands it back.
-    pub fn take(&self, key: &str) -> Result<bool> {
-        if self.jobs_of(key).iter().any(|j| j.asking.load(Relaxed)) {
-            return Err("It waits for your answer to a question. Answer that first.".into());
-        }
-        if !self.hands.lock().unwrap().insert(key.into()) {
-            return Err("You have it already, in a window called Take over.".into());
-        }
-        let taken = (|| {
-            let end = Instant::now() + Duration::from_secs(10);
-            while self.jobs_of(key).iter().any(|j| j.runs()) {
-                if Instant::now() > end {
-                    return Err("It is in the middle of a step on this page. Try again in a moment.".into());
-                }
-                thread::sleep(Duration::from_millis(50))
-            }
-            let (browser, tab) = self.page_of(key).ok_or("It has no page open in a browser of its own.")?;
-            let thread = self.thread(key);
-            browser.take_over(&tab, || {
-                // With the mouse alone he can sign in too, so it doesn't matter what he does there.
-                let his = crate::session::others(&browser, &tab) && {
-                    let mut s = thread.session.lock().unwrap();
-                    !s.saved.his && s.now_his(&tab).is_err()
-                };
-                his || crate::workspace::parts::asks::paused() || !browser.alive() || !browser.has_page(&tab.target)
-            })
-        })();
-        self.hands.lock().unwrap().remove(key);
-        taken
     }
 
     // ---- run and job
@@ -270,19 +289,21 @@ impl Daemon {
             }
             jobs.insert(job.id.clone(), job.clone());
         }
+        crate::workspace::parts::wall::step(key, &args.code);
         let (daemon, mine, code) = (self.clone(), job.clone(), args.code);
         thread::Builder::new()
             .stack_size(4 << 20)
             .spawn(move || {
                 let work = || {
                     let mut waited = false;
-                    let begun = loop {
+                    let (begun, _place) = loop {
+                        let Some(place) = daemon.room.take(&mine) else { return };
                         // Under the lock, so that he and a job never both have the page.
                         let hands = daemon.hands.lock().unwrap();
                         if mine.ended() || !hands.contains(&mine.thread) {
-                            break mine.begin();
+                            break (mine.begin(), place);
                         }
-                        drop(hands);
+                        drop((hands, place));
                         waited = true;
                         thread::sleep(Duration::from_millis(200));
                     };
@@ -299,7 +320,7 @@ impl Daemon {
                     work()
                 }
                 daemon.jobs.lock().unwrap().remove(&mine.id);
-                let _ = daemon.nudge.send(());
+                let _ = daemon.nudge.send(Nudge::Job);
             })
             .map_err(|e| e.to_string())?;
         // A job with a free place shows as running.
@@ -331,6 +352,7 @@ impl Daemon {
             asks: self.asks.clone(),
             log: job.log.clone(),
         };
+        pick::start(&self.workspace, &thread.session, &script.code);
         let mut out = crate::session::run(&script, &thread.session, &self.engines, events);
         if out.stopped
             && !job.cancelled.load(Relaxed)
@@ -356,6 +378,10 @@ impl Daemon {
     }
     pub fn close_session(&self, key: &str) -> Result<()> {
         self.session(key, SessionArgs { close: true, ..Default::default() }).map(drop)
+    }
+    /// Cancels what runs in a session, and keeps its pages.
+    pub fn halt(&self, key: &str) {
+        self.jobs_of(key).iter().for_each(|j| self.cancel(j))
     }
     pub fn use_once(&self, key: &str, window: &crate::session::Guest, url: &str) -> Result<()> {
         self.thread(key).session.lock().unwrap().once(window, url)
@@ -386,6 +412,7 @@ impl Daemon {
         }
     }
     pub fn pause(&self) {
+        self.stop_cdp();
         let jobs: Vec<_> = self.jobs.lock().unwrap().values().cloned().collect();
         jobs.iter().for_each(|j| self.cancel(j));
         self.engines.stop();
@@ -397,6 +424,7 @@ impl Daemon {
         if job.ended() {
             self.jobs.lock().unwrap().remove(&job.id);
             self.background.look();
+            self.room.cancelled(job);
         }
     }
     fn job(&self, key: &str, args: JobArgs, chat: Option<&Out>) -> Result<Answer> {
@@ -457,131 +485,6 @@ impl Daemon {
         Ok(Answer { text, failed: all.iter().any(|a| a.failed), images: all.into_iter().flat_map(|a| a.images).collect() })
     }
 
-    // ---- read
-    fn read(&self, thread: &str, args: ReadArgs) -> Result<Answer> {
-        if !(1..=20).contains(&args.urls.len()) {
-            return Err("Give 1 to 20 addresses.".into());
-        }
-        let one = |url: &str| self.read_one(thread, url, &args).map_err(|e| format!("# {url}\nError: {e}"));
-        let pages: Vec<_> = thread::scope(|s| {
-            let all: Vec<_> = args.urls.iter().map(|url| s.spawn(|| one(url))).collect();
-            all.into_iter().map(|t| t.join().unwrap()).collect()
-        });
-        Ok(Answer {
-            failed: pages.iter().all(|p| p.is_err()),
-            text: pages.into_iter().map(|p| p.unwrap_or_else(|e| e)).collect::<Vec<_>>().join("\n\n---\n\n"),
-            images: Vec::new(),
-        })
-    }
-    fn read_one(&self, thread: &str, url: &str, args: &ReadArgs) -> Result<String> {
-        let local = ["localhost", "127.", "[::1]"].iter().any(|l| url.starts_with(l));
-        let url = if url.contains("://")
-            || (url.contains(':') && !local && !url.split(':').nth(1).unwrap().starts_with(|c: char| c.is_ascii_digit()))
-        {
-            url.to_string()
-        } else {
-            format!("{}{url}", if local { "http://" } else { "https://" })
-        };
-        if !["http://", "https://"].iter().any(|s| url.to_ascii_lowercase().starts_with(s)) {
-            return Err("read takes http and https addresses.".into());
-        }
-        let key = json!([thread, url, args.selector, args.main]).to_string();
-        // Going on in a page doesn't load it again.
-        let kept = if args.offset > 0 { self.pages.lock().unwrap().get(&key).map(|(_, p)| p.clone()) } else { None };
-        let read = match kept {
-            Some(read) => read,
-            None => {
-                let read = self.reading.with(paths::config()?.max_reads, || false, || self.load(&url, args));
-                let read = Arc::new(read.expect("nobody cancels a read")?);
-                let mut pages = self.pages.lock().unwrap();
-                pages.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(300));
-                if pages.len() >= 100 {
-                    let oldest = pages.iter().min_by_key(|(_, (at, _))| *at).map(|(key, _)| key.clone());
-                    oldest.and_then(|key| pages.remove(&key));
-                }
-                pages.insert(key, (Instant::now(), read.clone()));
-                read
-            }
-        };
-        let page = &read.page;
-        let max = args.max.unwrap_or(8000);
-        let rest: String = page.content.chars().skip(args.offset).collect();
-        let mut end = rest.char_indices().nth(max).map_or(rest.len(), |(i, _)| i);
-        if end < rest.len()
-            && let Some(line) = rest[..end].rfind('\n')
-            && line > end / 2
-        {
-            end = line
-        }
-        let mut out = format!("# {}\n{}", if page.title.is_empty() { &page.url } else { &page.title }, page.url);
-        if page.status >= 400 {
-            out += &format!(" (status {})", page.status)
-        }
-        if let Some(why) = &read.chrome {
-            out += &format!(" (read with Chrome: {why})")
-        }
-        out += &format!("\n\n{}", &rest[..end]);
-        if end < rest.len() {
-            out += &format!(
-                "\n\n… {} more characters: read this address again with offset {}",
-                rest[end..].chars().count(),
-                args.offset + rest[..end].chars().count()
-            )
-        }
-        Ok(out)
-    }
-    /// With Blood, and with Chrome where Blood is refused or finds next to nothing.
-    fn load(&self, url: &str, args: &ReadArgs) -> Result<Read> {
-        if crate::workspace::parts::asks::paused() {
-            return Err("Agents are paused.".into());
-        }
-        let first = markdown::fetch(url, args.selector.as_deref(), args.main);
-        let why = match &first {
-            Err(e) => e.clone(),
-            Ok(p) if [403, 406, 429, 503].contains(&p.status) => format!("status {}", p.status),
-            Ok(p) if p.status < 400 && args.selector.is_none() && p.content.len() < if p.unsettled { 1500 } else { 150 } => {
-                "almost no text".into()
-            }
-            Ok(_) => return Ok(Read { page: first?, chrome: None }),
-        };
-        match (first, self.load_with_chrome(url, args)) {
-            // A page is better than a refusal, and more text better than less.
-            (Ok(first), Ok(second)) if (second.status < 400, second.content.len()) <= (first.status < 400, first.content.len()) => {
-                Ok(Read { page: first, chrome: None })
-            }
-            (_, Ok(second)) => Ok(Read { page: second, chrome: Some(why) }),
-            (Ok(first), Err(_)) => Ok(Read { page: first, chrome: None }),
-            (Err(_), Err(e)) => Err(format!("Blood Browser: {why}. Chrome: {e}")),
-        }
-    }
-    fn load_with_chrome(&self, url: &str, args: &ReadArgs) -> Result<Page> {
-        let mut session = Session::load(&format!("read-{}", paths::random()));
-        session.saved.engine = "chrome".into();
-        let session = Mutex::new(session);
-        let code = format!(
-            "const r = await page.goto({}); await sleep(300); console.log(JSON.stringify({{ url: page.url(), status: r.status(), title: await page.title(), content: await md({}) }}))",
-            json!(url),
-            json!({ "selector": args.selector, "main": args.main })
-        );
-        let script = Script {
-            code,
-            tab: None,
-            cancelled: Arc::default(),
-            end: Arc::new(Mutex::new(Instant::now() + Duration::from_secs(40))),
-            job: String::new(),
-            thread: String::new(),
-            asking: Arc::default(),
-            asks: self.asks.clone(),
-            log: Arc::default(),
-        };
-        let out = script::run(&script, &session, &self.engines, mpsc::channel());
-        session.into_inner().unwrap().close();
-        if let Some(e) = out.error {
-            return Err(e.lines().next().unwrap_or_default().into());
-        }
-        serde_json::from_str(&out.text).map_err(|e| e.to_string())
-    }
-
     // ---- session, status and stop
     fn session(&self, key: &str, args: SessionArgs) -> Result<Answer> {
         let thread = self.thread(key);
@@ -604,6 +507,10 @@ impl Daemon {
             s.forget();
             return Ok(Answer { text: "Session closed. Its pages, cookies and saved state are gone.".into(), ..Default::default() });
         }
+        if s.lent() && (args.engine.is_some() || args.login.is_some() || args.read_only.is_some()) {
+            return Err("Disconnect the browser script first.".into());
+        }
+        s.unpicked &= args.engine.is_none();
         // Asked for what it is already: closing its pages for that would only lose them, and what he allowed on them.
         let as_is = args.engine.as_ref().is_none_or(|e| *e == s.saved.engine) && args.read_only.is_none_or(|r| r == s.saved.read_only);
         if args.login.is_some() || !as_is {
@@ -611,14 +518,9 @@ impl Daemon {
             if !busy.is_empty() {
                 return Err(format!("Wait for or cancel these jobs first: {}", busy.join(", ")));
             }
-            if let Some(engine) = &args.engine {
-                if !["blood", "chrome"].contains(&engine.as_str()) {
-                    return Err("The engine is \"blood\" or \"chrome\".".into());
-                }
-                self.engines.get(engine)?;
-            }
-            s.save()?;
-            s.close();
+            s.ready()?;
+            s.prepare(&self.engines, args.engine.as_deref(), args.login.is_some())?;
+            thread.park(&mut s)?;
             if let Some(name) = &args.login {
                 s.use_login(name)?
             }
@@ -648,7 +550,8 @@ impl Daemon {
     pub fn status(&self) -> Value {
         let threads: Vec<_> = self.threads.lock().unwrap().iter().map(|(k, t)| (k.clone(), t.clone())).collect();
         let open: Vec<_> = threads.iter().filter(|(_, t)| t.session.lock().unwrap().is_open()).map(|(k, _)| k).collect();
-        json!({ "version": env!("CARGO_PKG_VERSION"), "pid": process::id(), "engines": self.engines.running(), "threads": open, "saved": files("threads").count(), "running": self.jobs.lock().unwrap().len(), "memoryMb": memory(), "state": paths::state() })
+        let reads = pick::status(&self.workspace);
+        json!({ "version": env!("CARGO_PKG_VERSION"), "pid": process::id(), "reads":reads, "engines": self.engines.running(), "threads": open, "saved": files("threads").count(), "running": self.jobs.lock().unwrap().len(), "memoryMb": memory(), "state": paths::state() })
     }
     pub fn leaving(&self) -> bool {
         self.leaving.load(Relaxed)
@@ -693,15 +596,24 @@ impl Daemon {
     }
 
     // ---- putting idle things away
-    fn keep_house(&self, nudges: mpsc::Receiver<()>) {
-        let every = || paths::config().map_or(30.0, |c| f64::min(30.0, (c.idle_minutes * 15.0).min(1.0 + c.spare_seconds / 4.0)));
+    fn keep_house(&self, nudges: mpsc::Receiver<Nudge>) {
+        // Zero idle minutes means put pages away promptly, not spin between jobs.
+        let every = || paths::config().map_or(30.0, |c| (c.idle_minutes * 15.0).min(1.0 + c.spare_seconds / 4.0).clamp(1.0, 30.0));
+        let _updates = update::watch(self.nudge.clone()); // sweep still checks if watching fails
+        let mut updating = update::replaced();
         let mut last = Instant::now();
         loop {
             let threads: Vec<_> = self.threads.lock().unwrap().iter().map(|(k, t)| (k.clone(), t.clone())).collect();
             let waiting = threads.iter().any(|(_, t)| t.unsaved.load(Relaxed));
             drop(threads);
             // A second after a job its page has usually set its cookies.
-            let _ = nudges.recv_timeout(seconds(if waiting { 1.0 } else { every() }));
+            let wake = nudges.recv_timeout(seconds(if waiting || updating { 1.0 } else { every() }));
+            // If busy, check again on a quiet second, not as the job is returning its answer.
+            updating |= matches!(wake, Ok(Nudge::Update));
+            if updating && !matches!(wake, Ok(Nudge::Job)) && self.leave_if_idle() {
+                self.stop();
+                process::exit(0)
+            }
             let mut saved = false;
             for (key, t) in self.idle_for(1.0) {
                 if t.unsaved.load(Relaxed)
@@ -736,24 +648,22 @@ impl Daemon {
             .filter(|(_, t)| t.used.lock().unwrap().elapsed().as_secs_f64() >= seconds)
             .map(|(k, t)| (k.clone(), t.clone()))
             .collect();
-        idle.sort_by_key(|(_, t)| *t.used.lock().unwrap());
+        // Jobs can finish while this sorts. Comparing live times can abort the daemon.
+        idle.sort_by_cached_key(|(_, t)| *t.used.lock().unwrap());
         idle
     }
     /// Its session, unless a job is using it.
     fn quiet<'a>(&self, key: &str, thread: &'a Thread) -> Option<std::sync::MutexGuard<'a, Session>> {
         let session = thread.session.try_lock().ok()?;
-        self.jobs_of(key).is_empty().then_some(session)
+        // A queued job cannot start until an abandoned loan ends, so a lent browser is
+        // always reclaimable. A page in his own hands never is, whether or not it is busy.
+        (session.lent() || (!self.taken(key) && self.jobs_of(key).is_empty())).then_some(session)
     }
     fn put_away(&self, key: &str, thread: &Thread) {
         let Some(mut s) = self.quiet(key, thread) else { return };
-        if !s.is_open() {
-            return;
+        if let Err(e) = thread.park(&mut s) {
+            eprintln!("{key} was not put away: {e}");
         }
-        match s.save() {
-            Ok(()) => s.close(),
-            Err(e) => eprintln!("{key} was not put away: {e}"),
-        }
-        thread.unsaved.store(false, Relaxed);
     }
     fn sweep(&self, config: &paths::Config) {
         for (key, t) in self.idle_for(config.idle_minutes * 60.0) {
@@ -761,7 +671,11 @@ impl Daemon {
         }
         // Pages keep what they allocate until they close, above all in Blood.
         for (key, t) in self.idle_for(config.spare_seconds) {
-            if memory() <= config.memory_mb {
+            // Closed sessions can keep unsealed cookies for a day. Don't fork ps for them.
+            if !t.session.try_lock().is_ok_and(|s| s.is_open()) {
+                continue;
+            }
+            if !crate::session::room::tight() && memory() <= config.memory_mb {
                 break;
             }
             self.put_away(&key, &t);
@@ -772,6 +686,7 @@ impl Daemon {
             Arc::strong_count(t) > 1
                 || t.session.try_lock().is_ok_and(|s| s.is_open() || s.unsealed && t.used.lock().unwrap().elapsed() < day)
         });
+        self.pages.expire();
         self.engines.stop_unused();
         let done = self.threads.lock().unwrap().is_empty()
             && self.running() == 0
@@ -779,7 +694,7 @@ impl Daemon {
             && self.calls.lock().unwrap().last.elapsed() > Duration::from_secs(600)
             && self.leave_if_idle();
         // A new version was put in the place of this one. Whoever connects next starts it.
-        let old = env::current_exe().is_ok_and(|me| me.to_string_lossy().ends_with(" (deleted)")) && self.leave_if_idle();
+        let old = update::replaced() && self.leave_if_idle();
         if done || old || !paths::socket().is_ok_and(|s| s.exists()) {
             self.stop();
             process::exit(0)
@@ -835,22 +750,27 @@ fn tidy(days: u64) {
 }
 
 pub fn serve() -> Result<()> {
-    for dir in ["", "threads", "jobs", "logins"] {
-        paths::private_dir(&paths::state().join(dir))?
-    }
-    let _ = fs::remove_dir_all(paths::state().join("asks")); // of a daemon that was killed
+    paths::private_dir(&paths::state())?;
     let socket = paths::socket()?;
     // Whoever holds the lock is the daemon. The one before may still be ending.
     let lock = fs::File::create(paths::state().join("daemon.lock")).map_err(|e| e.to_string())?;
-    for i in 0.. {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut pause = 1;
+    loop {
         if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
             break;
         }
-        if i > 500 || UnixStream::connect(&socket).is_ok() {
+        if Instant::now() >= deadline || UnixStream::connect(&socket).is_ok() {
             return Ok(());
         }
-        thread::sleep(Duration::from_millis(20));
+        // On handoff the previous daemon has replied but can still be exiting.
+        thread::sleep(Duration::from_millis(pause));
+        pause = (2 * pause).min(20);
     }
+    for dir in ["threads", "jobs", "logins"] {
+        paths::private_dir(&paths::state().join(dir))?
+    }
+    let _ = fs::remove_dir_all(paths::state().join("asks")); // of a daemon that was killed
     // Taken by one thread below, so that being told to end saves the sessions first. Must come before any other thread.
     let signals = unsafe {
         let mut set = mem::zeroed();
