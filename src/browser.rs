@@ -3,6 +3,7 @@
 mod bidi;
 #[path = "cdp/bridge.rs"]
 pub mod cdp;
+mod drain;
 mod jar;
 pub mod light;
 mod ready;
@@ -53,6 +54,7 @@ pub struct Browser {
     /// Frames on their way to another page. A tab's main frame has the tab's own id.
     moving: Mutex<HashMap<String, Vec<Arrival>>>,
     pending: ready::Pending,
+    drain: drain::Drain,
     tops: calm::Tops,
     alive: AtomicBool,
     /// Chrome can hold a request for a question. In Blood what isn't a read is refused.
@@ -244,6 +246,7 @@ impl Browser {
             qa: Default::default(),
             moving: Mutex::default(),
             pending: ready::Pending::default(),
+            drain: drain::Drain::default(),
             tops: Mutex::default(),
             alive: AtomicBool::new(true),
             holds,
@@ -273,6 +276,9 @@ impl Browser {
         self.stop();
     }
     fn take(&self, m: Message) {
+        if self.holds {
+            self.drain.take(&m);
+        }
         if let Some(id) = m.id {
             let Some(w) = self.waiting.lock().unwrap().remove(&id) else { return };
             let body = match (m.error, m.result) {
@@ -283,7 +289,7 @@ impl Browser {
             let _ = w.to.send(Event::Reply { token: w.token, body });
             return;
         }
-        self.pending.take(&m);
+        self.pending.take(&m, self.holds.then_some(&self.drain));
         let session = m.session.as_deref();
         if let (Some(log), Some(s), Some(method), Some(data)) = (self.qa.get(), session, m.method.as_deref(), m.params) {
             log.event(s, method, data);
@@ -566,6 +572,9 @@ impl Browser {
     fn post(&self, id: u64, session: Option<&str>, method: &str, params: &str) {
         if let Some(bridge) = &self.bidi {
             return bridge.post(self, id, session.unwrap_or_default(), method, params);
+        }
+        if self.holds && matches!(method, "Fetch.continueRequest" | "Fetch.failRequest" | "Fetch.fulfillRequest") {
+            self.drain.answer(id, session.unwrap_or_default(), method, params);
         }
         let session = session.map(|s| format!(",\"sessionId\":\"{s}\"")).unwrap_or_default();
         let _ = self.out.send(format!("{{\"id\":{id},\"method\":\"{method}\",\"params\":{params}{session}}}\0"));
@@ -1229,6 +1238,7 @@ impl Browser {
     }
     fn lost(&self, s: &str, network: Option<&str>) {
         self.pending.remove(s, network);
+        self.drain.lost(s, network);
         let mut g = self.gates.lock().unwrap();
         if network.is_none() {
             if let Some(Place { context, target, tab, .. }) = g.targets.remove(s) {
@@ -1275,25 +1285,6 @@ impl Browser {
         task.file = Some(file);
         g.listen(&id);
         Ok(())
-    }
-    /// Chrome releases paused requests at teardown. Stop scripts and drain refusals before closing even a single tab.
-    /// Don't navigate away: that fires fetchLater.
-    fn hush(&self, closing: &Value) {
-        let pages: Vec<String> = {
-            let g = self.gates.lock().unwrap();
-            let closing = |p: &Place| !p.worker && (closing["targetId"] == p.tab || closing["browserContextId"] == p.context);
-            g.targets.iter().filter(|(_, p)| closing(p)).map(|(s, _)| s.clone()).collect()
-        };
-        for s in &pages {
-            let soon = Duration::from_secs(2);
-            let _ = self.call_raw(Some(s), "Emulation.setScriptExecutionDisabled", json!({"value":true}), soon);
-            let _ = self.call_raw(Some(s), "Page.setWebLifecycleState", json!({"state":"frozen"}), soon);
-        }
-        // The renderer can answer before Chrome has finished failing a keepalive request.
-        let until = Instant::now() + Duration::from_millis(250);
-        while Instant::now() < until && self.pending.requests.lock().unwrap().keys().any(|(s, _)| pages.contains(s)) {
-            thread::sleep(Duration::from_millis(5));
-        }
     }
     fn jar(&self, context: &str) -> Result<Vec<Value>> {
         let mut v = self.call(None, "Storage.getCookies", json!({"browserContextId":context}), crate::session::SOON)?;

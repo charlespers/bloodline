@@ -46,6 +46,10 @@ fn confirmed_changes_and_retry_keys_survive_a_kill() {
     }
     assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
     let _ = next.read_to_end(&mut Vec::new());
+    // Its sockets close one after the other. A call in between is cut off, as it should be.
+    while UnixStream::connect(h.dir.join("bloodline.front")).is_ok() || UnixStream::connect(h.dir.join("bloodline.sock")).is_ok() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     assert_eq!(call(&h, "task.new", arg), task);
     assert_eq!(call(&h, "draft.get", json!({"place":"new"}))["text"], "kept");
     assert_eq!(call(&h, "memory.search", json!({"query":"quartz"}))["hits"][0]["id"], task["id"]);

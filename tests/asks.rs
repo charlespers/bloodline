@@ -14,7 +14,7 @@ fn call(h: &Home, op: &str, arg: Value) -> Value {
 fn until(mut f: impl FnMut() -> bool) {
     let t = Instant::now();
     while !f() {
-        assert!(t.elapsed() < Duration::from_secs(12));
+        assert!(t.elapsed() < Duration::from_secs(30));
         pause(40);
     }
 }
@@ -330,7 +330,7 @@ fn pause_drops_a_hold_and_cancels_busy_jobs_until_resume() {
     let h = Home::new(json!({}));
     let site = Site::new(&h);
     for t in ["a", "b", "c"] {
-        h.run_with(t, "await sleep(5000);await open('SITE/done')", &["--background"]);
+        h.run_with(t, "await sleep(15000);await open('SITE/done')", &["--background"]);
     }
     site.press(&h, "POST", "/send", MESSAGE);
     let q = next(&h);

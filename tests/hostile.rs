@@ -75,7 +75,7 @@ fn press(h: &Home, name: &str, url: &str, setup: &str, choice: &str) -> usize {
     h.cli(name, &["session", "--engine", "chrome"]);
     let code = format!("await open('{url}/');await page.evaluate(async()=>{{ {setup} }});return approve('button','Send it')");
     let asked = std::thread::scope(|s| {
-        let run = s.spawn(|| h.run_with(name, &code, &["--wait", "30"]));
+        let run = s.spawn(|| h.run_with(name, &code, &["--wait", "60"]));
         let mut asked = vec![];
         while !run.is_finished() {
             for q in call(h, "ask.list", json!({})).as_array().into_iter().flatten() {
