@@ -554,6 +554,12 @@ fn limit_requires_review_and_does_not_move_grants() {
     let v = f.wait(&task["id"], "done");
     assert_eq!(v["task"]["access"], "read");
     assert!(!v["messages"][0]["text"].as_str().unwrap().contains("limit"));
+    // The limit can end before its time, as when he pays for more. What he sends himself finds out.
+    let plan = |f: &mut Front| f.ok("engine.list", json!({})).as_array().unwrap().iter().find(|e| e["id"] == "codex").unwrap().clone();
+    assert_eq!(plan(&mut f)["retryAt"], 1900000000);
+    let id = f.new_task("codex", "other");
+    f.wait(&id, "done");
+    assert!(plan(&mut f)["retryAt"].as_f64().unwrap() < 1900000000.);
 }
 
 #[test]

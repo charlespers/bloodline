@@ -69,30 +69,27 @@ struct Put {
 fn put(ws: &Arc<Workspace>, _: Caller, arg: Value) -> Reply {
     let a: Put = args(arg)?;
     let data = decode(&a.data)?;
-    if data.len() > PART || a.at + data.len() as u64 > LARGEST {
+    if data.len() > PART || a.at > LARGEST - data.len() as u64 {
         return Err(Fault::new("large", "A part can be 128 KB, and all of it 64 MB."));
     }
-    let id = match a.id {
-        Some(id) => id,
-        None => {
-            let id = paths::random();
-            paths::write_private(&file(&id)?, b"")?;
-            ws.store.read().execute("INSERT INTO blob VALUES (?, ?, ?, 0, 0, 0, unixepoch())", [&id, &a.kind, &a.name])?;
-            id
+    let size = (a.at + data.len() as u64) as i64;
+    let id = a.id.clone().unwrap_or_else(paths::random);
+    let path = file(&id)?;
+    let db = ws.store.read();
+    if a.id.is_some() {
+        let offset = db.query_row("SELECT size FROM blob WHERE id = ? AND NOT whole", [&id], |r| r.get::<_, i64>(0))? as u64;
+        let mut f = fs::OpenOptions::new().write(true).open(path).map_err(|e| e.to_string())?;
+        if offset != a.at || f.metadata().map_err(|e| e.to_string())?.len() < offset {
+            return Err("Send the parts in order.".into());
         }
-    };
-    let whole: bool = ws.store.read().query_row("SELECT whole FROM blob WHERE id = ?", [&id], |r| r.get(0))?;
-    if whole {
-        return Err("It is already complete.".into());
+        f.seek(SeekFrom::Start(offset)).and_then(|_| f.write_all(&data)).and_then(|_| f.set_len(size as u64)).map_err(|e| e.to_string())?;
+        db.execute("UPDATE blob SET size = ?, whole = ? WHERE id = ?", rusqlite::params![size, a.last, id])?;
+    } else if a.at == 0 {
+        paths::write_private(&path, &data)?;
+        db.execute("INSERT INTO blob VALUES (?, ?, ?, ?, ?, 0, unixepoch())", rusqlite::params![id, a.kind, a.name, size, a.last])?;
+    } else {
+        return Err("Send the first part at zero.".into());
     }
-    let add = || {
-        let mut f = fs::OpenOptions::new().write(true).open(file(&id).map_err(std::io::Error::other)?)?;
-        f.seek(SeekFrom::Start(a.at))?;
-        f.write_all(&data)?;
-        f.metadata().map(|m| m.len())
-    };
-    let size = add().map_err(|e| e.to_string())?;
-    ws.store.read().execute("UPDATE blob SET size = ?, whole = ? WHERE id = ?", rusqlite::params![size as i64, a.last, id])?;
     Ok(json!({ "id": id, "size": size }))
 }
 #[derive(Deserialize)]
@@ -108,13 +105,12 @@ fn get(ws: &Arc<Workspace>, _: Caller, arg: Value) -> Reply {
         ws.store
             .read()
             .query_row("SELECT type, name, size FROM blob WHERE id = ? AND whole", [&a.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-    let part = || {
-        let mut f = fs::File::open(file(&a.id).map_err(std::io::Error::other)?)?;
-        f.seek(SeekFrom::Start(a.at))?;
-        let mut data = Vec::new();
-        f.take(PART as u64).read_to_end(&mut data).map(|_| data)
-    };
-    let data = part().map_err(|e| e.to_string())?;
+    let mut f = fs::File::open(file(&a.id)?).map_err(|e| e.to_string())?;
+    if f.metadata().map_err(|e| e.to_string())?.len() != size as u64 {
+        return Err("The file is incomplete.".into());
+    }
+    let mut data = Vec::new();
+    f.seek(SeekFrom::Start(a.at)).and_then(|_| f.take(PART as u64).read_to_end(&mut data)).map_err(|e| e.to_string())?;
     let last = a.at + data.len() as u64 >= size as u64;
     Ok(json!({ "type": kind, "name": name, "size": size, "at": a.at, "data": encode(&data), "last": last }))
 }

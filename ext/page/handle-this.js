@@ -95,7 +95,7 @@
       bar.style.bottom = '16px';
       const id = mounted;
       bar.append(UI.el('button', { class: 'bl-btn bl-btn-primary', type: 'button',
-        title: 'Draft a reply to this thread (Alt+Shift+H)', on: { click: () => id === mounted && triggerHandle() } }, 'Handle this'),
+        title: 'Draft a reply to this thread', on: { click: () => id === mounted && triggerHandle() } }, 'Handle this'),
         UI.el('button', { class: 'bl-btn bl-btn-muted', type: 'button', 'aria-label': 'Hide chip',
           on: { click: () => { dismissed = id; refresh(); } } }, '×'));
       UI.mount(SLOT, bar);
@@ -110,13 +110,6 @@
     attributeFilter: ['data-thread-ts', 'data-legacy-thread-id', 'hidden', 'aria-hidden'] });
   window.addEventListener('hashchange', schedule);
   window.navigation?.addEventListener('currententrychange', schedule);
-  window.addEventListener('keydown', e => {
-    if (e.isTrusted && !e.repeat && e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyH') {
-      e.preventDefault();
-      dismissed = null;
-      if (refresh().mounted) triggerHandle();
-    }
-  }, true);
   globalThis.__blHandleThis = { refresh, detectThread, triggerHandle };
   refresh();
 })();

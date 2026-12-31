@@ -17,6 +17,9 @@ export default self
 
 async function load() {
   const [all, status, limits] = await Promise.all([call('login.list'), call('login.status'), call('login.limits')])
+  if (status.enrolled && !status.locked) {
+    for (const p of await call('password.list')) all.push({ ...p, account: p.user, threads: [] })
+  }
   return { all, status, limits }
 }
 const plainly = s => s.logins.plain + s.threads.plain
@@ -31,6 +34,7 @@ function bad({ all, status }) {
   return ((!status.enrolled || status.locked) && all.length > 0) || all.some(ended)
 }
 const STATUS = { expired: 'Its time has run out.', 'signed-out': 'The site has ended it.', locked: 'Locked.', unavailable: 'Its file can’t be read.' }
+const id = l => l.user == null ? l.name : 'password:' + l.name
 const host = l => URL.parse(l.site || '')?.host || ''
 
 /** The question that keeps it is answered where all are. */
@@ -47,8 +51,8 @@ function draw(box, d) {
         : h('p', { className: 'from' }, h('span', {}, 'Encrypted by your keyring, and locked with your screen.'), act('Lock now', () => call('login.lock').then(() => tip('Locked. Browsers of agents were closed.')))),
     s.enrolled && old ? h('p', { className: 'from' }, h('span', {}, `${count(old, 'older file isn’t', 'older files aren’t')} encrypted yet.`), act('Encrypt them', protect)) : null)
   const current = document.activeElement.closest('[data-login]')
-  if (current && rows.contains(current) && !all.some(l => l.name === current.dataset.login)) box.parentElement.querySelector('summary').focus()
-  keyed(rows, all, l => l.name, account)
+  if (current && rows.contains(current) && !all.some(l => id(l) === current.dataset.login)) box.parentElement.querySelector('summary').focus()
+  keyed(rows, all, id, account)
   picker.sync(all)
   told(more, JSON.stringify([s.jobs, s.asks, limits]), h('details', {}, h('summary', {}, 'More'),
     h('p', { className: 'from' }, h('span', {}, limits.currency ? 'Your password or fingerprint is asked for before every yes that sends, and before one is forgotten.' : 'Your password or fingerprint can be asked for as well, before every yes that sends.'), act(limits.currency ? 'Don’t ask for it' : 'Ask for it', () => confirming(!limits.currency))),
@@ -75,11 +79,12 @@ async function confirming(on) {
 let encrypted = true
 const who = l => l.threads.map(t => owner(t).title)
 const account = still(l => JSON.stringify([encrypted, l, who(l), ago(l.used || 0)]), l => {
-  const by = who(l)
+  const by = who(l), password = l.user != null
   const acts = h('div', { className: 'acts' })
   const usual = [act('Sign in again', () => call('login.refresh', { name: l.name }).then(asked), { kind: ended(l) ? 'btn go' : 'btn' }), act('Forget', sure, { kind: 'btn' })]
-  const box = h('div', { 'data-login': l.name },
-    h('p', { className: 'from' }, h('span', { className: 'name', dir: 'auto' }, exact(l.imported ? l.account || l.name : [l.name, l.account].filter(Boolean).join(', '))), h('span', {}, l.used ? `used ${ago(l.used) === 'now' ? 'just now' : ago(l.used)}` : 'not used yet')),
+  if (password) usual.shift()
+  const box = h('div', { 'data-login': id(l) },
+    h('p', { className: 'from' }, h('span', { className: 'name', dir: 'auto' }, exact(l.imported || password ? l.account || l.name : [l.name, l.account].filter(Boolean).join(', '))), h('span', {}, password ? 'Saved password' : l.used ? `used ${ago(l.used) === 'now' ? 'just now' : ago(l.used)}` : 'not used yet')),
     h('p', { className: ended(l) || (encrypted && l.status === 'unavailable') ? 'bad' : 'dim', dir: 'auto' }, [host(l), l.profile && (l.account ? l.name : plain(l.profile.split('/').slice(-2).join(' / '))), l.status === 'unavailable' && !encrypted ? 'Agents can use it once it is encrypted.' : STATUS[l.status]].filter(Boolean).join(' · ')),
     l.lastTask && h('p', { className: 'from' }, 'Last task', act(plain(l.lastTask.title) || 'Open task', () => page.go(l.lastTask))),
     by.length ? h('p', { className: 'dim', dir: 'auto' }, `Used by ${list(by.length > 4 ? [...by.slice(0, 3), `${by.length - 3} more`] : by)}.`) : null, acts)
@@ -88,16 +93,19 @@ const account = still(l => JSON.stringify([encrypted, l, who(l), ago(l.used || 0
   if (l.imported && !l.account) box.append(identify(l))
   function sure() {
     box._busy = true
-    acts.replaceChildren(h('p', { className: 'text' }, by.length ? `This stops ${list(by)}. A routine among them is turned off.` : 'No browser uses it now.', ` The saved sign-in is removed here. On ${host(l) || 'the site'} itself you stay signed in.`),
+    acts.replaceChildren(h('p', { className: 'text' }, password ? 'This removes the password for agents, not existing sessions.' : by.length ? `This stops ${list(by)}. A routine among them is turned off.` : 'No browser uses it now.', ` The saved sign-in is removed here. On ${host(l) || 'the site'} itself you stay signed in.`),
       act(`Forget ${l.imported && l.account || l.name}`, async () => {
-        try { await call('login.forget', { name: l.name, confirm: l.name, revision: l.revision }) }
+        try {
+          if (password) await call('password.forget', { name: l.name })
+          else await call('login.forget', { name: l.name, confirm: l.name, revision: l.revision })
+        }
         catch (e) { box._sign = null; throw e }
         finally { box._busy = false; await self.again() }
         tip(`Forgotten here. To end it everywhere, sign out of all devices on ${host(l) || 'the site'}.`, l.site && 'Open the site', () => visit(l.site))
       }, { kind: 'btn danger' }), act('Keep it', () => {
         box._busy = false
         acts.replaceChildren(...usual)
-        usual[1].focus()
+        usual.at(-1).focus()
       }, { kind: 'btn' }))
     acts.querySelector('.btn:last-child').focus()
   }

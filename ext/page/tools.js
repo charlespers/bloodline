@@ -68,7 +68,7 @@ async function run(action, expected) {
     if (expected && (expected.id !== tab.id || expected.url !== tab.url)) throw Error('The page changed. Choose it again.')
     if (action === 'translate') tip('Translating in Chrome. The first time it may need to download a language.')
     const { got } = await reading(() => chrome.runtime.sendMessage({ type: 'page.action', tabId: tab.id, action }))
-    if (action === 'tables-hover') return tip(got?.ok ? 'On the page, move to a table and choose Copy CSV or Download.' : 'Chrome could not read this page.')
+    if (action === 'tables-hover') return tip(got?.ok ? 'On the page, move to a table and choose Copy CSV or Download.' : got?.error || 'Chrome could not read this page.')
     if (got?.retry) return tip(got.error, 'Translate', () => run(action, tab))
     if (!got?.ok) throw Error(got?.error || 'Chrome could not translate this page.')
     tip('Translated. Choose Show original on the page to switch back.')

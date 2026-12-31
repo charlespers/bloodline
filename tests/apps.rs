@@ -303,7 +303,8 @@ try {
  assert.equal(await chip(),false);
  await p.run(`document.querySelector('main').innerHTML='<h2 class=hP data-legacy-thread-id="one">Budget</h2><div class="a3s">Gmail excerpt<span style="display:none">hidden</span></div>'`);
  const r=await until('Gmail chip',chip);
- for (const type of ['mousePressed','mouseReleased']) await p.cdp('Input.dispatchMouseEvent',{type,x:r.left+12,y:r.top+10,button:'left',clickCount:1});
+ const press=async r=>{for (const type of ['mousePressed','mouseReleased']) await p.cdp('Input.dispatchMouseEvent',{type,x:r.left+12,y:r.top+10,button:'left',clickCount:1})};
+ await press(r);
  const count=()=>JSON.parse(execFileSync(process.env.BLOODLINE,['ws','task.list'])).length;
  await until('Gmail task',async()=>await count()===1);
  await p.run("document.querySelector('main').replaceChildren()");
@@ -313,10 +314,10 @@ try {
  await until('automatic Slack injection',()=>loaded('__blHandleThis'));
  assert.equal(await chip(),false);
  await p.run(`history.pushState({},'', '/client/T01/C02/thread/C02-123.000002');document.body.insertAdjacentHTML('beforeend','<section data-qa="threads_flexpane"><div data-qa="message_content"><span data-qa="message-text">Slack excerpt</span></div></section>')`);
- await until('Slack chip',chip);
+ const slack=await until('Slack chip',chip);
  await p.cdp('Page.bringToFront');
  await until('thread focused',()=>p.run('document.hasFocus()'));
- await p.key("Alt+Shift+H");
+ await press(slack);
  await until('Slack task',async()=>await count()===2);
 } finally {await c.close()}
 process.exit(0);

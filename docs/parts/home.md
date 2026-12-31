@@ -10,12 +10,12 @@ It says what Enter does before he presses it.
 
 - An address or a site he knows: **Go to**. The first letters of a site he has been to twice are enough.
 - Anything else: **Search the web**, with the search engine set in Chrome.
-- **Give an agent**: the row below, or Ctrl+Enter from anywhere in the line. It names the plan that gets the words. Words go to a plan only this way, or when there is more than one line of them (Shift+Enter).
+- **Give an agent**: the row below, or Ctrl+Enter from anywhere in the line. It names the plan and starts a full-access task with just your words. With several lines (Shift+Enter) this is the first choice.
 - Below these are open tabs and pages of his history. ↓ and ↑ choose, Escape empties the line.
 
 ## The lists
 
-- **Waits for you**: open questions, then what is stuck or failed. A question opens in place and is answered there, under the same rules as in the panel.
+- **Needs you**: open questions, then what is stuck or failed. A question opens in place and is answered there, under the same rules as in the panel.
 - **Finished**: what tasks and other agents ended in the last seven days and he hasn't read. Enter shows the whole result in place and marks it read. It stays until he leaves the page.
 - **Left halfway**: an article read past the first screen, a form with two fields filled in, a video past 20 seconds. Enter goes to the open tab, brings back the closed one, or opens the address at the place where he was.
 - **Projects**: the ones used last. Each opens its tasks.

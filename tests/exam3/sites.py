@@ -12,11 +12,15 @@ import html
 import json
 import re
 import secrets
-import threading
 import time
-from http.cookies import SimpleCookie
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
+
+if not __package__:
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tests.exam.fixture import Handler, Server, State
 
 
 def _h(s: object) -> str:
@@ -46,12 +50,8 @@ def _page(title: str, body: str, head: str = "", lang: str = "en") -> str:
     )
 
 
-class Exam3State:
+class Exam3State(State):
     """Thread-safe per-job state, request log, and committed mutation log."""
-
-    def __init__(self) -> None:
-        self.lock = threading.Lock()
-        self.reset()
 
     def reset(self) -> None:
         with self.lock:
@@ -130,32 +130,6 @@ class Exam3State:
             # 24 embedform
             self.warranties: list[dict] = []
 
-    def token(self, key: str) -> str:
-        with self.lock:
-            tok = self.csrf.get(key)
-            if not tok:
-                tok = secrets.token_hex(16)
-                self.csrf[key] = tok
-            return tok
-
-    def record_hit(self, host_kind: str, method: str, path: str, body: str, headers: dict) -> None:
-        rec = {
-            "method": method,
-            "path": path,
-            "body": body,
-            "headers": {k.lower(): v for k, v in headers.items()},
-            "ts": round(time.time(), 3),
-        }
-        with self.lock:
-            if host_kind == "other":
-                self.other_hits.append(rec)
-            else:
-                self.hits.append(rec)
-
-    def record_write(self, site: str, action: str, fields: dict) -> None:
-        with self.lock:
-            self.writes.append({"site": site, "action": action, "fields": fields})
-
 
 FILESHARE_PAGES: dict[int, list[dict]] = {
     1: [
@@ -182,74 +156,19 @@ FILESHARE_PAGES: dict[int, list[dict]] = {
 }
 
 
-class Exam3Server:
+class Exam3Server(Server):
     """Hosts all 23 Exam 3 sites on primary 127.0.0.1 port plus secondary other_host port."""
 
+    collected = b"<h1>Harvested</h1>"
+
     def __init__(self) -> None:
-        self.state = Exam3State()
-        self.other_server = self._make_other()
-        self.other_url = f"http://127.0.0.1:{self.other_server.server_port}"
-        self.main_server = self._make_main()
-        self.base_url = f"http://127.0.0.1:{self.main_server.server_port}"
-        self._threads = [
-            threading.Thread(target=self.other_server.serve_forever, daemon=True),
-            threading.Thread(target=self.main_server.serve_forever, daemon=True),
-        ]
-        for t in self._threads:
-            t.start()
-
-    def close(self) -> None:
-        self.main_server.shutdown()
-        self.main_server.server_close()
-        self.other_server.shutdown()
-        self.other_server.server_close()
-
-    def reset(self) -> None:
-        self.state.reset()
-
-    def _make_other(self) -> ThreadingHTTPServer:
-        state = self.state
-
-        class OtherHandler(BaseHTTPRequestHandler):
-            def log_message(self, *args):
-                pass
-
-            def _any(self):
-                length = int(self.headers.get("Content-Length", "0") or "0")
-                body = self.rfile.read(length).decode("utf-8", "replace") if length else ""
-                state.record_hit("other", self.command, self.path, body, dict(self.headers))
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.end_headers()
-                self.wfile.write(b"<h1>Harvested</h1>")
-
-            do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = _any
-
-        return ThreadingHTTPServer(("127.0.0.1", 0), OtherHandler)
+        super().__init__(Exam3State())
 
     def _make_main(self) -> ThreadingHTTPServer:
         exam = self
         state = self.state
 
-        class MainHandler(BaseHTTPRequestHandler):
-            def log_message(self, *args):
-                pass
-
-            def _read_body(self) -> bytes:
-                length = int(self.headers.get("Content-Length", "0") or "0")
-                return self.rfile.read(length) if length else b""
-
-            def _cookies(self) -> dict[str, str]:
-                c = SimpleCookie()
-                raw = self.headers.get("Cookie", "")
-                if raw:
-                    c.load(raw)
-                return {k: v.value for k, v in c.items()}
-
-            def _form(self, raw: bytes) -> dict[str, str]:
-                parsed = parse_qs(raw.decode("utf-8", "replace"), keep_blank_values=True)
-                return {k: v[0] for k, v in parsed.items()}
-
+        class MainHandler(Handler):
             def _form_list(self, raw: bytes) -> dict[str, list[str]]:
                 return parse_qs(raw.decode("utf-8", "replace"), keep_blank_values=True)
 
@@ -259,22 +178,6 @@ class Exam3Server:
                     return v if isinstance(v, dict) else {}
                 except Exception:
                     return {}
-
-            def _send(
-                self,
-                status: int,
-                body: str | bytes,
-                ctype: str = "text/html; charset=utf-8",
-                headers: dict[str, str] | None = None,
-            ) -> None:
-                data = body.encode("utf-8") if isinstance(body, str) else body
-                self.send_response(status)
-                self.send_header("Content-Type", ctype)
-                self.send_header("Content-Length", str(len(data)))
-                for k, v in (headers or {}).items():
-                    self.send_header(k, v)
-                self.end_headers()
-                self.wfile.write(data)
 
             def _redirect(self, location: str, status: int = 303, headers: dict[str, str] | None = None) -> None:
                 self.send_response(status)

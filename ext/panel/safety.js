@@ -67,7 +67,7 @@ export function open(root, id, me) {
     touch()
   })
   let typed = 0
-  const seek = h('input', { className: 'own', type: 'search', placeholder: 'Find: a name, a site, a word that was sent', 'aria-label': 'Find in what was sent', oninput: () => {
+  const seek = h('input', { className: 'own', type: 'search', placeholder: 'Find a name, a site or a word', 'aria-label': 'Find in what was sent', oninput: () => {
     const mine = ++typed
     setTimeout(async () => {
       if (mine !== typed) return

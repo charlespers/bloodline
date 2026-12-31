@@ -131,6 +131,8 @@ fn chrome_gets_a_signed_panel_and_only_our_policy() {
     for path in ["usr/share/bloodline/panel", "etc/opt/chrome/policies/managed"] {
         assert_eq!(d.root.join(path).metadata().unwrap().permissions().mode() & 0o777, 0o755, "Chrome can read {path}");
     }
+    let rules = d.root.join("usr/share/bloodline/panel/rules");
+    assert!(rules.join("noise.json").is_file() && !rules.join("make.mjs").exists());
     let policy: Value = serde_json::from_slice(&fs::read(d.root.join("etc/opt/chrome/policies/managed/bloodline.json")).unwrap()).unwrap();
     let list = d.root.join("usr/share/bloodline/updates.xml");
     assert_eq!(policy, json!({ "ExtensionInstallForcelist": [format!("{};file://{}", d.id(), list.display())] }));
@@ -228,7 +230,7 @@ fn doctor_names_what_is_broken_and_repairs_it() {
     assert!(good, "a machine without the panel isn't broken: {said}");
     d.good(&["setup", "--yes"]);
     fs::write(d.root.join("binds"), json!([{ "modmask": 64, "key": "B", "description": "Bloodline" }]).to_string()).unwrap();
-    has!(d.good(&["doctor"]), "ok   answer");
+    has!(d.good(&["doctor"]), "ok   answer", "press Alt+B there.", "press Alt+K there.");
     fs::remove_file(d.config("google-chrome/NativeMessagingHosts/io.bloodline.json")).unwrap();
     fs::remove_file(d.config("hypr/bloodline.lua")).unwrap();
     let (said, good) = d.run(&["doctor"]);
@@ -238,6 +240,32 @@ fn doctor_names_what_is_broken_and_repairs_it() {
     // Two lists of extensions, of which Chrome would read one and say nothing.
     fs::write(d.root.join("etc/opt/chrome/policies/managed/other.json"), r#"{"ExtensionInstallForcelist":["x;y"]}"#).unwrap();
     has!(d.run(&["doctor"]).0, "other.json lists extensions too");
+}
+#[test]
+fn an_update_ends_the_old_program_or_says_that_it_goes_on() {
+    let d = Desk::new();
+    d.good(&["setup", "--yes"]);
+    let old = d.root.join("bin/earlier");
+    let pid = || d.h.status()["pid"].as_u64().unwrap();
+    // The daemon of an earlier program, in whose place this one was put.
+    let earlier = |code: &str| {
+        d.good(&["stop", "--force"]);
+        fs::copy(env!("CARGO_BIN_EXE_bloodline"), &old).unwrap();
+        let mut command = Command::new(&old);
+        command.args(["run", code, "--background"]).env_clear().envs(d.command(&[]).get_envs().filter_map(|(k, v)| Some((k, v?))));
+        assert!(command.output().unwrap().status.success());
+        pid()
+    };
+    let was = earlier("for (;;) await new Promise(done => setTimeout(done, 500))");
+    let says = "still runs, because something is open";
+    has!(d.good(&["setup", "--yes"]), says, "bloodline stop --force");
+    has!(d.run(&["doctor"]).0, says);
+    assert_eq!(pid(), was, "his work goes on");
+    let was = earlier("1");
+    assert!(!d.good(&["setup", "--yes"]).contains(says));
+    d.good(&["ws", "desk.state"]);
+    assert_ne!(pid(), was, "nothing was open, so the new one is there at once");
+    assert!(!d.run(&["doctor"]).0.contains(says));
 }
 #[test]
 fn hyprland_can_read_our_file() {
@@ -1302,4 +1330,111 @@ fn routine_alert_survives_quiet_restart_and_a_failed_delivery() {
         assert!(start.elapsed().as_secs() < 15);
         pause(20)
     }
+}
+
+#[test]
+fn the_copy_before_restore_survives_the_clock_going_back() {
+    let d = Desk::new();
+    d.good(&["ws", "task.new", r#"{"title":"Today"}"#]);
+    let dir = d.h.dir.join("backups");
+    fs::create_dir(&dir).unwrap();
+    for stamp in 4102444800u64..4102444803 {
+        d.good(&["backup", dir.join(format!("{stamp}.bloodline")).to_str().unwrap()]);
+    }
+    d.good(&["ws", "task.new", r#"{"title":"Only here"}"#]);
+    let said = d.good(&["restore", dir.join("4102444802.bloodline").to_str().unwrap()]);
+    let kept = said.split("What was here before is in ").nth(1).unwrap().split(".\n").next().unwrap();
+    assert!(Path::new(kept).is_file(), "{said}");
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 3);
+}
+
+#[test]
+fn the_oldest_of_three_backups_can_still_be_restored() {
+    let d = Desk::new();
+    d.good(&["ws", "task.new", r#"{"title":"Before"}"#]);
+    let dir = d.h.dir.join("backups");
+    fs::create_dir(&dir).unwrap();
+    for stamp in 1..=3 {
+        d.good(&["backup", dir.join(format!("{stamp}.bloodline")).to_str().unwrap()]);
+    }
+    d.good(&["ws", "task.new", r#"{"title":"After"}"#]);
+    d.good(&["restore", dir.join("1.bloodline").to_str().unwrap()]);
+    assert!(!d.good(&["ws", "task.list"]).contains("After"));
+}
+
+#[test]
+fn the_version_without_login_tables_gets_a_rollback_copy() {
+    let d = Desk::new();
+    d.good(&["ws", "task.new", r#"{"title":"Kept"}"#]);
+    d.good(&["stop"]);
+    let db = rusqlite::Connection::open(d.h.dir.join("workspace.db")).unwrap();
+    db.execute_batch(
+        "DELETE FROM migration WHERE module='logins';
+         DROP TRIGGER login_moved; DROP TRIGGER login_block;
+         DROP TABLE login_last; DROP TABLE login_choice; DROP TABLE login_move; DROP TABLE key_attempt;",
+    )
+    .unwrap();
+    drop(db);
+    d.good(&["ws", "task.list"]);
+    let copy = fs::read_dir(d.h.dir.join("backups")).unwrap().next().unwrap().unwrap().path();
+    let db = rusqlite::Connection::open(copy).unwrap();
+    assert_eq!(db.query_row("SELECT title FROM task", [], |r| r.get::<_, String>(0)).unwrap(), "Kept");
+    assert_eq!(db.query_row("SELECT count(*) FROM migration WHERE module='logins'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+}
+
+#[test]
+fn a_backup_does_not_silently_leave_out_broken_settings() {
+    let d = Desk::new();
+    d.good(&["ws", "task.list"]);
+    d.good(&["stop"]);
+    fs::write(d.h.dir.join("config.json"), r#"{"access":"rea"#).unwrap();
+    let file = d.root.join("incomplete");
+    assert!(!d.run(&["backup", file.to_str().unwrap()]).1);
+    assert!(!file.exists());
+}
+
+#[test]
+fn a_new_backup_does_not_export_pictures_from_a_replaced_workspace() {
+    let d = Desk::new();
+    d.good(&["ws", "task.list"]);
+    let empty = d.root.join("empty");
+    d.good(&["backup", empty.to_str().unwrap()]);
+    d.good(&["ws", "blob.put", r#"{"data":"T3JwaGFuQ2FuYXJ5","last":true}"#]);
+    d.good(&["restore", empty.to_str().unwrap()]);
+    let saved = d.root.join("saved");
+    d.good(&["backup", saved.to_str().unwrap()]);
+    assert!(!fs::read(saved).unwrap().windows(12).any(|s| s == b"OrphanCanary"));
+}
+
+#[test]
+fn a_restore_blocked_by_a_directory_leaves_his_current_notes_alone() {
+    let d = Desk::new();
+    d.good(&["ws", "task.list"]);
+    let note = d.h.dir.join("memory/first.md");
+    let skill = d.h.dir.join("skills/last");
+    fs::create_dir_all(note.parent().unwrap()).unwrap();
+    fs::create_dir_all(skill.parent().unwrap()).unwrap();
+    fs::write(&note, "old").unwrap();
+    fs::write(&skill, "skill").unwrap();
+    let saved = d.root.join("saved");
+    d.good(&["backup", saved.to_str().unwrap()]);
+    fs::write(&note, "current").unwrap();
+    fs::remove_file(&skill).unwrap();
+    fs::create_dir(skill).unwrap();
+    assert!(!d.run(&["restore", saved.to_str().unwrap()]).1);
+    assert_eq!(fs::read_to_string(note).unwrap(), "current");
+    assert!(!d.h.dir.join("workspace.next").exists());
+}
+
+#[test]
+fn a_backup_can_restore_a_missing_picture() {
+    let d = Desk::new();
+    let part = d.good(&["ws", "blob.put", r#"{"data":"aGk=","last":true}"#]);
+    let id = serde_json::from_str::<Value>(&part).unwrap()["id"].as_str().unwrap().to_owned();
+    let saved = d.root.join("saved");
+    d.good(&["backup", saved.to_str().unwrap()]);
+    let picture = d.h.dir.join("blobs").join(id);
+    fs::remove_file(&picture).unwrap();
+    d.good(&["restore", saved.to_str().unwrap()]);
+    assert_eq!(fs::read(picture).unwrap(), b"hi");
 }

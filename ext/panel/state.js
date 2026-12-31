@@ -233,11 +233,13 @@ export const asksOf = id => open().filter(a => a.task === id)
 /** What ended because he wanted it to, in words. Nothing went wrong then, and nothing waits for him. */
 export const closed = t => (t.state === 'stopped' && t.line === 'Stopped' ? 'You stopped it' : /^(failed|stopped)$/.test(t.state) && /you said no/i.test(t.line) ? `You said no${/sent: \d/i.test(t.line) ? `. ${t.line.match(/sent: (\d+)/i)[1]} went out before that` : ', and nothing was sent'}` : '')
 export const broke = t => /^(failed|stopped)$/.test(t.state) && !closed(t)
+/** Held up by a plan's limit, and sent again when that ends. */
+export const rests = t => t.state === 'idle' && /^Goes on by itself/.test(t.line)
 /** Where a task belongs in the list: "need", "work" or "past". */
 export function place(t, waiting) {
   if (waiting.has(t.id) || t.state === 'asking' || t.state === 'stuck') return 'need'
   if (broke(t) && t.changed > t.seen) return 'need'
-  return t.state === 'working' || t.state === 'queued' ? 'work' : 'past'
+  return t.state === 'working' || t.state === 'queued' || rests(t) ? 'work' : 'past'
 }
 /** Those that wait first, then those at work, then the newest. */
 function needy(tasks) {

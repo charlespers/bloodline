@@ -211,13 +211,14 @@ function desk(state) {
   if (state.pages) follow(state.pages, call).catch(() => {})
 }
 watch('tasks', 'asks', 'tabs', 'desk')
-onState(async ({ on }) => {
+onState(({ on }) => {
   if (!on) return
   call('desk.state').then(desk, () => {})
-  await begun
-  const known = Object.keys(kept)
-  const [open, all, ...tasks] = await Promise.all([call('ask.list').catch(() => []), call('task.list').catch(() => []), ...known.map(id => call('task.get', { id, limit: 1 }).then(got => got.task, () => null))])
-  turn(async () => {
+  // In its turn: what changes while these are on their way is newer than they are, and is heard after them.
+  begun.then(() => turn(async () => {
+    const known = Object.keys(kept)
+    // Only what the daemon itself doesn't know is gone. If it went away meanwhile, all of this is asked again.
+    const [open, all, ...tasks] = await Promise.all([call('ask.list'), call('task.list'), ...known.map(id => call('task.get', { id, limit: 1 }).then(got => got.task, e => (e.code === 'missing' ? null : Promise.reject(e))))])
     asks.clear()
     for (const a of open) if (a.task) asks.set(a.task, new Set([...(asks.get(a.task) || []), a.id]))
     busy.clear()
@@ -228,7 +229,7 @@ onState(async ({ on }) => {
     if (clean) await erase(() => true)
     clean = false
     need()
-  })
+  }))
 })
 async function hear(t) {
   over(t.state) ? busy.delete(t.id) : busy.add(t.id)

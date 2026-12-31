@@ -34,7 +34,9 @@ pub fn told(ws: &Arc<Workspace>) -> String {
         ));
     }
     if let Some(sites) = all("password.list", &host) {
-        text.push_str(&format!(" Saved passwords, typed unseen with passwords() and fillSecret() on the sign-in page: {sites}."));
+        text.push_str(&format!(
+            " Saved sign-ins: passwords() lists users; fillSecret(locator,name) submits a simple sign-in form: {sites}."
+        ));
     }
     text.push_str(" For a site with neither, signIn('name', url) in run lets the user sign in once. Sending, paying, deleting and changing go through approve(locator, reason) in run, which asks the user.");
     text

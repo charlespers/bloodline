@@ -2,34 +2,17 @@
 //! What Chrome does with them is in margin.mjs.
 #[macro_use]
 mod common;
+#[path = "common/front.rs"]
+mod front;
 use common::Home;
+use front::Front;
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-struct Front(BufReader<UnixStream>, u64);
 impl Front {
-    fn new(h: &Home) -> Front {
-        h.run("start", "1");
-        let link = UnixStream::connect(h.dir.join("bloodline.front")).unwrap();
-        link.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
-        Front(BufReader::new(link), 0)
-    }
-    fn ask(&mut self, op: &str, arg: Value) -> Value {
-        self.1 += 1;
-        writeln!(self.0.get_mut(), "{}", json!({"id":self.1,"op":op,"arg":arg})).unwrap();
-        let mut line = String::new();
-        self.0.read_line(&mut line).unwrap();
-        serde_json::from_str(&line).unwrap()
-    }
-    fn ok(&mut self, op: &str, arg: Value) -> Value {
-        let mut got = self.ask(op, arg);
-        assert!(got.get("error").is_none(), "{op}: {got}");
-        got["ok"].take()
-    }
     fn put(&mut self, id: &str, at: f64, quote: &str, note: &str) -> Value {
         self.ok("margin.put", json!({"id":id,"url":"https://a.example/post?p=1","title":"On: walls / [and] roofs","quote":quote,"before":"x","after":"y","at":at,"note":note}))
     }

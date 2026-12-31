@@ -555,6 +555,7 @@ struct Page {
     read_only: bool,
     /// Errors that it showed from the start.
     wrong: Value,
+    rejection: Value,
 }
 
 impl Web {
@@ -665,19 +666,20 @@ impl Scope {
         // A reviewed diagnostic report is itself the input, not a request
         // to open any of the addresses that the report happens to contain.
         let read_error = web.read_error.as_ref().filter(|_| !diagnosis || said.trim().is_empty());
+        let incomplete = |why: &str| if web.sent > 0 { format!("Earlier requests sent: {}. {why}", web.sent) } else { why.into() };
         if let Some(why) = web.failure.as_ref().or(read_error) {
-            return Err(if web.sent > 0 { format!("Earlier requests sent: {}. {why}", web.sent) } else { why.clone() }.into());
+            return Err(incomplete(why).into());
         }
         let instructions = text.split("\n<untrusted_data ").next().unwrap_or_default().trim();
         // A missing attempt is not a successful write. This is a conservative
         // wording check on the user's request only; it never grants an action.
         static ACTION: LazyLock<regex::Regex> = LazyLock::new(|| {
-            regex::Regex::new(r"(?i)(?:^|[.!?;,:] +|\b(?:please|you|and|then|to) +)(send|submit|post|publish|reply|delete|pay|buy|cancel|book|order|upload|download|export)\b").unwrap()
+            regex::Regex::new(r"(?im)(?:^|[.!?;,:] +|\b(?:please|you|and|then|to) +)(send|submit|post|publish|reply|delete|pay|buy|cancel|book|order|upload|download|export)\b").unwrap()
         });
         // Less certain words. They count when it worked on a page and nothing went out.
         static CHANGE: LazyLock<regex::Regex> = LazyLock::new(|| {
             regex::Regex::new(concat!(
-                r"(?i)(?:^|[.!?;,:] +|\b(?:please|you|and|then|bitte|und|dann) +)",
+                r"(?im)(?:^|[.!?;,:] +|\b(?:please|you|and|then|bitte|und|dann) +)",
                 r"(?:revoke|suspend|change|update|set|create|add|put|remove|save|register|subscribe|unsubscribe|reserve|move|assign|approve|invite|rename|enable|disable|turn|switch|finish|complete|fill|vote|sign up|check in",
                 r"|buche?|schicke?|sende|lösche?|kündige?|bestelle?|kaufe?|bezahle?|änder[en]?|ändere|trage?|stelle?|speicher[en]?|storniere?|reserviere?|fülle?|rellena|completa|envía|reserva|compra|cambia|remplis|envoie|réserve|achète|change[sz]?)\b([^.!?;\n]*)"
             ))
@@ -700,7 +702,11 @@ impl Scope {
             regex::Regex::new(r"(?i)\b(?:how|what|when|where|which|who|whether|costs?|possible|able)\b[^.!?;\n]*\bto +$").unwrap()
         });
         let asked = |m: &regex::Captures| ASKED.is_match(&instructions[..m.get(1).unwrap().start()]);
-        let left_open = web.calls > 0 && CONDITION.is_match(instructions);
+        let left_open = web.calls > 0
+            && CONDITION.is_match(instructions)
+            && !instructions.lines().any(|line| (ACTION.is_match(line) || CHANGE.is_match(line)) && !CONDITION.is_match(line));
+        let not_sent =
+            || if left_open { Ok("Nothing was sent. Read why") } else { Err("Not sent: no confirmed request. Check the page.".into()) };
         if web.calls > 0 || text.contains("://") {
             // "Send nothing" asks for no sending.
             let none = |m: &regex::Captures| instructions[m.get(1).unwrap().end()..].to_lowercase().starts_with(" nothing");
@@ -713,10 +719,7 @@ impl Scope {
                     if web.uploaded {
                         return Err("File uploaded. No confirmed submission.".into());
                     }
-                    if left_open {
-                        return Ok("Nothing was sent. Read why");
-                    }
-                    return Err("Not sent: no confirmed request. Check the page.".into());
+                    return not_sent();
                 }
             }
             // He may want it only filled in, and see to the rest himself.
@@ -728,21 +731,12 @@ impl Scope {
                 .unwrap()
             });
             let kept = KEPT.is_match(instructions);
-            if web.unsent && web.sent == 0 && (kept || !left_open) {
-                return if kept { Ok("Filled in, not sent") } else { Err("Filled in, but not sent. Check the page.".into()) };
+            if web.unsent && (kept || !left_open) {
+                return if kept { Ok("Filled in, not sent") } else { Err(incomplete("Filled in, but not sent. Check the page.").into()) };
             }
-            if web.pressed
-                && !kept
-                && web.sent == 0
-                && !web.uploaded
-                && !web.download
-                && CHANGE.captures_iter(instructions).any(|c| !SHOWN.is_match(&c[1]))
-            {
-                return if left_open {
-                    Ok("Nothing was sent. Read why")
-                } else {
-                    Err("Not sent: no confirmed request. Check the page.".into())
-                };
+            let change = || CHANGE.captures_iter(instructions).any(|c| !SHOWN.is_match(&c[1]));
+            if web.pressed && !kept && web.sent == 0 && !web.uploaded && !web.download && change() {
+                return not_sent();
             }
         }
         if web.sent > 0 {
@@ -763,7 +757,7 @@ impl Scope {
     }
     pub fn unconfirmed(&self) -> bool {
         let web = self.web.lock().unwrap();
-        web.calls > 0 && (web.sent == 0 || web.failure.is_some() || web.read_error.is_some())
+        web.calls > 0 && (web.sent == 0 || web.unsent || web.failure.is_some() || web.read_error.is_some())
     }
     fn permission(&self, ws: &Workspace, url: &url::Url, legacy: bool) -> Result<(Named, bool)> {
         let access = self.access(ws);
@@ -959,8 +953,9 @@ impl Scope {
         if place["pdf"] == true {
             return self.linked_pdfs(ws, key, at, String::new(), false);
         }
+        let mut answer = mark(at, text);
         if place["empty"] == true {
-            return Err(Fault::new("refused", "The page showed no content. Open it in Chrome and attach the tab for reading."));
+            return Err(format!("The page showed no content. Open it in Chrome and attach the tab for reading. {answer}").into());
         }
         *current = Some(Page {
             address: at.into(),
@@ -968,8 +963,8 @@ impl Scope {
             signed_in: account.is_some(),
             read_only,
             wrong: place["wrong"].clone(),
+            rejection: place["rejected"].clone(),
         });
-        let mut answer = mark(at, text);
         if place["video"] == true
             && let Some((line, captions)) = super::super::reel::of(&daemon, &self.browser)
         {
@@ -984,7 +979,7 @@ impl Scope {
                 ))
             }
         }
-        if named.exact && account.is_none() && !read_only && pdf::wanted(&words) {
+        if named.exact && account.is_none() && !read_only && pdf::wanted(&words, &u) {
             return self.linked_pdfs(ws, key, at, answer, !named.attached || at != address);
         }
         Ok(answer.into())
@@ -1084,8 +1079,10 @@ impl Scope {
             let all = input["steps"].as_array().into_iter().flatten().filter(|s| s["action"] != "look");
             all.filter(|s| (s["action"] == "scroll" && s["value"] != "up") == scroll).count()
         };
+        let acting = send || input["steps"].as_array().is_some_and(|s| s.iter().any(|a| a["action"] != "look" && a["action"] != "scroll"));
         let scrolls = {
             let mut web = self.web.lock().unwrap();
+            web.pressed |= acting;
             let free = count(true).min(SCROLLS - web.scrolls);
             web.scrolls += free;
             free
@@ -1098,8 +1095,6 @@ impl Scope {
                 "A saved sign-in can keep drafts. Give the exact value and page in the message or finish in Chrome.",
             ));
         }
-        // A disabled or missing submit may be the first indication of an expired login.
-        self.web.lock().unwrap().pressed = true;
         let marker = paths::random();
         let code = format!(
             "const expected={}, marker={}, seal={}, open={}, scrolls={}, plan=JSON.parse({});\n{STEPS}\n{READY}\n{SNAP}",
@@ -1132,13 +1127,12 @@ impl Scope {
         if let Some(why) = self.tape.forbidden() {
             return Err(Fault::new("refused", why));
         }
-        let (mut landed, mut send, mut wrong, mut off) = (false, send, vec![], result.failed);
+        let (mut landed, mut send, mut wrong, mut off, mut rejected) = (false, send, vec![], result.failed, false);
         let outline = if !result.failed && !input["download"].is_string() {
             let (place, text) = location(&result.text, &marker)?;
             send &= place["led"] != true;
             off = place["off"] == true;
-            let done = |s: &Value| s["action"] != "look" && s["action"] != "scroll";
-            if input["steps"].as_array().is_some_and(|s| s.iter().any(done)) || input.get("button").is_some() {
+            if acting {
                 self.web.lock().unwrap().unsent = place["unsent"] == true;
             }
             if id.is_none() && place["next"].is_string() {
@@ -1149,14 +1143,9 @@ impl Scope {
             if let Some(at) = place["at"].as_str().filter(|a| crate::session::origin(a) == crate::session::origin(address)) {
                 let hop = &place["redirect"];
                 let old = |e: &&Value| current.wrong.as_array().is_some_and(|was| was.contains(e));
-                wrong = place["wrong"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|e| !old(e))
-                    .filter_map(Value::as_str)
-                    .map(String::from)
-                    .collect();
+                let errors = place["wrong"].as_array().into_iter().flatten();
+                wrong = errors.filter(|e| !old(e)).filter_map(Value::as_str).map(String::from).collect();
+                rejected = place["rejected"].is_string() && place["rejected"] != current.rejection;
                 // Chrome records only a Document GET on the released loader.
                 landed = place["status"].as_u64().is_some_and(|s| (200..300).contains(&s))
                     && place["login"] == false
@@ -1289,6 +1278,10 @@ impl Scope {
             if state.as_deref() == Some("pending") && start.elapsed() < Duration::from_secs(61) && !self.over() {
                 thread::sleep((start.elapsed() + Duration::from_millis(5)).min(Duration::from_secs(1)));
                 continue;
+            }
+            if rejected && state.as_deref() == Some("sent") && wrong.is_empty() {
+                let why = self.refused("No confirmation. The site showed an error. Do not retry.");
+                return Err(format!("{} {outline}", why.message).into());
             }
             let mut web = self.web.lock().unwrap();
             let refused = state.as_deref() == Some("failed") && matches!(status, Some(400 | 422)) && !result.failed;
@@ -1476,7 +1469,8 @@ fn location<'a>(result: &'a str, marker: &str) -> Result<(Value, &'a str)> {
 const READY: &str = r#"
 const empty=await page._callOn(await page._world("document",false),function(){
     const content=()=>!/^(loading[. …]*)?$/i.test(document.body?.innerText.trim()||'') ||
-        bl.find([{css:'input,button,textarea,select,iframe,canvas,[contenteditable]'}]).some(bl.visible);
+        bl.find([{css:'*'}]).some(e=>(e.matches('input,button,textarea,select,iframe,canvas,[contenteditable]') ||
+            e.getRootNode().host && e.innerText?.trim()) && bl.visible(e));
     const ready=()=>content() && !document.querySelector('[aria-busy=true]');
     if(ready())return false;
     return new Promise(done=>{
@@ -1491,8 +1485,9 @@ const empty=await page._callOn(await page._world("document",false),function(){
 const SNAP: &str = r#"
 const next=await page._task('check');
 if(next)return marker+JSON.stringify({next});
-const [at,status,login]=await page._world(`[location.href,performance.getEntriesByType('navigation')[0]?.responseStatus,
-    !!document.querySelector('input[type=password]') || /^(login|sign-in|signin|sso)$/i.test(location.pathname.split('/')[1])]`);
+const [at,status,login,rejected]=await page._world(`[location.href,performance.getEntriesByType('navigation')[0]?.responseStatus,
+    !!document.querySelector('input[type=password]') || /^(login|sign-in|signin|sso)$/i.test(location.pathname.split('/')[1]),
+    /^(?:(?:could not|failed to|unable to) (?:save|submit|send|process|update)|session expired|(?:gateway|request) timed out)\\b/i.exec(document.body?.innerText.trim())?.[0]]`);
 // Don't automatically open embedded origins or expose widget query strings.
 const frames=!publicRead?[]:await page._world(`Array.from(document.querySelectorAll('iframe[src]'))
     .filter(bl.visible).map(f=>f.src).filter(u=>/^https?:/.test(u)&&!/[?#@]/.test(u)&&u.length<512).slice(0,4)`);
@@ -1523,6 +1518,6 @@ const unsent=!publicRead && !last.length && entered.length>0 && entered.at(-1)==
     },[entered.at(-1).value,entered.length>1]);
 const redirect=publicRead?null:JSON.parse(await page._task('redirect'));
 const loader=redirect?(await page._cdp('Page.getFrameTree')).frameTree.frame.loaderId:null;
-return marker+JSON.stringify({video:await page._world("!!document.querySelector('video,meta[property=\"og:type\"][content^=video]')"),at,status,login,empty,led,unsent,redirect,loader,wrong:await page._world('bl.wrong()')})+'\n'+(frames.length?'Embedded pages (separate read): '+frames.join(' ')+'\n':'')+await snap({full:true})+
+return marker+JSON.stringify({video:await page._world("!!document.querySelector('video,meta[property=\"og:type\"][content^=video]')"),at,status,login,rejected,empty,led,unsent,redirect,loader,wrong:await page._world('bl.wrong()')})+'\n'+(frames.length?'Embedded pages (separate read): '+frames.join(' ')+'\n':'')+await snap({full:true})+
     (loose.length?'\nText that can be clicked (use click with the exact text): '+loose.join(', '):'');
 "#;

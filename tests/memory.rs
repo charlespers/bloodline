@@ -1,38 +1,11 @@
 #[macro_use]
 mod common;
+#[path = "common/front.rs"]
+mod front;
 use common::Home;
-use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
+use front::Front;
+use serde_json::json;
 use std::time::Duration;
-
-struct Front(BufReader<UnixStream>, u64);
-impl Front {
-    fn new(h: &Home) -> Front {
-        h.run("start", "1");
-        let link = UnixStream::connect(h.dir.join("bloodline.front")).unwrap();
-        link.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
-        Front(BufReader::new(link), 0)
-    }
-    fn ask(&mut self, op: &str, arg: Value) -> Value {
-        self.1 += 1;
-        let id = self.1;
-        self.0.get_mut().write_all((json!({ "id": id, "op": op, "arg": arg }).to_string() + "\n").as_bytes()).unwrap();
-        loop {
-            let mut line = String::new();
-            self.0.read_line(&mut line).unwrap();
-            let got: Value = serde_json::from_str(&line).unwrap();
-            if got["id"] == id {
-                return got;
-            }
-        }
-    }
-    fn ok(&mut self, op: &str, arg: Value) -> Value {
-        let mut got = self.ask(op, arg);
-        assert!(got.get("error").is_none(), "{op}: {got}");
-        got["ok"].take()
-    }
-}
 
 #[test]
 fn mem02_privacy_boundary_blocks_sensitive_and_scrubs_secrets() {

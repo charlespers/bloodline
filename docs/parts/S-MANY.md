@@ -1,8 +1,8 @@
 # Browser turns
 
-In the panel, press **Ctrl+K**, type **Where agents work** and press Enter.
-A thread can say **Queued for a browser turn** even before its first page.
-The list refreshes while you watch. You can also paste a job number into Find.
+In the panel, press **Ctrl+K**, paste the job number and press Enter.
+The job can say **Queued for a browser turn** before its first page.
+The view refreshes while you watch. **Agents at work** shows open pages, not every queued job.
 On the command line, use `bloodline job list --all`, then `bloodline job wait ID`
 or `bloodline job cancel ID`. Cancelling a queued job stops it before it opens a page.
 

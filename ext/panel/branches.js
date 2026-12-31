@@ -42,7 +42,7 @@ export function open(root) {
   const path = h('input', { value: '/', 'aria-label': 'Page path', placeholder: '/orders', autocomplete: 'off' })
   const compare = h('button', { className: 'btn go', disabled: true }, 'Compare')
   const note = h('p', { className: 'now', role: 'status' }, 'Looking for local servers…')
-  const refresh = h('button', { onclick: load, className: 'now' }, 'Find servers again')
+  const refresh = h('button', { onclick: load, className: 'now' }, 'Look again')
   const grid = h('div'), same = h('div'), summary = h('summary')
   const folded = h('details', { hidden: true }, summary, same)
   const form = h('form', { onsubmit: e => { e.preventDefault(); start() } }, servers, path, compare)
@@ -58,7 +58,7 @@ export function open(root) {
       form.hidden = !ports.length
       servers.replaceChildren(...ports.map(p => h('option', { value: p.pid + ':' + p.port }, line(p.branch || p.folder) + ' · ' + p.port + ' · ' + line(p.folder.split('/').at(-1)))))
       compare.disabled = !ports.length
-      note.textContent = ports.length ? 'Use a read-only path. Each server gets a fresh browser visit, without your sign-in.' : 'Start an HTTP server in a Git worktree.'
+      note.textContent = ports.length ? 'Use a read-only path. Each server gets a fresh browser visit, without your sign-in.' : 'No server is running. Start one in a Git worktree, then look again.'
     } catch (e) { note.textContent = line(e.message) }
   }
   load()

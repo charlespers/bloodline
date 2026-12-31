@@ -50,7 +50,7 @@ export function open(root) {
     try {
       pages = await number()
       tab = await looked()
-      if (!web(tab) || tab.incognito || tab.discarded || tab.frozen || tab.pendingUrl) throw Error('Open the side panel beside a loaded web page.')
+      if (!web(tab) || tab.incognito || tab.discarded || tab.frozen || tab.pendingUrl) throw Error('Open a web page beside this panel first.')
       site = new URL(tab.url).origin
       await allowed()
       if (mine !== generation) return

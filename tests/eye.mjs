@@ -298,7 +298,8 @@ test('no notification, nothing is lost when the power goes, and one asked for in
   assert.deepEqual(panel.errors, [])
 })
 test('what says something else at every look is told of at once, and a clock can’t be watched', async (d, c, site) => {
-  site.pages['/live'] = () => `<title>Live</title><h1>Live</h1><p>World population <b>${8e9 + Math.floor(Math.random() * 1e6)}</b></p><p><i>5 minutes ago</i></p>`
+  let population = 8e9
+  site.pages['/live'] = () => `<title>Live</title><h1>Live</h1><p>World population <b>${population++}</b></p><p><i>5 minutes ago</i></p>`
   const e = await add(d, c, site, '/live', 'b')
   assert.match(e.said, /something else at every look/)
   const p = await c.tab(site.url + '/live')

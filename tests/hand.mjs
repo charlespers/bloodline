@@ -165,7 +165,8 @@ test('4 what he marked goes alone, and a page that gives nothing says so', async
   await tab.run('getSelection().selectAllChildren(s)')
   await p.key('Alt+Shift+h')
   await has(p,'What you selected','dialog .goes')
-  assert(!(await p.all('dialog pre')).includes('420'))
+  const shown = await p.all('dialog pre')
+  assert(shown.includes('Now 289.00 EUR') && !shown.includes('Was 420.00 EUR'), shown)
   assert.match(await p.text('dialog'), /It is idle and starts at once/)
   await push(p,'All text of the page','dialog')
   assert((await p.all('dialog pre')).includes('Was 420.00 EUR'))
@@ -253,7 +254,7 @@ test('2a one runs in a terminal and nothing shows it: said once, with the button
     assert(!(await later.text('#list')).includes('runs in a terminal'))
     const setup = await c.open('task.html?screen=setup',[380,740])
     await has(setup,'Not shown here')
-    await has(setup,'Two more things aren’t set up yet, with one press each.')
+    await has(setup,'2 more aren’t set up yet.')
     await setup.click('[data-row=signins] summary')
     await has(setup,'Make the key','[data-row=signins]')
     await setup.click('[data-row=terminals] summary')
@@ -341,6 +342,11 @@ const isolated = (p,func) => p.run(`(async () => {
   return r.result
 })()`)
 const action = (p, action) => p.run(`chrome.tabs.query({title:'Fixture'}).then(([tab]) => chrome.runtime.sendMessage({type:'page.action',tabId:tab.id,action:'${action}'}))`)
+
+test('a page without a table is told so, not where to point', async (d,c) => {
+  const {p} = await panel(c, await site('<!doctype html><title>Fixture</title><p>Only words.'))
+  assert.deepEqual(await action(p,'tables-hover'),{ok:false,error:'There is no table on this page.'})
+}, {bins})
 
 test('16 all dates unambiguous in English even if the translator skips one', async (d,c) => {
   const {p,tab} = await panel(c, await site(portal))

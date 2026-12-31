@@ -28,13 +28,13 @@ context to a task, follow work and review questions without leaving the browser.
 | `history` | Find previously visited addresses and remove extension pages from browser history when forgetting. |
 | `nativeMessaging` | Connect to the separately installed local program for tasks, context, questions and actions. |
 | `scripting` | Run packaged readers, selection and form tools and insert styles into chosen pages and frames. |
+| `search` | Send the words entered on the Bloodline home page to the browser’s search engine when you choose Search the web. |
 | `sessions` | Find recently closed tabs and reopen a closed tab or window. |
 | `sidePanel` | Keep the task and its questions beside the current page. |
 | `storage` | Keep the profile ID, preferences, drafts, retries and cached workspace views across disconnects. |
 | `tabGroups` | Name, colour and collapse the tabs for a task. |
 | `tabs` | Read tab addresses and titles for search, grouping and attachments. |
 | `<all_urls>` | Tasks can span sites, frames and background tabs. Content scripts handle selection and shortcuts, readers extract text, and capture can take pictures. Optional visit memory reads pages after five seconds. |
-| `activeTab` | Present in development and policy builds. Omitted from the store ZIP because all-sites access already covers normal web captures. |
 
 Remote code: no downloaded extension scripts. The native program runs separate
 tools. Page and model replies are data, not code loaded into the extension.

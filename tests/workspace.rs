@@ -103,3 +103,15 @@ fn chrome_reaches_it_through_the_native_host() {
     drop(to);
     assert!(host.wait().unwrap().success());
 }
+
+#[test]
+fn a_picture_with_a_missing_piece_is_not_complete() {
+    let h = Home::new(json!({}));
+    let mut a = Front::new(&h);
+    let id = a.ok("blob.put", json!({"data":"YWI="}))["id"].clone();
+    assert!(a.ask("blob.put", json!({"id":id,"data":"Y2Q=","at":5,"last":true})).get("error").is_some());
+    a.ok("blob.put", json!({"id":id,"data":"Y2Q=","at":2,"last":true}));
+    assert_eq!(a.ok("blob.get", json!({"id":id}))["data"], "YWJjZA==");
+    std::fs::write(h.dir.join("blobs").join(id.as_str().unwrap()), b"ab").unwrap();
+    assert!(a.ask("blob.get", json!({"id":id})).get("error").is_some());
+}

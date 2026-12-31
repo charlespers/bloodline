@@ -13,15 +13,16 @@ const BEHIND: usize = 2000;
 /// The way back to one front end. Sending never waits.
 pub struct Line {
     queue: SyncSender<Arc<String>>,
-    link: UnixStream,
+    pub(super) link: Arc<UnixStream>,
 }
 impl Line {
-    pub fn new(mut link: UnixStream) -> Arc<Line> {
+    pub fn new(link: UnixStream) -> Arc<Line> {
         let (queue, lines) = sync_channel::<Arc<String>>(BEHIND);
-        let own = link.try_clone().expect("a socket can be cloned");
+        let own = Arc::new(link);
+        let link = own.clone();
         thread::spawn(move || {
             for line in lines {
-                if link.write_all(line.as_bytes()).is_err() {
+                if link.as_ref().write_all(line.as_bytes()).is_err() {
                     break;
                 }
             }

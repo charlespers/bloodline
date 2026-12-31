@@ -2,7 +2,6 @@
 //! block the reader shared by every Codex conversation.
 use super::*;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::time::{Duration, Instant};
@@ -44,20 +43,11 @@ impl Wire {
         // Use the long-lived pipe writer, not a task worker (Codex is
         // shared and Claude can stay warm after a turn). Its launcher
         // needs a catchable signal to pass on to the underlying CLI.
-        #[cfg(target_os = "linux")]
-        unsafe {
-            let parent = libc::getpid();
-            c.pre_exec(move || {
-                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 || libc::getppid() != parent {
-                    return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
-                }
-                Ok(())
-            });
-        }
+        crate::paths::tied(&mut c, libc::SIGTERM);
         let (out, requests) = mpsc::sync_channel::<Value>(64);
         let (ready, opened) = mpsc::sync_channel(0);
         thread::spawn(move || {
-            let Ok(mut child) = c.process_group(0).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else {
+            let Ok(mut child) = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else {
                 return;
             };
             let mut input = child.stdin.take().unwrap();

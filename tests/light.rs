@@ -216,3 +216,17 @@ fn forgetting_or_blocking_a_site_discards_continuations() {
     }
     has!(read("1"), "Edition 3");
 }
+
+#[test]
+fn unsupported_actions_point_to_chrome_before_asking_for_permission() {
+    if !installed() {
+        return;
+    }
+    let h = Home::new(json!({"ask":["sh","-c",r#"touch "$BLOODLINE_HOME/asked"; echo yes"#]}));
+    has!(h.cli("a", &["session", "--engine", "lightpanda"]), "read-only");
+    let file = h.run("a", "await open('SITE/links'); return approve('a','Download',{download:true})");
+    has!(file, "session", "chrome");
+    assert!(!h.dir.join("asked").exists());
+    assert_eq!(h.seen("GET /slow"), 0);
+    has!(h.run("a", "await open('SITE/frame'); return snap({frame:'iframe',selector:'h1'})"), "Chrome");
+}

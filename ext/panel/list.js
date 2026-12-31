@@ -3,7 +3,7 @@ import { $, ago, h, keyed, line, steady } from './dom.js'
 import { page } from './commands.js'
 import { coming, needy, news } from './due.js'
 import { asking, check, look, none, offers } from './plans.js'
-import { S, broke, closed, open, place, threadOf, touch, who } from './state.js'
+import { S, broke, closed, open, place, rests, threadOf, touch, who } from './state.js'
 import { rows as eyes, watched } from './eyes.js'
 import { headline } from './facts.js'
 import { unseen } from './terminals.js'
@@ -74,9 +74,10 @@ const newest = (a, b) => b.changed - a.changed
 const taskRow = open => steady(
   t => [t.state, t.title, t.line, t.changed, ago(t.changed), t.seen >= t.changed, t.ask, t.app, S.now === t.id].join('\n'),
   t => {
-    const fresh = /^(done|idle)$/.test(t.state) && t.changed > t.seen
+    const over = /^(done|idle)$/.test(t.state) && !rests(t)
+    const fresh = over && t.changed > t.seen
     // One that is done and that he has read needs no second line. It is there to go back to.
-    const small = /^(done|idle)$/.test(t.state) && !fresh && !t.outside ? '' : [t.app, closed(t) || line(t.line)].filter(Boolean).join(': ')
+    const small = over && !fresh && !t.outside ? '' : [t.app, closed(t) || line(t.line)].filter(Boolean).join(': ')
     return row({
       tag: 'a', href: t.far ? (t.ask ? `task.html?deck=${t.ask}` : `task.html?screen=far&of=${t.id}`) : t.eye ? `task.html?screen=eye&of=${t.eye}` : t.routine ? `task.html?screen=routines&of=${t.news || t.id}` : t.loose || (t.outside && t.ask) ? `task.html?deck=${t.ask}` : t.outside ? `task.html?screen=agent&of=${encodeURIComponent(t.id)}` : `task.html?id=${t.id}`, className: fresh ? 'new' : '', 'data-id': t.id,
       'aria-current': S.now === t.id ? 'true' : null, sign: mark(t.state, fresh, !!closed(t)), title: line(t.title), right: ago(t.changed), small,

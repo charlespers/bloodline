@@ -67,8 +67,7 @@ fn direct_download() {
                     if line.contains("Firefox/") {
                         "<h1>Firefox</h1><a href=/file>Save</a><p style='visibility:hidden'>Hidden</p>"
                     } else {
-                        // A plain fetch isn't enough for this one, so `read` needs the thread's browser.
-                        "<div id=root></div><script src=/app.js></script>"
+                        "<h1>Other</h1>"
                     },
                 )
             };
@@ -82,7 +81,7 @@ fn direct_download() {
     fox(&h, "a");
     let got = h.run("a", &format!("await open('{url}');return approve('a','Save this file',{{download:true}})"));
     has!(got, "demo.txt", "bytes");
-    has!(h.cli("a", &["read", &url]), "# Firefox", "(read with Firefox: page script)");
+    has!(h.cli("a", &["read", &url]), "# Firefox", "Save");
     let outline = h.run("a", "return snap()");
     has!(outline, "Firefox");
     assert!(!outline.contains("Hidden"));
@@ -240,4 +239,29 @@ fn places_from_zen_go_through_history_privacy_and_forgetting() {
     run("history.forget", json!({"url":"https://shop.example/shop"}));
     assert_eq!(import()["imported_history"], 0);
     assert_eq!(run("history.search", json!({"query":"Peach"}))["hits"], json!([]));
+}
+
+#[test]
+fn snapshot_after_following_a_link_reads_the_new_document() {
+    if !installed() {
+        return;
+    }
+    let h = Home::new(json!({}));
+    fox(&h, "a");
+    has!(h.run("a", "await open('SITE/links'); await page.getByRole('link',{name:'Go'}).click(); return snap()"), "Here");
+}
+
+#[test]
+fn batch_reads_keep_each_firefox_page_until_its_text_is_in() {
+    if !installed() {
+        return;
+    }
+    let h = Home::new(json!({}));
+    fox(&h, "a");
+    let mut m = h.mcp();
+    let urls: Vec<_> = (0..20).map(|i| format!("{}/done?item={i}", h.url)).collect();
+    let result = m.ask("tools/call", json!({"name":"read","arguments":{"urls":urls,"selector":"pre"},"_meta":{"threadId":"a"}}));
+    let text = result["result"]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(text.matches("# Done").count(), 20, "{text}");
+    assert!(!text.contains("selected browser"), "{text}");
 }

@@ -18,38 +18,9 @@
   pointer-events: auto;
   cursor: crosshair;
 }
-.bl-lasso-hint {
-  position: fixed;
-  top: 10px;
-  left: 50%;
-  transform: translateX(-50%);
-  pointer-events: auto;
-  background: var(--bl-bg);
-  color: var(--bl-fg);
-  border: 1px solid var(--bl-border);
-  border-radius: 4px;
-  box-shadow: var(--bl-shadow);
-  padding: 5px 10px;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-}
 `);
 
   let active = false;
-
-  const sendMsg = (msg) =>
-    new Promise((resolve) => {
-      try {
-        chrome.runtime.sendMessage(msg, (res) => {
-          void chrome.runtime.lastError;
-          resolve(res || {});
-        });
-      } catch {
-        resolve({});
-      }
-    });
 
   function pointInPolygon(x, y, poly) {
     let inside = false;
@@ -133,9 +104,9 @@
   };
 
   function openLassoCard(bbox, hitData, captureRes) {
-    const card = UI.el('div', { class: 'bl-card', role: 'dialog', 'aria-label': 'Lasso selection' });
+    const card = UI.el('div', { class: 'bl-card', role: 'dialog', 'aria-label': 'What you circled' });
     const head = UI.el('div', { class: 'bl-row bl-between' });
-    head.appendChild(UI.el('span', { class: 'bl-title' }, 'Lasso selection'));
+    head.appendChild(UI.el('span', { class: 'bl-title' }, 'What you circled'));
     head.appendChild(UI.el('button', {
       class: 'bl-btn bl-btn-muted',
       type: 'button',
@@ -144,20 +115,19 @@
     }, '×'));
     card.appendChild(head);
 
-    const summary = `${hitData.elements.length} elements · ${bbox.width}×${bbox.height}px${captureRes.blob ? ' · image ready' : ''}`;
-    card.appendChild(UI.el('div', { class: 'bl-meta' }, summary));
+    card.appendChild(UI.el('div', { class: 'bl-meta' }, captureRes.blob ? 'Its text and a picture go along' : 'Its text goes along'));
 
     const input = UI.el('input', {
       class: 'bl-input',
       type: 'text',
-      placeholder: 'Ask about this region or run a $ skill…',
+      placeholder: 'Ask about it, or name a $ skill',
       'aria-label': 'Prompt',
     });
 
     const submit = async () => {
       const prompt = input.value.trim() || 'Explain what is shown in this captured region.';
       stop();
-      const res = await sendMsg({
+      const res = await UI.sendMsg({
         type: 'page.lasso.submit',
         prompt,
         text: hitData.text,
@@ -218,7 +188,7 @@
     const ctx = cv.getContext('2d');
     ctx.scale(dpr, dpr);
 
-    const hint = UI.el('div', { class: 'bl-lasso-hint' });
+    const hint = UI.el('div', { class: 'bl-hint' });
     hint.appendChild(UI.el('span', null, 'Draw a loop around anything'));
     hint.appendChild(UI.el('button', {
       class: 'bl-btn bl-btn-muted',
@@ -286,7 +256,7 @@
       UI.unmount(SLOT);
       const hitData = collectHitDom(pts, bbox);
       await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-      const captureRes = await sendMsg({
+      const captureRes = await UI.sendMsg({
         type: 'page.lasso.capture',
         rect: bbox,
         dpr,

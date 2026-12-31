@@ -67,6 +67,6 @@ export function keys(field, address, name, asked) {
   update()
   return h('details', { oninput: () => (problem.hidden = true), ontoggle: e => e.target.open && e.target.scrollIntoView({ block: 'center' }) },
     h('summary', {}, 'Use a password manager'),
-    h('p', { className: 'dim' }, 'Save a sign-in for agents. Never enter a password here.'),
+    h('p', { className: 'dim' }, 'Save a sign-in for agents. Never enter a password here. To save one directly, use bloodline password add ADDRESS USER in a terminal.'),
     where, user, h('div', { className: 'where' }, manager), help, database, item, h('div', { className: 'acts' }, go), problem)
 }

@@ -78,10 +78,10 @@ pub fn run(script: &Script, session: &Mutex<Session>, engines: &Engines, events:
     };
     let mut out = script::run(script, session, engines, events);
     let mut s = session.lock().unwrap();
-    if s.saved.login.is_some()
+    if (out.state_changed || s.saved.login.is_some())
         && let Err(e) = s.save()
     {
-        out.notes.push(format!("Could not save this sign-in: {e}"));
+        out.notes.push(format!("Could not save this session: {e}"));
     }
     out
 }
@@ -311,7 +311,7 @@ impl Session {
         Ok(())
     }
     pub fn read_only(&self) -> bool {
-        self.engine() == light::NAME || self.saved.read_only || paths::config().is_ok_and(|c| c.access == "read")
+        self.engine() == light::NAME || self.saved.read_only || paths::config().map_or(true, |c| c.access == "read")
     }
 
     /// An agent's own session that acts in nobody's name: no sign-in, and not a task or routine of the workspace.
@@ -733,7 +733,7 @@ impl Guest {
         let pages: Vec<_> = targets["targetInfos"].as_array().into_iter().flatten().filter(|t| t["type"] == "page").collect();
         let [page] = pages.as_slice() else { return Err("Leave only the signed-in page open.".into()) };
         // From here on the agent is in it, and it may only read.
-        self.browser.guard()?;
+        self.browser.guard(Duration::from_secs(5))?;
         let tab = attach(&self.browser, page["targetId"].as_str().ok_or("Window closed.")?)?;
         self.browser.call(Some(&tab.session), "Network.setBypassServiceWorker", json!({"bypass":true}), SOON)?;
         self.browser.call(Some(&tab.session), "Fetch.enable", json!({}), SOON)?;

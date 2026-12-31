@@ -163,13 +163,11 @@ fn a_page_cannot_send_what_the_card_leaves_out() {
 fn a_secret_and_a_sign_in_never_reach_the_agent() {
     let secret = r#"p@"s&s/1"#;
     let (url, _) = site(|path| (path == "/frame").then(|| "<input id=i><script>setInterval(()=>i.focus(),0)</script>".into()));
-    let config = json!({"secrets":{"SHOP":{"origin":url,"command":["printf","%s",secret]}}});
-    let h = Home::new(config);
+    let h = Home::new(json!({}));
+    h.configure(json!({"ask":["echo","yes"],"secrets":{"SHOP":{"origin":h.url,"command":["printf","%s",secret]}}}));
     for engine in ["chrome", "blood"] {
-        h.cli(engine, &["session", "--engine", engine]);
-        let form = "document.body.innerHTML='<form action=/done><input id=p name=w></form>'";
-        let fill = format!("await open('{url}/');await page.evaluate(()=>{{{form}}});await fillSecret('#p','SHOP');");
-        for look in [
+        let fill = "await open('SITE/test/login');await page.evaluate(()=>{document.querySelector('[name=w]').id='p'});await fillSecret('#p','SHOP');";
+        for (i, look) in [
             "return page.inputValue('#p')",
             "return {a:await page.inputValue('#p')}",
             "await page.evaluate(()=>p.setAttribute('value',p.value));return page.content()",
@@ -178,8 +176,14 @@ fn a_secret_and_a_sign_in_never_reach_the_agent() {
             "await page.evaluate(()=>document.forms[0].submit());await sleep(500);return page.url()",
             "return snap({full:true})",
             "throw Error(await page.inputValue('#p'))",
-        ] {
-            let out = h.run(engine, &format!("{fill}{look}"));
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let thread = format!("{engine}-{i}");
+            h.cli(&thread, &["session", "--engine", engine]);
+            let out = h.run(&thread, &format!("{fill}{look}"));
+            assert_eq!(h.seen("POST /test/session"), i + 1 + if engine == "blood" { 8 } else { 0 }, "{out}");
             for part in ["p@", "p%40", "s/1", "s%2F1"] {
                 assert!(!out.contains(part), "{engine} {look}: {out}");
             }
@@ -187,10 +191,10 @@ fn a_secret_and_a_sign_in_never_reach_the_agent() {
     }
     // A frame of somebody else's that grabs the cursor while the password is typed.
     let far = url.replace("127.0.0.1", "localhost");
+    h.cli("chrome", &["session", "--engine", "chrome"]);
     let code = format!(
-        "await open('{url}/');await page.evaluate(async()=>{{document.body.innerHTML='<input id=p><iframe id=f src=\"{far}/frame\"></iframe>';await new Promise(d=>f.onload=d)}});
-        let kept=0;for(let i=0;i<40;i++){{await fillSecret('#p','SHOP');kept+=await page.evaluate(n=>p.value.length===n,{});}};return 'kept '+kept",
-        secret.chars().count()
+        "await open('SITE');await page.evaluate(async()=>{{document.body.innerHTML='<input id=p><iframe id=f src=\"{far}/frame\"></iframe>';await new Promise(d=>f.onload=d)}});
+        let kept=0;for(let i=0;i<40;i++){{try{{await fillSecret('#p','SHOP')}}catch{{}};kept+=await page.evaluate(()=>p.value.length===0);}};return 'kept '+kept"
     );
     has!(h.run("chrome", &code), "kept 40");
     // The session cookie of a sign-in.
@@ -298,10 +302,10 @@ fn a_no_holds_for_what_the_page_tries_in_other_ways_and_later() {
     let wrong = wrong.into_inner().unwrap();
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
-const TYPE_SECRET: &str = "await open('SITE'); await fillSecret('[name=w]', 'PW'); return 'typed'";
+const TYPE_SECRET: &str = "await open('SITE/test/login'); await fillSecret('[name=w]', 'PW'); return 'typed'";
 fn with_secret() -> Home {
     let h = Home::new(json!({}));
-    h.configure(json!({ "secrets": { "PW": { "origin": h.url, "command": ["echo", "hunter2hunter"] } } }));
+    h.configure(json!({ "ask":["echo","yes"], "secrets": { "PW": { "origin": h.url, "command": ["echo", "hunter2hunter"] } } }));
     h
 }
 #[test]
@@ -356,7 +360,8 @@ fn a_page_sends_nothing_by_itself_once_something_of_his_is_in_the_session() {
                     if *mode == "read" {
                         h.cli(&thread, &["session", "--read-only"]);
                     } else {
-                        has!(h.run(&thread, TYPE_SECRET), "typed");
+                        let code = TYPE_SECRET.replace("await fillSecret", &format!("await page.fill('[name=n]', '{thread}'); await fillSecret"));
+                        has!(h.run(&thread, &code), "typed");
                     }
                     let code = format!(
                         "await open('{url}/');await page.evaluate(async()=>{{const u=location.origin; {setup} }});await sleep(1500);return 'ok'"

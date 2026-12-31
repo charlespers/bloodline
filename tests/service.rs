@@ -48,7 +48,7 @@ fn mcp_keeps_codex_threads_in_one_process_apart_and_sends_pictures_as_pictures()
         tools.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>(),
         ["read", "run", "job", "session"]
     );
-    assert!(tools.to_string().len() < 5000, "descriptions cost every session tokens");
+    assert!(tools.to_string().len() < 3300, "descriptions cost every session tokens");
     for t in ["one", "two"] {
         c.run(&format!("await open('{}/{t}')", h.url), t);
     }
@@ -235,4 +235,14 @@ fn an_agent_started_before_an_update_can_start_the_new_version() {
     let mut m = h.mcp_of(&program);
     std::fs::rename(&next, &program).unwrap();
     has!(m.run("return 'still here'", "a"), "still here");
+}
+
+#[test]
+fn terminal_errors_lead_to_a_working_example() {
+    let h = Home::new(json!({}));
+    let unknown = h.cli("a", &["bogus"]);
+    assert!(unknown.contains("bloodline --help") && unknown.len() < 100);
+    has!(h.cli("a", &["run", "--help"]), "bloodline --help");
+    has!(h.cli("a", &["run"]), "await open", "return snap()");
+    has!(h.cli("a", &["help"]), "JavaScript", "return snap()", "approve(locator,reason)");
 }

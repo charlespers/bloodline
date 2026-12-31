@@ -43,25 +43,14 @@ user_pref("datareporting.policy.dataSubmissionEnabled",false);
             .env("MOZ_HEADLESS_HEIGHT", "900")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .process_group(0);
-        #[cfg(target_os = "linux")]
-        unsafe {
-            let parent = libc::getpid();
-            cmd.pre_exec(move || {
-                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 || libc::getppid() != parent {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
+            .stderr(Stdio::piped());
         let (out, queue) = mpsc::channel::<String>();
         let (started, start) = mpsc::channel();
         let (port, ready) = mpsc::channel();
         let (socket, connected) = mpsc::channel::<TcpStream>();
         // Linux delivers the death signal when this particular thread ends.
         thread::spawn(move || {
-            let child = cmd.spawn().map(|mut child| {
+            let child = paths::tied(&mut cmd, libc::SIGKILL).spawn().map(|mut child| {
                 let err = child.stderr.take().unwrap();
                 thread::spawn(move || {
                     for line in BufReader::new(err).lines().map_while(|l| l.ok()) {

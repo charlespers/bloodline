@@ -39,9 +39,6 @@ for package in ("bloodline", "bloodline-bin", "bloodline.rb"):
 
 # Chrome signs the store item. Neither a machine key nor the development ID belongs here.
 manifest.pop("key")
-manifest["permissions"].remove("activeTab")  # redundant with access to all URLs
-manifest["commands"]["_execute_action"]["suggested_key"]["default"] = "Alt+B"
-manifest["commands"]["find"]["suggested_key"]["default"] = "Alt+K"
 review = Path("packaging/store.md").read_text()
 for permission in manifest["permissions"] + manifest["host_permissions"]:
     if f"`{permission}`" not in review:

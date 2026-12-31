@@ -231,11 +231,6 @@ fn files(place: &Place, version: &str) -> Vec<(String, Vec<u8>)> {
             let mut manifest: Value = serde_json::from_slice(&data).expect("the panel's manifest is JSON");
             manifest.as_object_mut().unwrap().remove("key");
             manifest["version"] = version.into();
-            // Chrome 159 keeps Ctrl+E and Ctrl+K for its own search. Alt+B
-            // and Alt+K are available on a stock Omarchy profile.
-            for (name, key) in [("_execute_action", "Alt+B"), ("find", "Alt+K")] {
-                manifest["commands"][name]["suggested_key"]["default"] = key.into();
-            }
             // Without it Chrome never looks for a new version.
             manifest["update_url"] = place.updates().into();
             data = manifest.to_string().into_bytes()
@@ -725,6 +720,9 @@ fn take_back(p: &Place) -> Result<bool> {
     Ok(true)
 }
 fn opening(p: &Place) {
+    if let Err(e) = crate::client::renew() {
+        println!("{e} Or end it all with: bloodline stop --force")
+    }
     match desk::works(p) {
         Some(Ok(press)) => println!("{press}"),
         Some(Err(Not(why) | Todo(why))) => println!("{why}"),

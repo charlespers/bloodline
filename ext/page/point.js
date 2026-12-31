@@ -13,9 +13,8 @@
 .bl-pt-box {
   position: fixed;
   pointer-events: none;
-  border: 1.5px solid #2563eb;
-  background: rgba(37, 99, 235, 0.08);
-  border-radius: 2px;
+  border: 2px solid var(--bl-accent);
+  background: color-mix(in srgb, var(--bl-accent) 8%, transparent);
   transition: none;
 }
 .bl-pt-tag {
@@ -26,28 +25,10 @@
   font-size: 11px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   padding: 2px 6px;
-  border-radius: 3px;
   white-space: nowrap;
   max-width: 320px;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-.bl-pt-banner {
-  position: fixed;
-  top: 10px;
-  left: 50%;
-  transform: translateX(-50%);
-  pointer-events: auto;
-  background: var(--bl-bg);
-  color: var(--bl-fg);
-  border: 1px solid var(--bl-border);
-  border-radius: 4px;
-  box-shadow: var(--bl-shadow);
-  padding: 5px 10px;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
 }
 `);
 
@@ -56,18 +37,6 @@
   let hovered = null;
   let boxEl = null;
   let tagEl = null;
-
-  const sendMsg = (msg) =>
-    new Promise((resolve) => {
-      try {
-        chrome.runtime.sendMessage(msg, (res) => {
-          void chrome.runtime.lastError;
-          resolve(res || {});
-        });
-      } catch {
-        resolve({});
-      }
-    });
 
   const buildSelector = (el) => {
     if (!el || el.nodeType !== 1) return '';
@@ -155,10 +124,10 @@
   const openRemarkCard = (el) => {
     locked = true;
     const info = describeElement(el);
-    const card = UI.el('div', { class: 'bl-card', role: 'dialog', 'aria-label': 'Point at element' });
+    const card = UI.el('div', { class: 'bl-card', role: 'dialog', 'aria-label': 'What you point at' });
 
     const head = UI.el('div', { class: 'bl-row bl-between' });
-    head.appendChild(UI.el('span', { class: 'bl-title' }, 'Point at element'));
+    head.appendChild(UI.el('span', { class: 'bl-title' }, 'What you point at'));
     head.appendChild(UI.el('button', {
       class: 'bl-btn bl-btn-muted',
       type: 'button',
@@ -186,7 +155,7 @@
       // Hide UI cleanly before taking the screenshot
       stop();
       await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-      const res = await sendMsg({
+      const res = await UI.sendMsg({
         type: 'page.point.submit',
         remark,
         element: info,
@@ -276,8 +245,8 @@
     const wrap = UI.el('div');
     boxEl = UI.el('div', { class: 'bl-pt-box' });
     tagEl = UI.el('div', { class: 'bl-pt-tag' }, 'Click an element');
-    const banner = UI.el('div', { class: 'bl-pt-banner' });
-    banner.appendChild(UI.el('span', null, 'Point at an element to comment'));
+    const banner = UI.el('div', { class: 'bl-hint' });
+    banner.appendChild(UI.el('span', null, 'Point at something and click'));
     banner.appendChild(UI.el('button', {
       class: 'bl-btn bl-btn-muted',
       type: 'button',

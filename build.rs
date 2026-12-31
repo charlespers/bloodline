@@ -5,7 +5,7 @@ use std::{env, fs};
 fn files(dir: &Path, under: &str, out: &mut Vec<(String, String)>) {
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = entry.file_name().into_string().expect("file names in the panel are plain");
-        if name.starts_with(['.', '_']) || name.ends_with(".md") {
+        if name.starts_with(['.', '_']) || name.ends_with(".md") || name == "make.mjs" {
             continue;
         }
         let (path, name) = (entry.path(), format!("{under}{name}"));

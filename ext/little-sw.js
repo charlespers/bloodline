@@ -4,26 +4,32 @@ let front = () => {};
 export const onKeep = (work) => (front = work);
 
 const all = async () => (await chrome.storage.session.get("little")).little ?? [];
-const without = async (id) => chrome.storage.session.set({ little: (await all()).filter((tab) => tab !== id) });
+// One after the other: of several windows that open or close at once, none is lost.
+let last = Promise.resolve();
+const change = (f) => (last = last.then(async () => chrome.storage.session.set({ little: f(await all()) })));
+const without = (id) => change((known) => known.filter((tab) => tab !== id));
 
 /** Runs in the page. It only listens, and what it says is one of two words. */
 function keys() {
   if (window.littleKeys) return;
   window.littleKeys = true;
   const say = (little) => chrome.runtime.sendMessage({ little });
-  addEventListener("keydown", (event) => {
-    if (!event.isTrusted || event.repeat) return;
+  // Once: a page he kept is a tab, and has this key for itself.
+  addEventListener("keydown", function keep(event) {
+    if (!chrome.runtime?.id || !event.isTrusted || event.repeat) return;
     if (event.key === "Enter" && event.ctrlKey && !event.shiftKey && !event.altKey) {
       event.preventDefault();
       event.stopImmediatePropagation();
+      removeEventListener("keydown", keep, true);
       say("keep");
     }
   }, true);
   // The page comes first: a dialog of its own, or a field he types in, has its own use for Escape.
+  // Chrome closes a dialog only after this, so an open one is looked for.
   addEventListener("keydown", (event) => {
-    const at = document.activeElement;
-    const typing = at && (at.isContentEditable || /^(INPUT|TEXTAREA|SELECT|IFRAME)$/.test(at.tagName));
-    if (event.isTrusted && event.key === "Escape" && !event.defaultPrevented && !typing && !document.fullscreenElement) say("close");
+    const [at] = event.composedPath();
+    const theirs = at.isContentEditable || /^(INPUT|TEXTAREA|SELECT|IFRAME)$/.test(at.tagName) || document.querySelector(":modal, :popover-open");
+    if (event.isTrusted && event.key === "Escape" && !event.defaultPrevented && !theirs && !document.fullscreenElement) say("close");
   });
 }
 chrome.tabs.onUpdated.addListener(async (tabId, change) => {
@@ -65,7 +71,7 @@ chrome.runtime.onMessage.addListener((message, { tab, url }, answer) => {
     if (message.little === "opened") {
       if (!url?.startsWith(chrome.runtime.getURL("little.html"))) return;
       if (await again(known, tab, message.url)) there = "open";
-      else await chrome.storage.session.set({ little: [...known, tab.id] });
+      else await change((known) => [...known, tab.id]);
     }
     else if (!known.includes(tab.id)) return;
     else if (message.little === "keep") await keep(tab);

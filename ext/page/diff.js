@@ -15,7 +15,6 @@
 }
 .bl-diff-item {
   border: 1px solid var(--bl-border);
-  border-radius: 3px;
   padding: 6px 8px;
   background: var(--bl-bg-elev);
   font-size: 11.5px;
@@ -213,6 +212,10 @@
     const key = 'bl_snap:' + curr.url;
     const stored = await chrome.storage.local.get(key);
     const prev = opts.baseline || (stored && stored[key]) || null;
+    // The last ten pages: Chrome gives us 10 MB in all, and his drafts and marks need them too.
+    const all = await chrome.storage.local.get();
+    const old = Object.keys(all).filter((k) => k.startsWith('bl_snap:') && k !== key).sort((a, b) => all[b].at - all[a].at).slice(9);
+    await chrome.storage.local.remove(old);
     await chrome.storage.local.set({ [key]: curr });
     if (!prev) {
       const res = { ok: true, hasPrevious: false, changed: false, changedCount: 0, tables: [], text: { added: [], removed: [] } };

@@ -76,3 +76,25 @@ fn an_incomplete_restore_never_becomes_a_live_session() {
     has!(h.run("a", "await open('SITE/read'); return page.evaluate(() => localStorage.item)"), "ready\n");
     assert_eq!(h.seen_exactly("GET /"), 0);
 }
+
+#[test]
+fn the_first_headless_request_installs_the_guard_without_a_version_probe() {
+    use std::os::unix::fs::PermissionsExt;
+    for engine in ["blood", "chrome"] {
+        let h = Home::new(json!({}));
+        let stub = h.dir.join("browser");
+        fs::write(
+            &stub,
+            r#"#!/usr/bin/python3
+import json, os
+msg = json.loads(os.read(3, 65536).split(b'\0')[0])
+os.write(4, json.dumps(dict(id=msg['id'], error=dict(message='first: '+msg['method']))).encode()+b'\0')
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&stub, fs::Permissions::from_mode(0o700)).unwrap();
+        h.configure(json!({engine:stub}));
+        let answer = if engine == "blood" { h.run("a", "1") } else { h.cli("a", &["session", "--engine", engine]) };
+        has!(answer, "first: Target.setAutoAttach");
+    }
+}

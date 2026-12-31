@@ -88,7 +88,8 @@ pub fn config_file() -> PathBuf {
 pub fn config() -> Result<Config> {
     match fs::read(config_file()) {
         Ok(text) => serde_json::from_slice(&text).map_err(|e| format!("{}: {e}", config_file().display())),
-        Err(_) => Ok(Config::default()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Config::default()),
+        Err(e) => Err(format!("{}: {e}", config_file().display())),
     }
 }
 
@@ -105,8 +106,10 @@ pub fn private_dir(dir: &Path) -> Result<()> {
 pub fn write_private(file: &Path, data: &[u8]) -> Result<()> {
     let next = file.with_extension(random());
     let write = || {
-        fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&next)?.write_all(data)?;
-        fs::rename(&next, file)
+        let mut part = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&next)?;
+        part.write_all(data).and_then(|_| fs::rename(&next, file)).inspect_err(|_| {
+            let _ = fs::remove_file(&next);
+        })
     };
     write().map_err(|e| format!("{}: {e}", file.display()))
 }
@@ -188,13 +191,28 @@ pub fn chrome() -> Result<PathBuf> {
     Err(format!("Install a native browser: {}.", kin::ids(kin::ALL.iter())))
 }
 
+/// On Linux the child dies with the spawning thread. Check the parent too: it may have died before prctl.
+pub fn tied(command: &mut Command, _signal: libc::c_int) -> &mut Command {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        let parent = libc::getpid();
+        command.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, _signal) != 0 || libc::getppid() != parent {
+                return Err(io::Error::from_raw_os_error(libc::ESRCH));
+            }
+            Ok(())
+        });
+    }
+    command.process_group(0)
+}
+
 /// What a command says, ended with all it started when `over` comes true.
 pub fn output(command: &mut Command, over: impl Fn() -> bool + Sync) -> io::Result<Output> {
     fed(command, Stdio::null(), over)
 }
 /// The same, with something to read.
 pub fn fed(command: &mut Command, input: Stdio, over: impl Fn() -> bool + Sync) -> io::Result<Output> {
-    let mut child = command.process_group(0).stdin(input).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let mut child = tied(command, libc::SIGKILL).stdin(input).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     let group = -(child.id() as i32);
     let (ended, end) = mpsc::channel::<()>();
     thread::scope(|s| {
@@ -269,4 +287,13 @@ fn an_address_to_sign_in_on_is_known_by_a_whole_word() {
     for no in ["https://shop.example/blog/logins-explained", "https://shop.example/authors/1", "https://shop.example/", "nothing"] {
         assert!(!sign_in(no), "{no}");
     }
+}
+
+#[test]
+fn failed_replacements_leave_no_private_scratch_files() {
+    let dir = TempDir::new().unwrap();
+    let target = dir.0.join("running");
+    fs::create_dir(&target).unwrap();
+    assert!(write_private(&target, b"draft").is_err());
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
 }

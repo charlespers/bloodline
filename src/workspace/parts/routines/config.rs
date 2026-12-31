@@ -147,7 +147,7 @@ impl Routine {
             if is_consumer_plan_engine(self.engine.as_deref()) {
                 facts.push(("Plan".into(), "This runs without you. Only turn it on if your plan permits unattended work.".into()));
             }
-            (format!("Turn on routine \"{}\"?", self.name), self.target_task.clone())
+            (format!("Turn on routine “{}”?", self.name), self.target_task.clone())
         };
         asks::open(
             ws,

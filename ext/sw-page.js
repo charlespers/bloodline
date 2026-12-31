@@ -3,6 +3,7 @@
 //   startPage(link);
 //
 // `link` has `call(op, arg)` and `watch(scopes, onChange)` per docs/WORKSPACE.md.
+import { pdfBytes } from './page/pdf-bytes.js';
 import { StreamingPng } from './page/png-stitch.js';
 
 const BLOB_PART = 128 * 1024;
@@ -194,22 +195,19 @@ function setupContextMenus() {
     chrome.contextMenus.removeAll(() => {
       void chrome.runtime.lastError;
       const items = [
-        { id: 'bl-sel-ask', title: 'Ask about selection', contexts: ['selection'] },
+        { id: 'bl-sel-ask', title: 'Explain selection', contexts: ['selection'] },
         { id: 'bl-sel-sum', title: 'Summarise selection', contexts: ['selection'] },
         { id: 'bl-eye', title: 'Tell me when this changes…', contexts: ['page', 'selection', 'link', 'image'] },
-        { id: 'bl-page-read', title: 'Read page as Markdown', contexts: ['page'] },
-        { id: 'bl-page-pdf', title: 'Read PDF', contexts: ['page'] },
+        { id: 'bl-page-read', title: 'Summarise page', contexts: ['page'] },
+        { id: 'bl-page-pdf', title: 'Summarise PDF', contexts: ['page'] },
         { id: 'bl-page-tables', title: 'Extract table as CSV', contexts: ['page'] },
         { id: 'bl-page-diff', title: 'Show what changed', contexts: ['page'] },
         { id: 'bl-page-translate', title: 'Translate page in place', contexts: ['page'] },
         { id: 'bl-page-aloud', title: 'Read aloud', contexts: ['page', 'selection'] },
         { id: 'bl-margin-read', title: 'Reading view', contexts: ['page'] },
         { id: 'bl-margin-mark', title: 'Mark these words', contexts: ['selection'] },
-        { id: 'bl-page-cap-vis', title: 'Capture visible page', contexts: ['page'] },
-        { id: 'bl-page-cap-reg', title: 'Capture region', contexts: ['page'] },
-        { id: 'bl-page-cap-full', title: 'Capture full page', contexts: ['page'] },
-        { id: 'bl-page-lasso', title: 'Lasso selection', contexts: ['page'] },
-        { id: 'bl-page-point', title: 'Point at element', contexts: ['page'] },
+        { id: 'bl-page-lasso', title: 'Circle something', contexts: ['page'] },
+        { id: 'bl-page-point', title: 'Point at something', contexts: ['page'] },
         { id: 'bl-page-toggle-bar', title: 'Toggle selection bar on this site', contexts: ['page', 'selection'] },
       ];
       for (const item of items) {
@@ -218,43 +216,7 @@ function setupContextMenus() {
     });
     chrome.contextMenus.onClicked.addListener(async (info, tab) => {
       if (!tab || !tab.id) return;
-      if (info.menuItemId === 'bl-sel-ask' && info.selectionText) {
-        await handleSelectionAction({
-          action: 'ask',
-          text: info.selectionText,
-          url: info.pageUrl || tab.url,
-          title: tab.title,
-        });
-      } else if (info.menuItemId === 'bl-sel-sum' && info.selectionText) {
-        await handleSelectionAction({
-          action: 'summarise',
-          text: info.selectionText,
-          url: info.pageUrl || tab.url,
-          title: tab.title,
-        });
-      } else if (info.menuItemId === 'bl-page-read') {
-        await dispatchPageAction(tab.id, 'summarise-page', { frameId: info.frameId });
-      } else if (info.menuItemId === 'bl-page-pdf') {
-        await dispatchPageAction(tab.id, 'read-pdf', { summarise: true });
-      } else if (info.menuItemId === 'bl-page-tables') {
-        await dispatchPageAction(tab.id, 'tables-hover', {});
-      } else if (info.menuItemId === 'bl-page-diff') {
-        await dispatchPageAction(tab.id, 'diff', {});
-      } else if (info.menuItemId === 'bl-page-translate') {
-        await dispatchPageAction(tab.id, 'translate', {});
-      } else if (info.menuItemId === 'bl-page-aloud') {
-        await dispatchPageAction(tab.id, 'read-aloud', { text: info.selectionText || '' });
-      } else if (info.menuItemId === 'bl-page-lasso') {
-        await dispatchPageAction(tab.id, 'lasso', {});
-      } else if (info.menuItemId === 'bl-page-cap-vis') {
-        await dispatchPageAction(tab.id, 'capture-visible', {});
-      } else if (info.menuItemId === 'bl-page-cap-reg') {
-        await dispatchPageAction(tab.id, 'capture-region', {});
-      } else if (info.menuItemId === 'bl-page-cap-full') {
-        await dispatchPageAction(tab.id, 'capture-full', {});
-      } else if (info.menuItemId === 'bl-page-point') {
-        await dispatchPageAction(tab.id, 'point', { frameId: info.frameId });
-      } else if (info.menuItemId === 'bl-page-toggle-bar') {
+      if (info.menuItemId === 'bl-page-toggle-bar') {
         try {
           const host = new URL(info.pageUrl || tab.url).hostname;
           const res = await chrome.storage.local.get('bl_sel_off');
@@ -264,7 +226,29 @@ function setupContextMenus() {
         } catch {
           // ignore
         }
+        return;
       }
+      const { frameId, selectionText: text = '' } = info;
+      const selected = (action) => handleSelectionAction({ action, text, url: info.pageUrl || tab.url, title: tab.title });
+      const on = (action, opts = {}) => dispatchPageAction(tab.id, action, opts);
+      const run = {
+        'bl-sel-ask': () => selected('ask'),
+        'bl-sel-sum': () => selected('summarise'),
+        'bl-page-read': () => on('summarise-page', { frameId }),
+        'bl-page-pdf': () => on('read-pdf', { summarise: true }),
+        'bl-page-tables': () => on('tables-hover'),
+        'bl-page-diff': () => on('diff'),
+        'bl-page-translate': () => on('translate'),
+        'bl-page-aloud': () => on('read-aloud', { text }),
+        'bl-page-lasso': () => on('lasso'),
+        'bl-page-point': () => on('point', { frameId }),
+      }[info.menuItemId];
+      const res = await run?.().catch((e) => ({ ok: false, error: e.message }));
+      // A task begins where he can't see it. So the page says that, or why there is none.
+      if (!res || (res.ok && !res.task)) return;
+      const target = { tabId: tab.id };
+      await chrome.scripting.executeScript({ target, files: ['page/ui.js'] }).catch(() => {});
+      chrome.scripting.executeScript({ target, func: (words) => globalThis.__blUI.toast(words, 5000), args: [res.ok ? 'Sent to a new task. It is in the panel.' : res.error] }).catch(() => {});
     });
   } catch {
     // ignore if contextMenus unavailable
@@ -374,24 +358,31 @@ function inspectMainWorld(selector) {
   return out;
 }
 
-export async function captureVisiblePng(windowId) {
+export async function captureVisiblePng(tab) {
+  // Chrome takes the window, whichever tab is in front.
+  const shown = async () => {
+    const now = await chrome.tabs.get(tab.id);
+    if (!now.active || now.windowId !== tab.windowId) throw new Error('You went on to another tab, so no picture was taken.');
+  };
   const gap = 520 - (Date.now() - lastCaptureMs);
   if (gap > 0) await new Promise((r) => setTimeout(r, gap));
+  await shown();
   let dataUrl;
   try {
     lastCaptureMs = Date.now();
-    dataUrl = await chrome.tabs.captureVisibleTab(windowId, { format: 'png' });
+    dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
   } catch (e) {
     if (String(e && e.message).includes('MAX_CAPTURE_VISIBLE_TAB')) {
       await new Promise((r) => setTimeout(r, 600));
       lastCaptureMs = Date.now();
-      dataUrl = await chrome.tabs.captureVisibleTab(windowId, { format: 'png' });
+      dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
     } else {
       throw e;
     }
   }
-  const resp = await fetch(dataUrl);
-  return new Uint8Array(await resp.arrayBuffer());
+  await shown();
+  // Not with fetch, which our own policy refuses.
+  return Uint8Array.fromBase64(dataUrl.slice(dataUrl.indexOf(',') + 1));
 }
 
 export async function captureFullPage(tab, opts = {}) {
@@ -433,7 +424,7 @@ export async function captureFullPage(tab, opts = {}) {
         args: [targetY, stepIndex > 0],
       });
 
-      const rawBytes = await captureVisiblePng(tab.windowId);
+      const rawBytes = await captureVisiblePng(tab);
       const actualY = pos.actualY;
       currentTotalH = Math.min(Math.max(currentTotalH, pos.totalH), maxHeight);
 
@@ -542,7 +533,7 @@ async function handlePointSubmit(tab, frameId, msg) {
   // Capture cropped screenshot of the pointed element
   let picture = null;
   try {
-    const rawPng = await captureVisiblePng(tab.windowId);
+    const rawPng = await captureVisiblePng(tab);
     const cropped = await cropPngBytes(rawPng, msg.element.rect, msg.element.dpr || 1, 24);
     picture = await putBlob(cropped.bytes, 'image/png', 'point.png');
   } catch {
@@ -610,12 +601,11 @@ function looksLikePdfUrl(urlStr) {
 }
 
 export async function readPdfTab(tab, opts = {}) {
-  const url = opts.url || (tab && tab.url) || '';
+  const url = (tab && tab.url) || '';
   if (!url) return { ok: false, error: 'No tab URL for PDF.' };
 
   let extracted;
   let blobInfo = null;
-  let httpStatus = null;
 
   if (url.startsWith('file://')) {
     const localPath = decodeURIComponent(new URL(url).pathname);
@@ -623,22 +613,9 @@ export async function readPdfTab(tab, opts = {}) {
     if (!res.ok) return res;
     extracted = res.value;
   } else {
-    // Service worker fetch includes the user's HttpOnly session cookies for authenticated PDFs
-    const resp = await fetch(url, { credentials: 'include' });
-    httpStatus = resp.status;
-    if (!resp.ok) {
-      return { ok: false, error: `Could not fetch PDF (HTTP ${resp.status}).`, status: resp.status };
-    }
-    const bytes = new Uint8Array(await resp.arrayBuffer());
-    const ct = (resp.headers.get('content-type') || '').toLowerCase();
-    const isMagicPdf = bytes.length >= 5 && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46 && bytes[4] === 0x2d;
-    if (!isMagicPdf && !ct.includes('pdf')) {
-      return { ok: false, error: 'This tab did not return a PDF document.', status: resp.status };
-    }
-    const fname = decodeURIComponent(new URL(url).pathname.split('/').pop() || 'document.pdf');
-    blobInfo = await putBlob(bytes, 'application/pdf', fname);
+    blobInfo = await putBlob(await pdfBytes(tab), 'application/pdf', 'tab.pdf');
     const res = await safeCall('page.pdf', { blob: blobInfo.id });
-    if (!res.ok) return { ...res, blob: blobInfo, status: httpStatus };
+    if (!res.ok) return { ...res, blob: blobInfo };
     extracted = res.value;
   }
 
@@ -665,9 +642,9 @@ export async function readPdfTab(tab, opts = {}) {
           source: 'page:pdf',
           data: { kind: 'pdf', url: scrubUrl(url), pages: extracted.pages, blob: blobInfo ? blobInfo.id : null, at },
         });
-    return call.ok ? { ok: true, pdf: extracted, blob: blobInfo, status: httpStatus, wrapped, task: call.value } : { ok: false, error: call.error, pdf: extracted, blob: blobInfo, status: httpStatus };
+    return call.ok ? { ok: true, pdf: extracted, blob: blobInfo, wrapped, task: call.value } : { ok: false, error: call.error, pdf: extracted, blob: blobInfo };
   }
-  return { ok: true, pdf: extracted, blob: blobInfo, status: httpStatus, wrapped };
+  return { ok: true, pdf: extracted, blob: blobInfo, wrapped };
 }
 
 export async function dispatchPageAction(tabId, action, opts = {}) {
@@ -686,7 +663,7 @@ export async function dispatchPageAction(tabId, action, opts = {}) {
   }
   if (action === 'capture-visible') {
     const tab = await chrome.tabs.get(tabId);
-    const bytes = await captureVisiblePng(tab.windowId);
+    const bytes = await captureVisiblePng(tab);
     const blob = await putBlob(bytes, 'image/png', 'visible.png');
     return { ok: true, blob, bytes: bytes.length };
   }
@@ -714,11 +691,11 @@ export async function dispatchPageAction(tabId, action, opts = {}) {
   }
   if (action === 'tables-hover') {
     await injectModule(tabId, 0, 'tables');
-    await chrome.scripting.executeScript({
+    const [{ result }] = await chrome.scripting.executeScript({
       target: { tabId, frameIds: [0] },
       func: () => globalThis.__blTables.startHover(),
     });
-    return { ok: true };
+    return { ok: result, error: 'There is no table on this page.' };
   }
   if (action === 'lasso') {
     await injectModule(tabId, 0, 'lasso');
@@ -858,7 +835,7 @@ export function start(link) {
 
           case 'page.capture.regionDone': {
             if (!sender.tab) return { ok: false, error: 'No tab' };
-            const raw = await captureVisiblePng(sender.tab.windowId);
+            const raw = await captureVisiblePng(sender.tab);
             const cropped = await cropPngBytes(raw, msg.rect, msg.dpr || 1, 0);
             const blob = await putBlob(cropped.bytes, 'image/png', 'region.png');
             return { ok: true, blob, width: cropped.width, height: cropped.height, bytes: cropped.bytes.length };
@@ -866,7 +843,7 @@ export function start(link) {
 
           case 'page.lasso.capture': {
             if (!sender.tab) return { ok: false, error: 'No tab' };
-            const raw = await captureVisiblePng(sender.tab.windowId);
+            const raw = await captureVisiblePng(sender.tab);
             const cropped = await cropPngBytes(raw, msg.rect, msg.dpr || 1, 0);
             const blob = await putBlob(cropped.bytes, 'image/png', 'lasso.png');
             return { ok: true, blob, width: cropped.width, height: cropped.height };
@@ -974,7 +951,8 @@ export function start(link) {
             return await matchSkills(msg.url || '');
 
           case 'page.action':
-            return await dispatchPageAction(msg.tabId || tabId, msg.action, msg);
+            // Only our own pages may name another tab.
+            return await dispatchPageAction(sender.url?.startsWith(chrome.runtime.getURL('')) ? msg.tabId : tabId, msg.action, msg);
 
           default:
             return { ok: false, error: `Unknown message: ${msg.type}` };

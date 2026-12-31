@@ -51,7 +51,7 @@ export function open(root, id, me) {
   const drop = (p, m) => async () => {
     const { in_file } = await call('margin.drop', { id: m.id })
     synced()
-    tip(in_file && got.folder ? 'Taken away. The file keeps what you wrote there.' : 'Taken away.', 'Undo', async () => {
+    tip(in_file && got.folder ? 'Deleted. The file keeps what you wrote there.' : 'Deleted.', 'Undo', async () => {
       const { state, ...mark } = m
       await call('margin.put', { ...mark, url: p.url, title: p.title }).catch(e => tip(e.message))
       synced()
@@ -72,7 +72,7 @@ export function open(root, id, me) {
     return h('div', { className: 'mark-row', 'data-mark': m.id, onkeydown: e => e.key === 'Enter' && e.target === e.currentTarget && go() },
       h('button', { type: 'button', className: 'quoted', title: 'Go to these words', dir: 'auto', onclick: go }, exact(m.quote.length > 600 ? m.quote.slice(0, 600) + '…' : m.quote)), note,
       STATE[m.state] ? h('p', { className: 'state' }, STATE[m.state]) : null,
-      h('p', { className: 'from' }, h('span', {}, past(m.made)), act(m.note ? 'Edit note' : 'Add note', edit), act('Take away', drop(p, m))))
+      h('p', { className: 'from' }, h('span', {}, past(m.made)), act(m.note ? 'Edit note' : 'Add note', edit), act('Delete', drop(p, m))))
   })
   const page = (p, old) => {
     const node = old || h('section', { className: 'page' }, h('h2', {}, h('button', { type: 'button', onclick: () => visit(node._p.url) }), h('span')), h('div'))

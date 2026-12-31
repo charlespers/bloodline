@@ -43,7 +43,7 @@
     if (!text) return null
     const r = text.getBoundingClientRect()
     const part = (innerHeight - r.top) / r.height
-    return part < 0.1 ? null : { kind: 'read', part: Math.round(part * 100), of: 100, over: part > 0.93 }
+    return part <= 0 ? null : { kind: 'read', part: part * 100, of: 100, over: part > 0.93 }
   }
   function note() {
     if (since) looked += performance.now() - since

@@ -30,7 +30,7 @@ async function kill() {
 
 const site = createServer((req, res) => {
   const special = {
-    '/shore': '<p>Brackish lagoon</p>',
+    '/shore': '<p>Brackish lagoon</p><svg width=20 height=20><rect width=20 height=20 /></svg><select><option>One<option>Two</select>',
     '/draft': '<textarea></textarea>',
     '/password': '<input type=password>',
     '/media': '<video muted></video><script>onload=()=>document.querySelector("video").srcObject = new MediaStream()</script>',

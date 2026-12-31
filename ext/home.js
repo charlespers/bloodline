@@ -24,13 +24,13 @@ const visit = path => (location.href = path)
 const page = t => (t.kind === 'routine' ? `task.html?screen=routines&of=${encodeURIComponent(t.id)}` : t.kind === 'agent' ? `task.html?screen=agent&of=${encodeURIComponent(t.id)}` : `task.html?id=${encodeURIComponent(t.id)}`)
 const host = url => URL.parse(url)?.host.replace(/^www\./, '') || ''
 const clock = s => `${s >= 3600 ? Math.floor(s / 3600) + ':' : ''}${String(Math.floor(s / 60) % 60).padStart(s >= 3600 ? 2 : 1, '0')}:${String(s % 60).padStart(2, '0')}`
-const far = m => (m.kind === 'video' ? `${clock(m.part)} of ${clock(m.of)}` : m.kind === 'form' ? `${m.part} of ${m.of} fields` : `${m.part}% read`)
+const far = m => (m.kind === 'video' ? `${clock(m.part)} of ${clock(m.of)}` : m.kind === 'form' ? `${m.part} of ${m.of} fields` : `${Math.ceil(m.part)}% read`)
 
-const NAMES = { waits: 'Waits for you', done: 'Finished', middle: 'Left halfway', projects: 'Projects' }
+const NAMES = { waits: 'Needs you', done: 'Finished', middle: 'Left halfway', projects: 'Projects' }
 /** One row, and below it what opens in place. */
 function item(list, t) {
   const [mark, right, small, act] = {
-    waits: () => [t.kind === 'ask' ? 'ask' : 'bad', ago(t.at), line(t.line) || (t.kind === 'ask' ? 'An agent' : ''), t.kind === 'ask' ? toggle : () => visit(page(t))],
+    waits: () => [t.kind === 'ask' ? 'ask' : 'bad', ago(t.at), line(t.line) || (t.kind === 'ask' ? (/^routine/.test(t.source) ? 'Routine' : 'An agent') : ''), t.kind === 'ask' ? toggle : () => visit(page(t))],
     done: () => [read.has(t.id) ? '' : 'new', ago(t.at), line(t.line), toggle],
     middle: () => ['', far(t), host(t.url), () => chrome.runtime.sendMessage({ back: t.id })],
     projects: () => ['', t.working ? `${t.working} working` : '', '', () => visit(`task.html?project=${encodeURIComponent(t.id)}`)],
@@ -294,7 +294,7 @@ function find(text) {
   }
   if (one && !/^\w+:\/\//.test(text)) out.push({ id: 'search', title: `Search the web for ${text}`, run: () => chrome.search.query({ text, disposition: 'CURRENT_TAB' }) })
   const idle = !state.on || (sure && !data.plan)
-  out.push({ id: 'task', title: `Give an agent: ${text}`, small: !state.on ? line(state.why?.message) || 'Connecting to bloodline' : idle ? 'No plan takes work now. Enter shows how to connect one.' : `${line(data?.plan) || 'Your plan'} gets these words. It asks you before it sends or changes anything.`, right: 'Ctrl+Enter', run: () => start(text) })
+  out.push({ id: 'task', title: `Give an agent: ${text}`, small: !state.on ? line(state.why?.message) || 'Connecting to bloodline' : idle ? 'No plan takes work now. Enter shows how to connect one.' : `${line(data?.plan) || 'Your plan'} gets these words with full access. It can use saved sign-ins and asks before sending.`, right: 'Ctrl+Enter', run: () => start(text) })
   if (one) {
     const seen = new Set()
     const all = [...there, ...past].map(p => [score(words, p), p]).filter(x => x[0]).sort((a, b) => b[0] + !!b[1].tab - a[0] - !!a[1].tab)
@@ -325,7 +325,7 @@ async function start(text) {
   starting = true
   try {
     const { call } = await begun
-    const t = await call('task.new', { text, access: 'guard' }, { again: true })
+    const t = await call('task.new', { text, access: 'full' }, { again: true })
     box.value = ''
     visit(page({ id: t.id }))
   } catch (e) {

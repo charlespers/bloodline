@@ -61,7 +61,7 @@ function draw() {
   $('how').className = /stuck/.test(sheet.state) ? 'bad' : ''
   $('how').textContent = line(problem || (busy() ? (!all().length ? 'Searching the web for rows' : all().some(r => r.again) ? 'Reading the pages again' : `${done} of ${cells.length} cells`) : sheet.state === 'done' ? `${done - none} of ${cells.length} cells found` : sheet.line))
   const u = sheet.used
-  $('how').title = u.calls ? `${sheet.engine.startsWith('claude') ? 'Claude Code' : 'Codex'}, ${line(sheet.model) || 'its usual model'}: ${u.calls} questions, ${u.searches} searches, ${(u.input + u.output).toLocaleString()} tokens. ${u.pages} pages read.` : ''
+  $('how').title = u.calls ? `${sheet.engine.startsWith('claude') ? 'Claude Code' : 'Codex'}, ${line(sheet.model) || 'its usual model'}: questions ${u.calls}, searches ${u.searches}, pages read ${u.pages}, tokens ${(u.input + u.output).toLocaleString()}` : ''
   const next = busy() ? ['Stop', 'sheet.stop'] : waits || sheet.want || !columns().length ? ['Go on', 'sheet.fill'] : none && further ? ['Look further', 'sheet.fill', { how: 'further' }] : null
   $('go').hidden = !next
   if (next) {

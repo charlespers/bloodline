@@ -14,7 +14,7 @@ import { tip } from './composer.js'
 import { origin } from './due.js'
 import { table } from './records.js'
 import { door } from './tape-door.js'
-import { S, asksOf, closed, onForgotten, tool, touch } from './state.js'
+import { S, asksOf, closed, onForgotten, rests, tool, touch } from './state.js'
 
 const root = $('talk')
 const CACHE = 'talk:'
@@ -311,7 +311,7 @@ export function draw() {
     n++
     until(m.at)
     // What the line at the end says too is said once.
-    if (m.role === 'agent' && m.state === 'cut' && m.text.trim() === t?.line.trim()) continue
+    if (((m.role === 'note' && /failed|stuck|stopped/.test(t?.state)) || (m.role === 'agent' && m.state === 'cut')) && m.text.trim() === t?.line.trim()) continue
     if (m.role !== 'tool') items.push({ key: m.id, m, waits: asks.length > 0 && m.role === 'user' && /queued|waiting/.test(m.state) })
     else if (items.at(-1)?.list) items.at(-1).list.push(m)
     else items.push({ key: 's' + m.id, list: [m] })
@@ -323,7 +323,7 @@ export function draw() {
   ask(asks[0], asks.length)
   if (asking) items.push({ key: 'ask' })
   // Its last message was refused, or goes again by itself.
-  const wanted = loaded && t && !asking && (t.state === 'stuck' || (t.state === 'idle' && /^Goes on by itself/.test(t.line)))
+  const wanted = loaded && t && !asking && (t.state === 'stuck' || rests(t))
   const refused = wanted && [...messages.values()].findLast(m => m.role === 'user')
   if (!refused) held = null
   else {

@@ -149,7 +149,7 @@ fn caller_agent_cannot_enable_widen_raise_budget_or_set_plan_ok() {
     let ask_id = prop["proposal_ask"].as_str().unwrap();
     let ask = ws.call(Caller::Front, "ask.get", json!({"id":ask_id})).unwrap();
     assert_eq!(ask["state"], "open");
-    assert_eq!(ask["title"], "Turn on routine \"Agent idea\"?");
+    assert_eq!(ask["title"], "Turn on routine “Agent idea”?");
 
     assert_eq!(
         ws.call(Caller::Agent, "ask.answer", json!({ "id": ask_id, "hash": ask["hash"], "choice": "yes" })).unwrap_err().code,

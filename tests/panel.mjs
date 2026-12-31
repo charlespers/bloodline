@@ -803,6 +803,11 @@ test('PLAN-04 each task keeps the model it was given', async (d, c) => {
   await until('it is open', async () => (await p.run('document.body.dataset.view')) === 'talk')
   await p.key('Escape')
   await until('the next one has it too', async () => (await p.text('#model')) === 'Claude, Opus')
+  for (const menu of ['#model', '#access']) {
+    await p.click(menu)
+    assert.deepEqual(await p.run(`[...document.querySelectorAll('.pop :is(b, small)')].filter(e => e.scrollWidth > e.clientWidth).map(e => e.textContent)`), [], 'what a choice means is there to the last word')
+    await p.key('Escape')
+  }
   await p.click('#model')
   await p.key('ArrowUp')
   await p.key('Enter')
@@ -1341,6 +1346,11 @@ test('PLAN-13 at a limit: until when, his other plan, or later on this one, one 
   await until('the way', async () => (await q.text('.limit'))?.includes('without you'))
   await go(q, 'Go on at')
   await until('when', async () => (await q.text('.limit h3'))?.startsWith('Goes on by itself at'))
+  await d.task({ id: b.id, seen: now() + 9 })
+  const list = await c.open('task.html', [380, 760])
+  await until('it is not called done', () => list.run(`[...document.querySelectorAll('#list section')].some(s => s.textContent.startsWith('Working') && /Second.*Goes on by itself/.test(s.textContent))`))
+  await list.close()
+  await q.cdp('Page.bringToFront')
   await go(q, 'Don’t')
   await until('taken back', () => d.tasks.get(b.id).state === 'stopped')
   // The time has passed.
@@ -1475,7 +1485,7 @@ test('UI-15 a background browser as a small picture, only while he looks, and in
   const server = createServer(async (q, r) => {
     if (q.method === 'POST') for await (const part of q) posted += part
     read ||= q.url === '/a'
-    r.setHeader('Content-Type', 'text/html').end('<title>Sign in</title><body style="margin:0;background:#cde"><form method=post><input name=user value=charles style="position:absolute;left:100px;top:100px"><button style="position:absolute;left:0;top:200px;width:900px;height:300px">Sign in</button></form>')
+    r.setHeader('Content-Type', 'text/html').end('<title>Sign in</title><body style="margin:0;background:#cde"><form method=post><input name=user value=charles style="position:absolute;left:100px;top:100px"><button name=wrong value=1 style="position:absolute;left:0;top:150px;width:900px;height:50px">Other action</button><button style="position:absolute;left:0;top:200px;width:900px;height:300px">Sign in</button></form>')
   })
   await new Promise(done => server.listen(0, '127.0.0.1', done))
   server.unref()
@@ -1499,7 +1509,8 @@ test('UI-15 a background browser as a small picture, only while he looks, and in
   await until('the page is his', async () => (await p.text('.wall-one'))?.includes('Yours now'))
   const at_ = await p.run(`(() => { const r = document.querySelector('.hands').getBoundingClientRect(); return [r.x + r.width / 4, r.y + r.height / 2] })()`)
   for (const type of ['mousePressed', 'mouseReleased']) await p.cdp('Input.dispatchMouseEvent', { type, x: at_[0], y: at_[1], button: 'left', clickCount: 1 })
-  await until('his own click sends the form', () => posted === 'user=charles')
+  await until('his own click sends the form', () => posted)
+  assert.equal(posted, 'user=charles', 'a half-resolution preview must not send the other action')
   await push('Hand back')
   await until('handed back', async () => (await p.text('#tip'))?.includes('has its page back'), 10_000)
   await push('Open the task')

@@ -25,12 +25,14 @@ function inspect(url, before, capture) {
         // One he stopped in the middle would begin anew.
         if (!e.paused || e.srcObject || e.currentTime > 5 && !e.ended) return false
       } else if (e instanceof HTMLSelectElement) {
-        if ([...e.options].some(o => o.selected !== o.defaultSelected)) return false
+        // Where the page names none, Chrome shows the first.
+        if ([...e.options].some((o, i) => o.selected !== o.defaultSelected && (i || e.multiple))) return false
       } else if (/^(checkbox|radio)$/.test(e.type) ? e.checked !== e.defaultChecked :
         !/^(hidden|button|reset|submit|image)$/.test(e.type) && e.value) return false
     }
     for (const e of root.querySelectorAll('*')) {
-      const shadow = chrome.dom.openOrClosedShadowRoot(e)
+      // Chrome throws for a drawing or a formula, and neither can have one.
+      const shadow = e instanceof HTMLElement && chrome.dom.openOrClosedShadowRoot(e)
       if (shadow && !safe(shadow)) return false
     }
     return true

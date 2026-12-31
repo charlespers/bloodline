@@ -10,6 +10,7 @@ use url::Url;
 mod browser;
 #[path = "keys_cli.rs"]
 mod cli;
+pub(super) use cli::read;
 #[path = "keys_code.rs"]
 pub(super) mod code;
 #[path = "keys_page.rs"]
@@ -168,6 +169,84 @@ pub(super) fn renew(ws: &Arc<Workspace>, name: &str, old: &login::Login, generat
     result.map(|()| Some(true))
 }
 
+// A password saved here and one in a manager share the same limit, even across restarts.
+static BUSY: Mutex<Vec<String>> = Mutex::new(Vec::new());
+struct Attempt(String);
+impl Drop for Attempt {
+    fn drop(&mut self) {
+        BUSY.lock().unwrap().retain(|id| id != &self.0);
+    }
+}
+impl Attempt {
+    fn new(id: String) -> Result<Self> {
+        let mut busy = BUSY.lock().unwrap();
+        if busy.contains(&id) {
+            return Err("Already signing in to this account.".into());
+        }
+        busy.push(id.clone());
+        Ok(Self(id))
+    }
+    fn reserve(&self, ws: &Workspace) -> Result<()> {
+        // Reserve before sending: a crash, lost reply or another login name
+        // must never buy a third attempt.
+        ws.change(|tx, _| {
+            let sql = "INSERT INTO key_attempt VALUES (?,1) ON CONFLICT(account) DO UPDATE SET attempts=attempts+1 WHERE attempts<2";
+            if tx.execute(sql, [&self.0])? == 0 {
+                return Err(Fault::new("blocked", LIMIT));
+            }
+            Ok(())
+        })
+        .map_err(|e| e.message)
+    }
+    fn confirm(&self, ws: &Workspace) {
+        let _ = ws.change(|tx, _| Ok(tx.execute("DELETE FROM key_attempt WHERE account=?", [&self.0])?));
+    }
+}
+
+// As with a manager, only a fresh, inert sign-in form receives the password. Never the page an agent controls.
+pub fn agent(script: &crate::script::Script, url: &Url, name: &str, user: &str, live: impl Fn() -> bool + Sync) -> Result<Vec<Value>> {
+    let ws = &script.asks.ws;
+    let epoch = vault::epoch();
+    let check = || {
+        allowed(ws, url)?;
+        if !live() || epoch != vault::epoch() {
+            return Err(STOP.to_string());
+        }
+        Ok(())
+    };
+    check()?;
+    if !paths::sign_in(url.as_str()) {
+        return Err("Open the sign-in page first. It was not filled in.".into());
+    }
+    let manual = "Use signIn for a one-time code.";
+    let inspect = || page::get(url).and_then(|f| if f.code.is_none() { Ok(f) } else { Err(manual.into()) });
+    let origin = url.origin().ascii_serialization();
+    let ((account, password), form) = match paths::config()?.secrets.get(name) {
+        None => (passwords::fill(name, &origin)?, inspect()?),
+        Some(secret) if secret.origin == origin && !user.is_empty() => {
+            let form = inspect()?;
+            // A configured command, unlike a password saved for agents, doesn't authorize a send.
+            let mut q = ask::card(Kind::SignIn, "Sign in with a configured secret?", name, "Sign in");
+            q.facts = vec![("Send to".into(), form.action.to_string()), ("Account".into(), user.into())];
+            if script.asks.ask(&script.thread, &script.job, q, None, || check().is_err()) != Some(true) {
+                return Err(STOP.into());
+            }
+            let (program, args) = secret.command.split_first().ok_or(STOP)?;
+            ((user.into(), cli::run(std::process::Command::new(program).args(args), || check().is_err())?), form)
+        }
+        _ => return Err("Check the secret’s site and enter the user name. It was not filled in.".into()),
+    };
+    let attempt = Attempt::new(attempts(ws, url, &account)?)?;
+    check::web(Some(true), || check().is_err())?;
+    check()?;
+    attempt.reserve(ws)?;
+    check()?;
+    let jar = form.submit(&account, &password, None, || Err(manual.into()))?;
+    check()?;
+    attempt.confirm(ws);
+    Ok(jar)
+}
+
 fn save(
     ws: &Arc<Workspace>,
     name: &str,
@@ -194,24 +273,7 @@ fn save(
         Ok(())
     };
     check()?;
-    // Never race two sends for one account. The same account can have
-    // different names, and a successful save clears only its own failures.
-    static BUSY: Mutex<Vec<String>> = Mutex::new(Vec::new());
-    struct Attempt(String);
-    impl Drop for Attempt {
-        fn drop(&mut self) {
-            BUSY.lock().unwrap().retain(|id| id != &self.0);
-        }
-    }
-    let id = if b.browser() { paths::key(name) } else { attempts(ws, url, account)? };
-    let attempt = {
-        let mut busy = BUSY.lock().unwrap();
-        if busy.contains(&id) {
-            return Err("Already signing in to this account.".into());
-        }
-        busy.push(id.clone());
-        Attempt(id)
-    };
+    let attempt = Attempt::new(if b.browser() { paths::key(name) } else { attempts(ws, url, account)? })?;
     let cookies = if b.browser() {
         browser::take(ws, url, seen.at, check)?
     } else {
@@ -238,16 +300,7 @@ fn save(
             None
         };
         check()?;
-        // Reserve before sending: a crash, lost reply or another login name
-        // must never buy a third attempt.
-        ws.change(|tx, _| {
-            let sql = "INSERT INTO key_attempt VALUES (?,1) ON CONFLICT(account) DO UPDATE SET attempts=attempts+1 WHERE attempts<2";
-            if tx.execute(sql, [&attempt.0])? == 0 {
-                return Err(Fault::new("blocked", LIMIT));
-            }
-            Ok(())
-        })
-        .map_err(|e| e.message)?;
+        attempt.reserve(ws)?;
         check()?;
         form.submit(account, &pw, code, || {
             let code = digits()?;
@@ -272,7 +325,7 @@ fn save(
         },
     )?;
     if !b.browser() {
-        let _ = ws.change(|tx, _| Ok(tx.execute("DELETE FROM key_attempt WHERE account=?", [&attempt.0])?));
+        attempt.confirm(ws);
     }
     lost::renewed(name);
     Ok(())

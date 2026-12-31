@@ -293,9 +293,8 @@ fn work(ws: &Arc<Workspace>, task: &str, stopped: &Arc<Control>) -> Result<()> {
         let engine = engine.ok_or("No AI plan is connected. Connect a plan first.")?;
         // A routine or another agent can append to a user-owned task.
         // Task ownership alone is not consent for a metered turn.
-        if (api::IDS.contains(&engine.as_str()) || matches!(accounts::kind(&engine), "copilot" | "grok"))
-            && ["routine", "run", "wake", "source"].iter().any(|k| data.get(*k).is_some())
-        {
+        let by_itself = ["routine", "run", "wake", "source"].iter().any(|k| data.get(*k).is_some());
+        if by_itself && (api::IDS.contains(&engine.as_str()) || matches!(accounts::kind(&engine), "copilot" | "grok")) {
             return Err("Only a personal message can start this engine.".into());
         }
         if data["kind"] == "diagnosis" {
@@ -311,7 +310,8 @@ fn work(ws: &Arc<Workspace>, task: &str, stopped: &Arc<Control>) -> Result<()> {
             ws.change(|tx, c| tasks::say(tx, c, task, "note", "done", &notes.join("\n"), &json!({"message":number})))?;
         }
         let plan = plans::current(ws, &engine)?;
-        if plan["retryAt"].as_f64().is_some_and(|t| t > super::routines::now_secs()) {
+        // What he sends himself is tried all the same: he may have paid for more since.
+        if by_itself && plan["retryAt"].as_f64().is_some_and(|t| t > super::routines::now_secs()) {
             return Err(plans::until(&plan["retryAt"]));
         }
         if plan["enabled"] != true {
@@ -469,6 +469,12 @@ fn work(ws: &Arc<Workspace>, task: &str, stopped: &Arc<Control>) -> Result<()> {
         }
         ws.change(|tx, c| {
             let ok = done.is_ok() && !stopped.stopped.load(Relaxed);
+            let mut plan = plans::get(tx, &turn.engine)?;
+            if ok && plan["retryAt"].as_f64().is_some_and(|t| t > crate::jobs::now()) {
+                plan["retryAt"] = json!(crate::jobs::now());
+                tx.execute("UPDATE engine SET record=? WHERE id=?", params![plan.to_string(), turn.engine])?;
+                c.add("engines", "engine", &turn.engine, plan)
+            }
             if let Some(total) = turn.data.get("total") {
                 tx.execute(
                     "INSERT OR REPLACE INTO engine_total VALUES(?,?,?)",

@@ -13,6 +13,7 @@ from contextlib import ExitStack
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from exam.sites import ExamServer
 from exam2.sites import Exam2Server
 from exam3.sites import Exam3Server

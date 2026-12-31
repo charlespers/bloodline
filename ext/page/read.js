@@ -73,7 +73,8 @@
     if (role === 'navigation' || role === 'banner' || role === 'contentinfo' || role === 'complementary' || role === 'search') {
       return true;
     }
-    const sig = `${el.id || ''} ${typeof el.className === 'string' ? el.className : ''}`;
+    // In a table "header" is one of its own rows, or says that they stay in view.
+    const sig = `${el.id || ''} ${typeof el.className === 'string' ? el.className : ''}`.replace(/^T/.test(tag) ? /header|footer/gi : '', '');
     if (sig.trim() && BOILERPLATE_RE.test(sig) && !POSITIVE_RE.test(sig)) {
       // Don't drop a giant container that holds the whole document's main content
       if (el.querySelector('main, article, h1')) return false;
@@ -149,7 +150,8 @@
         best = el;
       }
     }
-    return best;
+    // The longest of many comments is a part, and the rest would be missing without a word.
+    return visibleTextLen(best) < bodyChars * 0.3 ? body : best;
   }
 
   function isEditableOrFormValue(el) {

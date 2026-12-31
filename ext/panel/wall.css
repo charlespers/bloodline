@@ -35,7 +35,7 @@ body[data-view='screen']:has(.wall, .wall-one) #talk { padding: var(--side) var(
 .yours .view { outline: 2px solid var(--accent); }
 .wall-one figcaption { display: flex; gap: 14px; align-items: center; justify-content: space-between; padding-top: 8px; font-size: 12px; color: var(--dim); min-height: 42px; }
 .wall-one figcaption span { min-width: 0; overflow-wrap: anywhere; }
-.wall-one figcaption .btn { flex: none; font-size: 13px; }
+.wall-one figcaption .btn { flex: none; }
 .wall-one .about { display: grid; gap: 14px; align-content: start; min-width: 0; }
 .wall-one .now { margin: 0; overflow-wrap: anywhere; }
 .wall-one .now.asks { color: var(--ask); }

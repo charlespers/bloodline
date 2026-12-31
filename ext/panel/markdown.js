@@ -41,7 +41,11 @@ export function blocks(text) {
       for (; j < lines.length; j++) {
         const n = lines[j]
         const f = n.trim().match(/^(`{3,}|~{3,})/)?.[1]
-        if (f && (!fence || f.startsWith(fence))) fence = fence ? null : f
+        if (f && !fence && indent(n) <= at && blank(lines[j - 1])) break
+        if (f && (!fence || f.startsWith(fence))) {
+          fence = fence ? null : f
+          continue
+        }
         if (fence || blank(n) || indent(n) > at || ITEM.test(n)) continue
         if (blank(lines[j - 1]) || starts(n)) break
       }

@@ -223,7 +223,7 @@ impl Outline<'_> {
         }
         // Chrome exposes the internals as spinbuttons, but fill needs the input.
         let picker = matches!(role.as_ref(), "Date" | "DateTime" | "InputTime" | "ColorWell");
-        let usable = picker || USABLE.contains(&role.as_ref());
+        let usable = picker || role == "DisclosureTriangle" || USABLE.contains(&role.as_ref());
         if !usable && !LANDMARKS.contains(&role.as_ref()) || (role.starts_with("im") && n.name.value.text().trim().is_empty()) {
             return self.children(n, depth, out, skip_text);
         }

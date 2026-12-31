@@ -102,9 +102,7 @@ impl Browser {
         // With a token set, Blood refuses pages local files.
         command.env("BLOOD_BROWSER_TOKEN", paths::random());
         crate::session::room::headless(&mut command);
-        let browser = Browser::start(command, false)?;
-        browser.guard().inspect_err(|_| browser.stop())?;
-        Ok(browser)
+        Browser::start(command, false, true)
     }
     /// `window` shows it, with that profile. Otherwise it is headless and keeps nothing.
     pub fn chrome(profile: &std::path::Path, window: Option<&str>, login: &str) -> Result<Arc<Browser>> {
@@ -126,21 +124,17 @@ impl Browser {
                     // Built-in extensions can start hidden pages even with --disable-extensions.
                     "--disable-component-extensions-with-background-pages",
                     "--no-startup-window",
-                    // Otherwise every context runs built-in extensions and renders a separate address bar popup.
-                    "--disable-component-extensions-with-background-pages",
                     // Chrome sends a background fetch itself, where nothing can hold it. A sandboxed frame with a process of its own
                     // runs before we hear of it.
                     "--disable-features=BackgroundFetch,IsolateSandboxedIframes,WebUIOmniboxPopup",
                 ])
             }
         };
-        let browser = Browser::start(command, true)?;
+        let browser = Browser::start(command, true, window.is_none())?;
         if window.is_some() {
             let mut list = WINDOWS.lock().unwrap();
             list.retain(|(_, b)| b.strong_count() > 0);
             list.push((login.into(), Arc::downgrade(&browser)));
-        } else {
-            browser.guard().inspect_err(|_| browser.stop())?;
         }
         Ok(browser)
     }
@@ -152,43 +146,32 @@ impl Browser {
             .args(["--disable-extensions", "--disable-background-networking", "--disable-component-update", "--disable-sync"])
             .args(["--host-resolver-rules=MAP * ~NOTFOUND"])
             .arg(format!("--user-data-dir={}", profile.display()));
-        Browser::start(command, true)
+        Browser::start(command, true, false)
     }
     pub fn deny_downloads(&self, context: &str) -> Result<()> {
         let options = json!({"browserContextId":context,"behavior":"deny","eventsEnabled":true});
         self.call(None, "Browser.setDownloadBehavior", options, crate::session::SOON).map(drop)
     }
     /// Every page and worker is announced and waits until what it sends comes by us.
-    pub fn guard(&self) -> Result<()> {
+    pub fn guard(&self, timeout: Duration) -> Result<()> {
         self.catching.store(true, Relaxed);
         let kinds = ["page", "service_worker", "shared_worker", "iframe"].map(|t| json!({ "type": t }));
         let all = json!({"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true,"filter":kinds});
-        let done = self.call(None, "Target.setAutoAttach", all, Duration::from_secs(5)).map(drop);
+        let done = self.call(None, "Target.setAutoAttach", all, timeout).map(drop);
         self.catching.store(false, Relaxed);
         done
     }
     // Linux ties the child to its launching thread, not just the daemon.
     // Always start on the writer thread, for both pipes and Unix sockets.
     fn spawn(command: &mut Command) -> Result<Child> {
-        #[cfg(target_os = "linux")]
-        unsafe {
-            let parent = libc::getpid();
-            command.pre_exec(move || {
-                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 || libc::getppid() != parent {
-                    return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
-                }
-                Ok(())
-            });
-        }
-        command
-            .process_group(0)
+        paths::tied(command, libc::SIGKILL)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| format!("{}: {e}", command.get_program().display()))
     }
-    fn start(mut command: Command, holds: bool) -> Result<Arc<Browser>> {
+    fn start(mut command: Command, holds: bool, guard: bool) -> Result<Arc<Browser>> {
         if asks::paused() {
             return Err("Agents are paused.".into());
         }
@@ -226,7 +209,9 @@ impl Browser {
         let browser = Self::connected(child, out, holds, None);
         let reader = browser.clone();
         thread::spawn(move || reader.read(ours));
-        browser.call(None, "Browser.getVersion", json!({}), Duration::from_secs(15)).inspect_err(|_| browser.stop())?;
+        let timeout = Duration::from_secs(15);
+        let ready = if guard { browser.guard(timeout) } else { browser.call(None, "Browser.getVersion", json!({}), timeout).map(drop) };
+        ready.inspect_err(|_| browser.stop())?;
         Ok(browser)
     }
     fn connected(child: Child, out: mpsc::Sender<String>, holds: bool, bidi: Option<bidi::Bridge>) -> Arc<Self> {
@@ -643,8 +628,6 @@ struct Gates {
     pressed: HashSet<String>,
     drafts: HashSet<String>,
     undo: HashMap<String, String>,
-    /// What may still go to a site to sign in there: its page, and a user name or password he saved for it.
-    enter: HashMap<String, Vec<(String, zeroize::Zeroizing<String>)>>,
     tasks: HashMap<String, TaskPage>,
     blocked: HashSet<(String, String)>,
     receipts: HashMap<(String, String), Expect>,
@@ -1171,18 +1154,6 @@ impl Browser {
                 pass();
                 return true;
             }
-            // He saved it so that agents sign in with it. This one request, to the site it is for, needs no second yes.
-            if !active
-                && method == "POST"
-                && matches!(kind, "Document" | "Fetch" | "XHR")
-                && let Some(all) = gates.enter.get_mut(&context)
-                && let before = all.len()
-                && let () = all.retain(|(page, v)| !(own_site(page, url) && holds(body.unwrap_or_default(), v, false)))
-                && all.len() < before
-            {
-                pass();
-                return true;
-            }
             let free = !active || gates.prechecked.contains(&context) || runs;
             if plain_read(r) && (method == "OPTIONS" || free && !gates.blocked.contains(&key)) {
                 pass();
@@ -1251,7 +1222,6 @@ impl Browser {
                     g.drafts.remove(&context);
                     g.pressed.remove(&context);
                     g.undo.remove(&context);
-                    g.enter.remove(&context);
                     g.tasks.remove(&context);
                     g.active.remove(&context);
                 }
@@ -1423,18 +1393,6 @@ impl Browser {
         let mut g = self.gates.lock().unwrap();
         if let Some(context) = g.targets.values().find(|p| p.target == target).map(|p| p.context.clone()) {
             g.drafts.insert(context);
-        }
-    }
-    /// One request that carries `value` may go to the site of `page`, to sign in there.
-    pub fn enter(&self, target: &str, page: &str, value: &str) {
-        let mut g = self.gates.lock().unwrap();
-        // Something short is in many requests by chance.
-        if value.chars().count() > 4
-            && let Some(context) = g.targets.values().find(|p| p.target == target).map(|p| p.context.clone())
-        {
-            let all = g.enter.entry(context).or_default();
-            all.retain(|(_, v)| v.as_str() != value);
-            all.push((page.into(), value.to_owned().into()));
         }
     }
     /// The agent goes elsewhere with this tab, after a no too.

@@ -122,18 +122,6 @@
     }
   }
 
-  const sendMsg = (msg) =>
-    new Promise((resolve) => {
-      try {
-        chrome.runtime.sendMessage(msg, (res) => {
-          void chrome.runtime.lastError;
-          resolve(res || {});
-        });
-      } catch {
-        resolve({});
-      }
-    });
-
   function restore() {
     for (const node of activeNodes) {
       if (node.nodeValue === translated.get(node)) {
@@ -203,7 +191,7 @@
       return { ok: false, ...res };
     }
     if (!res) {
-      const fb = await sendMsg({
+      const fb = await UI.sendMsg({
         type: 'page.translate.batch',
         texts,
         sourceLang,

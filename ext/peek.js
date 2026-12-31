@@ -1,8 +1,10 @@
 // Shift+click on a link opens it in the other half of the window. Runs in every page, and leaves alone what the page handles itself.
 addEventListener('click', e => {
-  if (!e.isTrusted || e.defaultPrevented || !e.shiftKey || e.ctrlKey || e.metaKey || e.altKey || e.button) return
+  // Without an id the panel was updated under this page, and the link is Chrome's again.
+  if (!chrome.runtime?.id || !e.isTrusted || e.defaultPrevented || !e.shiftKey || e.ctrlKey || e.metaKey || e.altKey || e.button) return
   const a = e.composedPath().find(n => n instanceof HTMLAnchorElement && n.href)
-  if (!a || !/^https?:$/.test(a.protocol) || a.href.split('#')[0] === location.href.split('#')[0]) return
+  // Without an id the panel was updated under this page, and Chrome opens the link as it does without us.
+  if (!a || !chrome.runtime.id || !/^https?:$/.test(a.protocol) || a.href.split('#')[0] === location.href.split('#')[0]) return
   e.preventDefault()
   chrome.runtime.sendMessage({ peek: a.href })
 })

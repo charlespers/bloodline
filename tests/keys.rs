@@ -36,7 +36,7 @@ impl Shop {
                 let Some(line) = lines.next() else { continue };
                 let headers = lines.take_while(|l| !l.is_empty()).collect::<Vec<_>>();
                 let response = if line.starts_with("GET /login ") {
-                    format!("200 OK\r\nSet-Cookie: prior=one; Path=/\r\n\r\n{}", html.lock().unwrap())
+                    format!("200 OK\r\nContent-Type: text/html\r\nSet-Cookie: prior=one; Path=/\r\n\r\n{}", html.lock().unwrap())
                 } else if line.starts_with("GET /window ") {
                     "303 See Other\r\nSet-Cookie: sid=fixture; Path=/; HttpOnly\r\nLocation: /ready\r\n\r\n".into()
                 } else if line.starts_with("GET /ready ") && headers.iter().any(|s| s.contains("sid=fixture")) {
@@ -381,5 +381,42 @@ fn no_password_goes_out_when_the_code_is_declined_or_the_site_is_blocked() {
         assert_eq!(event(&mut r)["saved"], false);
         assert!(s.posts.lock().unwrap().is_empty());
     }
+    nothing_written(&s.h.dir);
+}
+
+#[test]
+fn the_agent_can_inspect_cookie_names_but_not_private_values() {
+    let s = Shop::new();
+    assert_eq!(s.yes(&s.question("op"))["saved"], true);
+    for engine in ["chrome", "blood"] {
+        has!(s.h.cli(engine, &["session", "--engine", engine, "--login", "op"]), "Signed in");
+        let text = s.h.run(engine, &format!("await open('{}/orders');return (await context.cookies()).map(c=>[c.name,c.value])", s.url));
+        has!(text, "sid");
+        assert!(!text.contains("fixture"), "{engine}: {text}");
+    }
+}
+
+#[test]
+fn a_saved_password_signs_in_without_entering_the_live_page() {
+    let s = Shop::new();
+    fs::write(s.h.dir.join("secret-tool"), "#!/bin/sh\ncase $1 in store) cat > \"$0.key\";; lookup) cat \"$0.key\";; esac").unwrap();
+    s.ws("login.protect", json!({}));
+    let name = s.ws("password.add", json!({"site":s.url,"user":"alice","password":PW}))["name"].clone();
+    *s.form.lock().unwrap() = format!(
+        r#"{FORM}<script>
+const p=document.querySelector('[name=pw]');
+p.oninput=()=>{{p.type='text';document.title=localStorage.copy=p.value;history.replaceState(null,'','/changed')}}
+</script>"#
+    );
+    for engine in ["chrome", "blood"] {
+        s.h.cli(engine, &["session", "--engine", engine]);
+        let out = s.h.run(engine, &format!(
+            "await open('{}/login');await fillSecret('[name=pw]',{name});return page.evaluate(()=>document.querySelector('[name=pw]').value || localStorage.copy ? 'exposed' : 'protected')",s.url
+        ));
+        has!(out, "protected");
+        has!(s.h.run(engine, &format!("await fillSecret('[name=pw]',{name})")), "signed-out");
+        has!(s.h.run(engine, &format!("await open('{}/orders');return snap()", s.url)), "Invoice 42");
+    }
+    assert_eq!(s.posts.lock().unwrap().as_slice(), ["POST /session HTTP/1.1 user=alice&pw=private%26word"; 2]);
     nothing_written(&s.h.dir);
 }

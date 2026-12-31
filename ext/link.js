@@ -158,6 +158,8 @@ function take(m) {
     const w = waiting.get(m.id)
     waiting.delete(m.id)
     if (!w) return
+    // Only a daemon from before an update doesn't know what this panel asks.
+    if (m.error?.code === 'unknown') m.error.message = 'Bloodline from before the update still runs, because something is open. This works once it has ended. To end it now, run in a terminal: bloodline stop --force'
     return m.error ? w.reject(new Fault(m.error.code, m.error.message)) : w.resolve(m.ok)
   }
   heard.forEach(f => f(m))

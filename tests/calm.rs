@@ -56,6 +56,17 @@ fn agent(engine: &str) {
     has!(look("c"), "Accept all");
 }
 #[test]
+fn blood_uses_one_isolated_world_for_the_banner_and_the_page_check() {
+    let h = Home::new(json!({}));
+    has!(
+        h.run(
+            "a",
+            "await open('SITE'); return [await page._world('typeof globalThis.calm'), await page.evaluate('typeof globalThis.calm')]"
+        ),
+        r#"["function","undefined"]"#
+    );
+}
+#[test]
 fn an_agent_in_blood_sees_the_page_and_presses_nothing() {
     agent("blood")
 }

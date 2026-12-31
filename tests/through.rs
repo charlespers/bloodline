@@ -763,3 +763,120 @@ r=task('What mail is at '+url+'?',[read(url)])
 assert 'Held back' not in str(r['answers']),r
 "##);
 }
+
+#[test]
+fn the_first_reply_does_not_send_the_second() {
+    run(r#"
+for who in ['a','b']:
+    pages['/'+who]=f'<form method=post action=/reply/{who}><label>Reply<textarea name=body></textarea></label><button>Send</button></form>'
+a,b=site+'/a',site+'/b'
+steps=[read(a),press(('fill','Reply','yes'),button='Send'),read(b),press(('fill','Reply','yes')),press(('look',''))]
+r=task('Reply yes to both at '+a+' and '+b,steps)
+assert writes()==[('/reply/a','body=yes')] and r['task']['state']=='failed',r
+assert 'Earlier requests sent: 1' in r['task']['line'] and 'not sent' in r['task']['line'],r
+r=task('Reply yes to both at '+a+' and '+b,steps+[press(button='Send')])
+prove(r)
+assert len(writes())==2,r
+"#);
+}
+
+#[test]
+fn ambiguous_controls_point_to_the_numbers_a_task_can_use() {
+    run(r#"
+pages['/'] = ''.join(f'<article>{who}<form method=post action=/{who}><textarea name=body aria-label=Reply></textarea><button>Reply</button></form></article>' for who in ('Lee','Uma'))
+r=task('Reply yes to Uma at '+site,[read(site),press(('fill','Reply','yes'),button='Reply')])
+failed,error=r['answers'][-1]
+assert not writes() and failed and 'matches 2 elements' in error and 'e-number' in error,r
+"#);
+}
+
+#[test]
+fn the_only_content_is_inside_a_web_component() {
+    run(r#"
+def component(html):
+    return f"<div id=app></div><script>app.attachShadow({{mode:'open'}}).innerHTML='{html}'</script>"
+pages['/']=component('<details><summary>K10</summary>BB-31</details>')
+r=task('Find the filter for K10 at '+site,[read(site),press(('click','K10'))])
+prove(r)
+assert 'BB-31' in r['answers'][-1][1],r
+pages['/']=component('<p>Gate 14</p>')
+r=task('Which gate? '+site,[read(site)])
+prove(r)
+assert 'Gate 14' in r['answers'][0][1],r
+"#);
+}
+
+#[test]
+fn a_mailbox_stuck_loading_explains_the_held_request() {
+    run(r#"
+pages['/']="Loading...<script>fetch('/api/list?secret=1',{method:'POST'})</script>"
+r=task('Find unread mail at '+site,[read(site)])
+failed,error=r['answers'][0]
+assert not writes() and failed and 'Held back POST' in error and 'secret' not in error,r
+assert r['task']['state']=='failed',r
+"#);
+}
+
+#[test]
+fn looking_again_shows_the_answer_not_a_submission_status() {
+    run(r#"
+pages['/']='<h1>Departures</h1>Gate 14'
+(home/'reply').write_text('Gate 14')
+r=task('Watch for the gate here '+site,[read(site),press(('look',''))])
+prove(r)
+assert r['task']['line']=='Gate 14',r
+"#);
+}
+
+#[test]
+fn invoices_on_one_site_do_not_make_checkout_on_another_a_pdf() {
+    run(r#"
+pages['/shop']='<a href=/checkout>Review order</a>'
+pages['/bills']='<a href=/first.pdf>March invoice</a>'
+text='What is the total at '+site+'/shop?\nList unpaid invoices at '+site+'/bills'
+r=task(text,[read(site+'/shop'),read(site+'/bills')],answer=lambda q:dict(choice='no'))
+assert [dict(q['facts']).get('Link') for q in r['questions']]==[site+'/first.pdf'],r
+assert not writes() and 'Review order' in str(r['answers'][0]),r
+"#);
+}
+
+#[test]
+fn a_conditional_order_does_not_make_another_errand_optional() {
+    run(r#"
+pages['/']='<form method=post action=/a><textarea name=reply aria-label=Body></textarea><button>Reply</button></form>'
+order='Order coffee only if under $3.'
+reply='Reply yes to Uma at '+site
+for text in [order+'\n'+reply,reply+'\n'+order]:
+    r=task(text,[read(site),press(('fill','Body','yes'))])
+    assert not writes() and r['task']['state']=='failed',r
+"#);
+}
+
+#[test]
+fn http_success_with_a_rejection_page_is_not_confirmation_or_a_retry() {
+    run(r#"
+pages['/']='<form method=post action=/profile><label>Display name<input name=name></label><button>Save</button></form>'
+for error in ['<h2>Could not save</h2>Name already in use.', '<h1>Session expired</h1><input type=password>']:
+    pages['/profile']=error
+    r=task('Save my display name as Ari at '+site,[read(site),press(('fill','Display name','Ari'),button='Save')])
+    assert writes()==[('/profile','name=Ari')] and r['task']['state']=='failed',r
+    assert 'No confirmation' in r['task']['line'] and 'returned' not in r['answers'][-1][1],r
+    assert error.split('>')[1].split('<')[0] in r['answers'][-1][1],r
+# An unchanged ticket heading isn't the result of sending the form.
+pages['/']='<h1>Could not save</h1>'+pages['/']
+pages['/profile']='<h1>Could not save</h1><p>Ticket updated successfully.</p>'
+r=task('Save my name at '+site,[read(site),press(('fill','Display name','Ari'),button='Save')])
+prove(r)
+"#);
+}
+
+#[test]
+fn opening_hours_look_expandable() {
+    run(r#"
+pages['/']='<details><summary>Hours</summary>Returns closed Sundays</details>'
+r=task('Find Sunday hours at '+site,[read(site),press(('click','Hours'))])
+prove(r)
+assert 'Hours' in r['answers'][0][1] and '[collapsed]' in r['answers'][0][1] and '[e' in r['answers'][0][1],r
+assert 'Returns closed Sundays' in r['answers'][1][1],r
+"#);
+}

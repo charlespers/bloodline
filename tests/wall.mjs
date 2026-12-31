@@ -270,6 +270,18 @@ test('a task: what it does, a question of it, a word to it, and an end to it', a
   await says(p, 'No agent is at work.')
   assert.deepEqual(p.errors, [])
 })
+test('a task that asks him something can still have its page taken over', async (d, c, s) => {
+  writeFileSync(join(d.home, 'claude'), readFileSync(join(import.meta.dirname, 'common/claude.py'), 'utf8').replace("if name=='read':", "if name=='ask': a=dict(text=what)\n        elif name=='read':"), { mode: 0o700 })
+  await d.ws('engine.enable', { id: 'claude', enabled: true })
+  const { id } = await d.ws('task.new', { engine: 'claude', title: 'Order a lamp', text: `read ${s.url}/mail\nask Which colour?` })
+  const p = await c.open('task.html?id=' + id, [400, 900])
+  await says(p, 'Which colour?')
+  await press(p, 'See its page')
+  await p.press('Take over', `[...document.querySelectorAll('.look button')].find(b => b.checkVisibility() && b.textContent === 'Take over')`)
+  await says(p, 'Yours now')
+  await says(p, 'Which colour?', '.now')
+  assert.equal((await text(p, '.now')).match(/Asks you/g).length, 1)
+})
 test('an agent in a terminal: by its name, a word to it comes with its next step, and its browser can be stopped alone', async (d, c, s) => {
   await d.agent('demo', s.url + '/shop')
   await d.hook('demo', 'UserPromptSubmit', { prompt: 'Compare the lamps' })

@@ -17,7 +17,7 @@ use std::time::Duration;
 use std::{fs, thread};
 
 pub const LONGEST: Duration = Duration::from_secs(12 * 3600);
-pub type Out = Arc<Mutex<UnixStream>>;
+pub type Out = Arc<(UnixStream, Mutex<()>)>;
 
 pub fn card(kind: Kind, title: &str, words: &str, yes: &str) -> Ask {
     let choices = [("yes", yes), ("no", "No")].map(|(key, label)| Choice { key: key.into(), label: label.into(), danger: false }).into();
@@ -84,8 +84,9 @@ struct Chat {
     // Job, question as shown and request id. Never re-elicit after a chat declines to show it.
     shown: Vec<(String, Value, String)>,
 }
-fn send(out: &Out, message: Value) {
-    let _ = out.lock().unwrap().write_all((message.to_string() + "\n").as_bytes());
+pub fn send(out: &Out, message: String) -> bool {
+    let _guard = out.1.lock().unwrap();
+    (&out.0).write_all((message + "\n").as_bytes()).is_ok()
 }
 impl Chat {
     fn show(&mut self, q: &Value) {
@@ -100,14 +101,14 @@ impl Chat {
         let field = |k: &str| c[k].as_str().unwrap_or_default();
         let message = format!("{}\n\n{}{picture}\n\nApprove means \"{}\". Request {id}", field("title"), field("text"), field("yes"));
         let params = json!({"message":message,"requestedSchema":{"type":"object","properties":{}}});
-        send(&self.out, json!({"jsonrpc":"2.0","id":request,"method":"elicitation/create","params":params}));
+        send(&self.out, json!({"jsonrpc":"2.0","id":request,"method":"elicitation/create","params":params}).to_string());
         self.shown.push((job.into(), json!({"id":id,"hash":q["hash"]}), request));
     }
     fn withdraw(&mut self, id: Option<&str>) {
         for (_, _, request) in self.shown.extract_if(.., |(_, q, _)| id.is_none_or(|id| q["id"] == id)) {
             if !request.is_empty() {
                 let params = json!({"requestId":request,"reason":"It was answered elsewhere, or is no longer needed."});
-                send(&self.out, json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":params}));
+                send(&self.out, json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":params}).to_string());
             }
         }
     }
@@ -383,15 +384,9 @@ fn listen(
     send: impl FnOnce(String) + Send + 'static,
 ) -> Option<Child> {
     // A killed daemon cannot take its old notifications back itself.
-    #[cfg(target_os = "linux")]
-    unsafe {
-        command.pre_exec(|| {
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGINT);
-            Ok(())
-        });
-    }
+    paths::tied(&mut command, libc::SIGINT);
     let stdin = if input.is_some() { Stdio::piped() } else { Stdio::null() };
-    let mut c = command.process_group(0).stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut c = command.stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     if let (Some(text), Some(mut to)) = (input, c.stdin.take()) {
         thread::spawn(move || to.write_all(text.as_bytes()));
     }

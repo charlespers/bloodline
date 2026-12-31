@@ -8,10 +8,12 @@ pub type Secret = Zeroizing<String>;
 const LOCKED: &str = "Check the entry and unlock your manager’s command line tool. Then try again.";
 const WRONG: &str = "The entry needs this exact site and user name. Check both in your manager.";
 
-fn read(exe: &str, args: &[&str]) -> Result<Secret> {
+pub(in crate::workspace::parts::logins) fn read(exe: &str, args: &[&str]) -> Result<Secret> {
+    run(Command::new(exe).args(args), || false)
+}
+pub(super) fn run(cmd: &mut Command, over: impl Fn() -> bool + Sync) -> Result<Secret> {
     let start = Instant::now();
-    let mut cmd = Command::new(exe);
-    let out = paths::output(cmd.args(args), || start.elapsed() >= Duration::from_secs(30)).map_err(|_| LOCKED)?;
+    let out = paths::output(cmd, || over() || start.elapsed() >= Duration::from_secs(30)).map_err(|_| LOCKED)?;
     let mut text = Secret::new(String::from_utf8(out.stdout).map_err(|_| LOCKED)?);
     if !out.status.success() || text.len() > 262144 {
         return Err(LOCKED.into());
@@ -19,7 +21,7 @@ fn read(exe: &str, args: &[&str]) -> Result<Secret> {
     if text.ends_with('\n') {
         text.pop();
     }
-    Ok(text)
+    if text.is_empty() { Err(LOCKED.into()) } else { Ok(text) }
 }
 
 impl Key {

@@ -24,7 +24,8 @@ pub fn seconds(s: f64) -> Duration {
 pub struct Record {
     pub id: String,
     pub thread: String,
-    code: String,
+    #[serde(skip_deserializing)]
+    code: String, // Older versions require the field, not the script.
     pub background: bool,
     status: String,
     seconds: f64,
@@ -93,6 +94,7 @@ impl Record {
 enum Stage {
     Queued,
     Running,
+    Saving,
     Ended,
 }
 struct Progress {
@@ -106,7 +108,6 @@ pub struct Job {
     pub thread: String,
     /// None for a background job, which has a tab of its own.
     pub tab: Option<String>,
-    code: String,
     started: Instant,
     pub limit: f64,
     pub cancelled: Arc<AtomicBool>,
@@ -118,14 +119,12 @@ pub struct Job {
     change: Condvar,
 }
 impl Job {
-    pub fn new(thread: &str, code: &str, tab: Option<String>, limit: f64, wake: mpsc::Sender<Event>) -> Job {
-        let code = code.trim().lines().next().unwrap_or_default().chars().take(80).collect();
+    pub fn new(thread: &str, tab: Option<String>, limit: f64, wake: mpsc::Sender<Event>) -> Job {
         let progress = Mutex::new(Progress { stage: Stage::Queued, record: None, shown: tab.is_none() });
         Job {
             id: format!("j{}", &paths::random()[..8]),
             thread: thread.into(),
             tab,
-            code,
             started: Instant::now(),
             limit,
             cancelled: Arc::default(),
@@ -142,7 +141,7 @@ impl Job {
         &self.id
     }
     pub fn runs(&self) -> bool {
-        self.progress.lock().unwrap().stage == Stage::Running
+        matches!(self.progress.lock().unwrap().stage, Stage::Running | Stage::Saving)
     }
     pub fn ended(&self) -> bool {
         self.progress.lock().unwrap().stage == Stage::Ended
@@ -173,7 +172,7 @@ impl Job {
         let record = Record {
             id: self.id.clone(),
             thread: self.thread.clone(),
-            code: self.code.clone(),
+            code: String::new(),
             background: self.tab.is_none(),
             status: status.into(),
             seconds: self.started.elapsed().as_secs_f64(),
@@ -189,10 +188,16 @@ impl Job {
         if p.stage == Stage::Ended {
             return;
         }
-        if p.shown
+        // Hold this run's place while the disk is full, not an unbounded backlog of results.
+        while p.shown
             && let Err(e) = record.keep()
         {
-            eprintln!("The result of {} was not kept: {e}", self.id)
+            if p.stage == Stage::Queued || self.cancelled.load(Relaxed) {
+                eprintln!("The result of {} was not kept: {e}", self.id);
+                break;
+            }
+            p.stage = Stage::Saving;
+            p = self.change.wait_timeout(p, Duration::from_secs(1)).unwrap().0;
         }
         p.stage = Stage::Ended;
         p.record = Some(Arc::new(record));
@@ -210,6 +215,8 @@ impl Job {
             "being cancelled"
         } else if p.stage == Stage::Queued {
             "queued"
+        } else if p.stage == Stage::Saving {
+            "finished and waiting to save. Check disk space; do not run it again"
         } else if self.asking.load(Relaxed) {
             "waiting for the user, who can answer on their desktop, in this chat if it shows the question, or with \"bloodline approve\" in a terminal"
         } else {
@@ -217,7 +224,7 @@ impl Job {
         };
         let log = self.log.lock().unwrap();
         let last = log[log.len().saturating_sub(5)..].iter().map(|l| format!("\n  {}", l.chars().take(200).collect::<String>()));
-        Err(format!("Job {} is {stage} ({} s): {}{}", self.id, self.started.elapsed().as_secs(), self.code, last.collect::<String>()))
+        Err(format!("Job {} is {stage} ({} s){}", self.id, self.started.elapsed().as_secs(), last.collect::<String>()))
     }
 }
 

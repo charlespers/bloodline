@@ -69,13 +69,7 @@ impl RoutEnv {
         let mut stop = self.home.command(&["stop", "--force"]);
         stop.env("PATH", self.path_with_fake());
         let _ = stop.output();
-        // Wait briefly for the previous daemon's front socket to close before reconnecting.
-        for _ in 0..50 {
-            if UnixStream::connect(self.home.dir.join("bloodline.front")).is_err() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        self.home.wait_for_stop();
         self.ws_cmd(&["routine.list", "{}"]);
     }
 
@@ -740,13 +734,7 @@ fn time_09_long_task_survives_sigkill_and_resumes_with_checkpoint() {
     let pid = st["pid"].as_i64().unwrap() as i32;
     drop(f);
     unsafe { libc::kill(pid, libc::SIGKILL) };
-    // Wait until old process is dead and front socket refuses connections.
-    for _ in 0..50 {
-        if UnixStream::connect(env.home.dir.join("bloodline.front")).is_err() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    env.home.wait_for_stop();
 
     // Restart daemon: orphaned running run must be marked interrupted + resumable with checkpoint preserved!
     env.ws_cmd(&["routine.list", "{}"]);

@@ -8,6 +8,7 @@
   --ask: #8a5200;
   --bad: #b3261e;
   color-scheme: light;
+  accent-color: var(--accent);
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme]) {
@@ -45,6 +46,15 @@ button, textarea, input { font: inherit; color: inherit; margin: 0; }
 button { background: none; border: 0; padding: 0; text-align: start; cursor: pointer; }
 button:disabled, [aria-disabled='true'] { cursor: default; }
 a { color: var(--accent); text-underline-offset: 2px; }
+select { font: inherit; font-size: 13px; color: inherit; background: var(--bg); border: 1px solid var(--edge); padding: 6px; min-width: 0; max-width: 100%; }
+/* It stands on the line of its words, not above it. */
+:is([type='checkbox'], [type='radio']) { translate: 0 2px; }
+summary { cursor: pointer; overflow-wrap: anywhere; }
+summary::marker { color: var(--dim); }
+/* A press in a line of text. The same everywhere, so that he knows it. */
+.quiet, .link, h2 button, #off button, #chips .again, #chips li > button:only-child, .receipt p button, .grant button, .now button, .look button:not(:last-child) { color: var(--accent); }
+:is(.quiet, .link, h2 button, #off button, #chips .again, #chips li > button:only-child, .receipt p button, .grant button, .now button, .look button:not(:last-child)):hover:not(:disabled, [aria-disabled='true']) { text-decoration: underline; }
+.quiet, .link { font-size: 13px; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .btn:focus-visible { outline-offset: 2px; }
 kbd { font: 11px/1 var(--mono); color: var(--dim); }
@@ -61,7 +71,7 @@ header button:hover { color: var(--fg); }
 body:not([data-view='home']) #stop:not(.held) { display: none; }
 #off { grid-area: off; margin: 0; padding: 6px var(--side); border-bottom: 1px solid var(--line); color: var(--bad); }
 #off code { font: 12px var(--mono); }
-#off button { text-decoration: underline; margin-inline-start: 6px; }
+#off button { margin-inline-start: 6px; }
 
 #list, #talk { grid-area: body; overflow-y: auto; overscroll-behavior: contain; }
 #list:focus, #talk:focus { outline: 0; }
@@ -75,8 +85,7 @@ h2 span:has(button) { margin-inline-start: auto; }
 #list section:first-child h2 { padding-top: 14px; }
 .need h2 { color: var(--ask); }
 .need .row small { color: var(--fg); }
-h2 button { color: var(--dim); font-weight: 400; }
-h2 button:hover { color: var(--fg); }
+h2 button { font-weight: 400; margin-inline-start: 10px; }
 .row {
   display: grid;
   position: relative;
@@ -114,9 +123,9 @@ h2 button:hover { color: var(--fg); }
 .row.plan:not(:disabled) time { color: var(--accent); }
 .row.plan:disabled { color: var(--dim); }
 .row.plan:disabled:hover { background: none; }
-.nothing { padding: 14px var(--side); color: var(--dim); margin: 0; }
-#talk > .nothing { padding: 0; }
-.calm { font-size: 17px; font-weight: 650; color: var(--fg); }
+.nothing { padding: 14px var(--side); color: var(--dim); margin: 0; font-size: 13px; }
+#talk > .nothing, .wall > .nothing { padding: 0; }
+.calm { font-size: 17px; line-height: 1.35; font-weight: 650; color: var(--fg); }
 .calm small { display: block; font-size: 13px; font-weight: 400; color: var(--dim); margin-top: 4px; }
 
 /* A task's conversation. */
@@ -165,7 +174,7 @@ td code { overflow-wrap: anywhere; }
 .center { text-align: center; }
 .to { font-size: 12px; color: var(--dim); }
 .steps { margin: 0 0 14px; font-size: 13px; color: var(--dim); }
-.steps summary { cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.steps summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .steps summary:hover { color: var(--fg); }
 .steps ol { margin: 4px 0 0; padding-inline-start: 22px; overflow-wrap: anywhere; }
 .now { color: var(--dim); font-size: 13px; margin: 0 0 14px; font-variant-numeric: tabular-nums; }
@@ -207,7 +216,7 @@ dd.whole:has(textarea:focus) { background: var(--bg); box-shadow: 0 0 0 2px var(
 .card .acts [role='status'] { font-size: 12px; color: var(--ask); }
 .btn[data-sure] kbd:not(:last-child) { display: none; }
 .rest { margin: 8px 0 0; font-size: 12px; }
-.rest summary { cursor: pointer; color: var(--dim); overflow-wrap: anywhere; list-style-position: outside; margin-inline-start: 13px; }
+.rest summary { color: var(--dim); list-style-position: outside; margin-inline-start: 13px; }
 .rest dl { font-size: 13px; }
 .rest summary:hover { color: var(--fg); }
 .rest[open] summary { margin-bottom: 8px; }
@@ -220,7 +229,7 @@ dd.whole:has(textarea:focus) { background: var(--bg); box-shadow: 0 0 0 2px var(
 body:not([data-keys]) .card .esc { display: inline; }
 .limit > div { margin: 10px 0 0; }
 .limit small { display: block; margin-top: 4px; font-size: 12px; color: var(--dim); }
-.limit summary { cursor: pointer; font-size: 12px; color: var(--dim); margin-top: 4px; }
+.limit summary { font-size: 12px; color: var(--dim); margin-top: 4px; }
 .limit pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 var(--mono); margin: 4px 0 0; padding-inline-start: 10px; border-inline-start: 2px solid var(--line); max-height: 40vh; overflow-y: auto; }
 .card.other { --is: var(--line); }
 .card.working { --is: var(--accent); }
@@ -230,21 +239,20 @@ body:not([data-keys]) .card .esc { display: inline; }
 .nudge textarea { border: 1px solid var(--edge); padding: 7px 10px; min-height: 54px; }
 .nudge textarea:focus { border-color: var(--accent); outline: 1px solid var(--accent) !important; }
 .receipt { font-size: 13px; margin: 0 0 14px; }
-.receipt summary { cursor: pointer; }
 .receipt summary b { font-weight: 600; overflow-wrap: anywhere; }
 .receipt summary span { color: var(--dim); margin-inline-start: 8px; }
 .receipt .bad { color: var(--bad); }
 .receipt dl { margin: 6px 0 0; padding-inline-start: 14px; }
 .receipt p { margin: 4px 0 0; padding-inline-start: 14px; }
-.receipt p button, .grant button { text-decoration: underline; margin-inline-end: 12px; }
+.receipt p button, .grant button { margin-inline-end: 12px; }
 .acts { display: flex; flex-wrap: wrap; gap: 8px; }
-.btn { border: 1px solid var(--edge); background: var(--bg); color: var(--fg); padding: 6px 12px; max-width: 100%; overflow-wrap: anywhere; }
-.btn:hover:not([aria-disabled='true']) { border-color: var(--fg); }
+.btn { border: 1px solid var(--edge); background: var(--bg); color: var(--fg); padding: 6px 12px; max-width: 100%; overflow-wrap: anywhere; font-size: 13px; }
+.btn:hover:not(:disabled, [aria-disabled='true']) { border-color: var(--fg); }
 .btn kbd { margin-inline-start: 7px; }
 .btn.go { background: var(--fg); color: var(--bg); border-color: var(--fg); }
 .btn.go kbd { color: inherit; }
 .btn.danger { border-color: var(--bad); color: var(--bad); background: var(--bg); }
-.btn[aria-disabled='true'], .choice[aria-disabled='true'] { opacity: 0.55; }
+.btn:is(:disabled, [aria-disabled='true']), .choice[aria-disabled='true'] { opacity: 0.55; }
 .choices { display: grid; gap: 6px; margin: 0 0 10px; }
 .choice { display: grid; grid-template-columns: 12px minmax(0, 1fr); column-gap: 9px; padding: 7px 11px; align-items: baseline; overflow-wrap: anywhere; border: 1px solid var(--edge); }
 .choice:hover:not([aria-disabled='true']) { border-color: var(--fg); }
@@ -261,17 +269,16 @@ body:not([data-keys]) .card .esc { display: inline; }
 .card .foot :last-child:not(:first-child) { margin-inline-start: auto; }
 
 .chip-bad, #chips .bad { color: var(--bad); }
-#chips .again { text-decoration: underline; }
 .where { padding: 0 0 12px; }
 .where .row small { white-space: normal; }
 .where pre { padding: 8px var(--side); margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 var(--mono); }
 #talk > .where { margin: -14px calc(-1 * var(--side)) 0; max-width: none; }
 .there { padding-top: 14px; }
 .there > :is(p, .acts, form, label, div:not(:has(> .row))) { margin: 0 var(--side) 12px; max-width: 74ch; }
+.there > p { font-size: 13px; }
 .there form { border: 0; }
 .there .line { display: flex; flex-wrap: wrap; gap: 8px; }
 .there .line .own { flex: 1 1 14ch; min-width: 0; }
-.there select { background: var(--bg); color: var(--fg); font: inherit; border: 1px solid var(--edge); }
 .there textarea.own { border: 1px solid var(--edge); min-height: 72px; }
 .there h2 { padding-inline: 0; }
 
@@ -280,7 +287,7 @@ body:not([data-keys]) .card .esc { display: inline; }
 .limits dd small { color: var(--dim); }
 .limits input { width: 12ch; border: 1px solid var(--edge); background: var(--bg); padding: 3px 7px; text-align: end; }
 .limits > .btn { margin: 4px var(--side) 0; }
-.all-limits { margin: 14px var(--side); color: var(--dim); text-decoration: underline; }
+.all-limits { margin: 14px var(--side); }
 #talk > .limits { margin-inline: calc(-1 * var(--side)); max-width: none; }
 .trial { padding: 0 var(--side) 8px; }
 .trial h2 { padding-inline: 0; }
@@ -292,12 +299,10 @@ body:not([data-keys]) .card .esc { display: inline; }
 .look figcaption { display: flex; gap: 14px; padding: 5px var(--side); font-size: 12px; color: var(--dim); }
 .look span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .look button { flex: none; }
-.look button:not(:last-child) { text-decoration: underline; color: var(--fg); }
 .now.place { display: block; font-size: 12px; }
 .now.place:hover { color: var(--fg); }
-.now button { margin-inline-start: 12px; text-decoration: underline; text-underline-offset: 2px; }
+.now button { margin-inline-start: 12px; }
 .now .do { white-space: nowrap; }
-.now button:hover { color: var(--fg); }
 
 /* What he writes. */
 form { grid-area: form; border-top: 1px solid var(--line); position: relative; min-width: 0; }
@@ -310,7 +315,7 @@ body:is([data-view='deck'], [data-view='screen']) form { display: none; }
 #chips button { padding: 0 4px; flex: none; }
 #chips button:hover { color: var(--bad); }
 #chips small { font-size: 12px; flex: none; }
-#chips li > button:only-child { text-decoration: underline; padding: 0; color: inherit; }
+#chips li > button:only-child { padding: 0; }
 #chips li > button.bad { color: var(--bad); }
 textarea { display: block; width: 100%; border: 0; outline: 0 !important; background: none; resize: none; padding: 7px var(--side); min-height: 54px; max-height: min(40vh, 320px); field-sizing: content; font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
 ::placeholder { color: var(--dim); opacity: 1; }
@@ -326,6 +331,8 @@ textarea { display: block; width: 100%; border: 0; outline: 0 !important; backgr
 form .pop { bottom: 100%; left: -1px; right: -1px; }
 .pop.menu { position: fixed; top: 40px; inset-inline-end: 6px; width: min(270px, calc(100vw - 12px)); max-height: min(620px, 82vh); }
 .pop .row, dialog .row { padding-block: 5px; }
+/* What a choice means is read before it is made. */
+.pop.menu .row :is(b, small) { white-space: normal; }
 .pop h2 { padding-block: 10px 3px; }
 .pop h2:first-child { padding-top: 5px; }
 dialog { width: 100%; max-width: 640px; height: 100%; max-height: 100%; margin: 0 auto; padding: 0; border: 0; background: var(--bg); color: var(--fg); overflow: hidden; }
@@ -338,7 +345,7 @@ dialog .hint { border-top: 1px solid var(--line); padding: 7px var(--side); marg
 dialog.ask-line { height: auto; margin-top: 20vh; border: 1px solid var(--line); max-width: min(420px, calc(100% - 28px)); }
 dialog.hand { padding: 14px var(--side) 0; }
 dialog.hand > * { flex: none; }
-dialog.hand select { width: 100%; height: 32px; padding: 0 6px; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); }
+dialog.hand select { width: 100%; }
 dialog.hand .dim { margin: 5px 0 10px; font-size: 12px; }
 dialog.hand textarea { width: 100%; padding: 8px 0; border-block: 1px solid var(--line); background: none; resize: none; }
 dialog.hand .goes { display: flex; gap: 10px; margin: 10px 0 2px; font-size: 12px; }
@@ -352,7 +359,6 @@ dialog.hand .acts { padding: 10px 0; }
 dialog.hand .acts:not(:has(button:not([hidden]))) { display: none; }
 dialog.tidy textarea { flex: none; height: 120px; field-sizing: fixed; border-block: 1px solid var(--line); font: 12.5px/1.6 var(--mono); }
 dialog.tidy .acts { padding: 10px var(--side); border-top: 1px solid var(--line); }
-.btn:disabled { opacity: 0.55; }
 
 #tip { position: fixed; z-index: 3; inset-inline: var(--side); bottom: 120px; margin: auto; max-width: 420px; background: var(--fg); color: var(--bg); padding: 7px 12px; display: flex; gap: 12px; justify-content: space-between; }
 #tip:empty { display: none; }
@@ -390,7 +396,7 @@ body[data-view='screen'] #talk { padding-bottom: 76px; }
   .row small { grid-column: auto; white-space: normal; }
   .row.signed :is(small, time, kbd) { grid-column: 2; }
   .row b { white-space: normal; overflow-wrap: anywhere; }
-  .card dl, .receipt dl { grid-template-columns: minmax(0, 1fr); }
+  .card dl, .receipt dl, .limits dl { grid-template-columns: minmax(0, 1fr); }
   dd { margin-bottom: 6px; }
   .pop.menu { width: calc(100vw - 12px); }
   .card .acts { position: static; }

@@ -171,7 +171,7 @@ export function open(root, id, me) {
       if (wrong[key]) told(body, wrong[key], h('p', { className: 'bad' }, plain(wrong[key])))
       else if (d) r.draw(body, d)
     }
-    say(sum, [bad && `${count(bad, 'thing needs', 'things need')} you.`, todo && `${todo === 1 ? 'One' : 'Two'} ${bad ? 'more ' : ''}${todo === 1 ? 'thing isn’t' : 'things aren’t'} set up yet, with one press each.`].filter(Boolean).join(' ') || 'Nothing here needs you.')
+    say(sum, [bad && `${count(bad, 'thing needs', 'things need')} you.`, todo && `${count(todo, bad ? 'more isn’t' : 'thing isn’t', bad ? 'more aren’t' : 'things aren’t')} set up yet.`].filter(Boolean).join(' ') || 'Nothing here needs you.')
   }
   // The first line stands at once. What takes longer to look at comes by itself.
   begin(root, me, { scopes: ['logins', 'reach', 't3', 'desk', 'engines'], hears: m => /^(logins|reach|t3|engines)$/.test(m.scope) || /^(profile|t3)$/.test(m.kind), load: async () => void Object.keys(ROWS).filter(k => k !== 'computer' || !got.computer).forEach(get), draw })

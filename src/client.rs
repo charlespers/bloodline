@@ -231,6 +231,23 @@ fn fail(open: &Open, why: &str) {
     }
 }
 
+/// Whether the daemon runs a program other than this one, as after an update. The panel's new tasks fail with it.
+pub fn outdated() -> Result<()> {
+    let pid = connect(None, false).and_then(|link| call(link, "bloodline/status", json!({}))).map(|s| s["pid"].to_string());
+    let theirs = pid.ok().and_then(|pid| fs::read_link(format!("/proc/{pid}/exe")).ok());
+    if theirs.is_none_or(|exe| env::current_exe().is_ok_and(|me| me == exe)) {
+        return Ok(());
+    }
+    Err("Bloodline from before the update still runs, because something is open. New tasks fail until it ends. Answer or stop what is open.".into())
+}
+/// Lets a daemon from before an update end, unless it has work.
+pub fn renew() -> Result<()> {
+    outdated().or_else(|_| {
+        let _ = call(connect(None, false)?, "bloodline/stop", json!({}));
+        outdated()
+    })
+}
+
 /// One call, for the command line.
 pub fn call(mut link: BufReader<UnixStream>, method: &str, mut params: Value) -> Result<Value> {
     if params["name"] == "read" && params["arguments"]["urls"].as_array().is_some_and(|v| v.len() > 1) {

@@ -16,7 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, Once, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 use std::{fs, mem, process, thread};
 use update::Nudge;
@@ -52,7 +52,7 @@ pub struct Daemon {
     pub(crate) pages: read::Pages,
     calls: Mutex<Calls>,
     leaving: AtomicBool,
-    left: Once,
+    left: OnceLock<bool>,
     nudge: mpsc::Sender<Nudge>,
     /// Threads whose page he has in his own hands. Their agents wait.
     pub(crate) hands: Mutex<HashSet<String>>,
@@ -117,7 +117,7 @@ impl Daemon {
             pages: read::Pages::default(),
             calls: Mutex::new(Calls { open: 0, last: Instant::now() }),
             leaving: AtomicBool::new(false),
-            left: Once::new(),
+            left: OnceLock::new(),
             nudge,
             hands: Mutex::default(),
         };
@@ -167,6 +167,7 @@ impl Daemon {
             "run" | "exec" => self.run(thread, parse(args)?, chat),
             "job" => self.job(thread, parse(args)?, chat),
             "read" if args.get("action").is_none() => self.read(thread, parse(args)?, progress),
+            "session" if args["close"] == true && args.get("action").is_some() => Err("Use stop to save or close alone to forget.".into()),
             "session" if args.get("action").is_none() || matches!(args["action"].as_str(), Some("stop" | "resume")) => {
                 self.session(thread, parse(args)?)
             }
@@ -258,8 +259,8 @@ impl Daemon {
         let r = Record::load(id)?;
         Some(json!({"id":id,"thread":r.thread,"state":r.status(),"ended":r.ended,"text":r.show(20_000).ok()?}))
     }
-    pub fn undo<T>(&self, key: &str, account: &str, work: impl FnOnce() -> T) -> Result<T> {
-        crate::session::review(&self.thread(key).session, account, work)
+    pub fn undo<T>(&self, key: &str, pin: &Option<(String, String)>, work: impl FnOnce() -> T) -> Result<T> {
+        crate::session::review(&self.thread(key).session, pin, work)
     }
 
     pub fn taken(&self, key: &str) -> bool {
@@ -269,12 +270,12 @@ impl Daemon {
     // ---- run and job
     fn run(self: &Arc<Self>, key: &str, args: RunArgs, chat: Option<&Out>) -> Result<Answer> {
         if args.code.trim().is_empty() {
-            return Err("\"code\" is needed.".into());
+            return Err("Give JavaScript, e.g. await open(url); return snap()".into());
         }
         let tab = (!args.background).then(|| args.tab.unwrap_or_else(|| "main".into()));
         let limit = args.limit.unwrap_or(if args.background { 1800.0 } else { 600.0 });
         let events = mpsc::channel();
-        let job = Arc::new(Job::new(key, &args.code, tab, limit, events.0.clone()));
+        let job = Arc::new(Job::new(key, tab, limit, events.0.clone()));
         {
             let mut jobs = self.jobs.lock().unwrap();
             if let Some(other) = jobs.values().find(|j| j.thread == key && j.tab.is_some() && j.tab == job.tab && !j.ended()) {
@@ -505,6 +506,7 @@ impl Daemon {
         }
         if args.close {
             s.forget();
+            thread.unsaved.store(false, Relaxed);
             return Ok(Answer { text: "Session closed. Its pages, cookies and saved state are gone.".into(), ..Default::default() });
         }
         if s.lent() && (args.engine.is_some() || args.login.is_some() || args.read_only.is_some()) {
@@ -569,9 +571,9 @@ impl Daemon {
         idle
     }
     /// Saves everything and leaves the socket, so that the next caller starts a new daemon. Whoever asks second waits too.
-    pub fn stop(&self) {
+    pub fn stop(&self) -> bool {
         self.leaving.store(true, Relaxed);
-        self.left.call_once(|| {
+        *self.left.get_or_init(|| {
             // So that front ends that come from now on wait for the next daemon.
             if let Ok(front) = crate::workspace::socket() {
                 let _ = fs::remove_file(front);
@@ -581,8 +583,13 @@ impl Daemon {
             jobs.iter().for_each(|j| {
                 let _ = j.wait(Duration::from_secs(3));
             });
+            let mut saved = true;
             for (key, t) in self.idle_for(0.0) {
-                if let Err(e) = t.session.lock().unwrap().save() {
+                let mut s = t.session.lock().unwrap();
+                if (s.is_open() || t.unsaved.load(Relaxed))
+                    && let Err(e) = s.save()
+                {
+                    saved = false;
                     eprintln!("{key} was not saved: {e}")
                 }
             }
@@ -592,7 +599,8 @@ impl Daemon {
                 let _ = fs::remove_file(socket.with_extension("front"));
                 let _ = fs::remove_file(socket);
             }
-        });
+            saved
+        })
     }
 
     // ---- putting idle things away
@@ -603,9 +611,7 @@ impl Daemon {
         let mut updating = update::replaced();
         let mut last = Instant::now();
         loop {
-            let threads: Vec<_> = self.threads.lock().unwrap().iter().map(|(k, t)| (k.clone(), t.clone())).collect();
-            let waiting = threads.iter().any(|(_, t)| t.unsaved.load(Relaxed));
-            drop(threads);
+            let waiting = self.threads.lock().unwrap().values().any(|t| t.unsaved.load(Relaxed));
             // A second after a job its page has usually set its cookies.
             let wake = nudges.recv_timeout(seconds(if waiting || updating { 1.0 } else { every() }));
             // If busy, check again on a quiet second, not as the job is returning its answer.
@@ -619,11 +625,8 @@ impl Daemon {
                 if t.unsaved.load(Relaxed)
                     && let Some(mut s) = self.quiet(&key, &t)
                 {
-                    t.unsaved.store(false, Relaxed);
+                    t.unsaved.store(s.save().is_err(), Relaxed);
                     saved = true;
-                    if let Err(e) = s.save() {
-                        eprintln!("{key} was not saved: {e}")
-                    }
                 }
             }
             if saved {

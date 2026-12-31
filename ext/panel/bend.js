@@ -203,13 +203,13 @@ export function open(root, id, me) {
       h('p', { className: 'name', dir: 'auto' }, exact(b.next.name)),
       none ? h('p', { className: 'bad' }, 'Nothing on this page fits it. Say it in other words, or drop it.') : h('p', { className: 'dim' }, !shown ? 'It is being put on the page.' : before ? 'This is the page as it was.' : 'You see it on the page now.'),
       h('div', { className: 'kinds', role: 'group', 'aria-label': 'Look at the page' }, h('button', { type: 'button', 'aria-pressed': String(before), onclick: () => flip(true).catch(e => tip(e.message)) }, 'Before'), h('button', { type: 'button', 'aria-pressed': String(!before), onclick: () => flip(false).catch(e => tip(e.message)) }, 'After'), h('kbd', { style: 'align-self:center' }, 'Alt+B')),
-      h('div', { className: 'acts' }, act('Keep it', () => keep(b).then(() => tip(`Kept. It is there each time you open ${b.site}.`)), { kind: 'btn go' }), act('Drop it', () => set({ id: b.id, drop: true }), { kind: 'btn' })),
+      h('div', { className: 'acts' }, act('Keep it', () => keep(b).then(() => tip(`Kept. It is there each time you open ${b.site}.`)), { kind: 'btn go' }), act('Discard', () => set({ id: b.id, drop: true }), { kind: 'btn' })),
       h('details', { open: b.next.steps.length > 0 }, h('summary', {}, 'What it does'), whole(b.next)))
   })
 
   const STATE = { on: 'On', off: 'Off', broken: 'No longer fits' }
   const change = still(b => JSON.stringify([b, tab?.id, host(tab)]), b => {
-    if (!b.now) return h('div', { className: 'it' }, h('p', { className: 'name', dir: 'auto' }, exact(said(b))), h('p', { className: 'from' }, h('span', {}, `Not kept yet. Open ${b.site} to see it.`), act('Remove', () => set({ id: b.id, drop: true }))))
+    if (!b.now) return h('div', { className: 'it' }, h('p', { className: 'name', dir: 'auto' }, exact(said(b))), h('p', { className: 'from' }, h('span', {}, `Not kept yet. Open ${b.site} to see it.`), act('Delete', () => set({ id: b.id, drop: true }))))
     const here = host(tab) === b.site
     const first = '/' + (tab && here ? new URL(tab.url).pathname.split('/')[1] || '' : '')
     const file = async () => {
@@ -234,9 +234,9 @@ export function open(root, id, me) {
           touch()
           box.focus()
         }) : null,
-        act('Remove', async () => {
+        act('Delete', async () => {
           await set({ id: b.id, gone: true })
-          tip(`${said(b)} is removed.`, 'Undo', () => set({ id: b.id, gone: false }).catch(e => tip(e.message)))
+          tip(`${said(b)} is deleted.`, 'Undo', () => set({ id: b.id, gone: false }).catch(e => tip(e.message)))
         })))
   })
   const [hereRows, elseRows] = [h('div'), h('div')]

@@ -34,7 +34,7 @@ struct Offer {
     page: Probe,
     secrets: Weak<Mutex<Vec<(String, String)>>>,
     original: String,
-    account: String,
+    pin: Option<(String, String)>,
     site: String,
 }
 pub struct Probe {
@@ -83,7 +83,7 @@ impl Probe {
         .map(|r| r["result"]["value"].clone())
         .unwrap_or_default()
     }
-    pub fn after(mut self, ws: &Arc<Workspace>, h: &Held, headers: &Value, id: &str, secrets: &Secrets, facts: &[(String, String)]) {
+    pub fn after(mut self, ws: &Arc<Workspace>, h: &Held, headers: &Value, id: &str, secrets: &Secrets, pin: Option<(String, String)>) {
         let Some(b) = self.browser.upgrade() else { return };
         // Supersede a previous offer on the same page, even if the new send has none.
         let mut live = LIVE.lock().unwrap();
@@ -110,13 +110,12 @@ impl Probe {
             let _ = set(ws, id, kind);
             return;
         }
-        let Some((_, account)) = facts.iter().rev().find(|(k, _)| k == "Account") else { return };
         let key = self.thread.clone();
         let offer = Offer {
             page: self,
             secrets: Arc::downgrade(secrets),
             original: h.url.split('?').next().unwrap().into(),
-            account: account.clone(),
+            pin,
             site: site.into(),
         };
         LIVE.lock().unwrap().insert(id.into(), Lease { thread: key, close: false, offer: Some(offer) });
@@ -177,7 +176,7 @@ impl Offer {
         q.facts = vec![
             ("Button".into(), "Undo".into()),
             ("Page".into(), self.site.clone()),
-            ("Account".into(), self.account.clone()),
+            ("Account".into(), logins::who::caption(&self.pin)?),
             ("Receipt".into(), id.into()),
         ];
         let secrets = self.secrets.upgrade().ok_or("The original session ended.")?;
@@ -206,6 +205,7 @@ impl Offer {
                 return Ok(None);
             }
             logins::check::web(Some(true), gone)?;
+            logins::who::caption(&self.pin)?;
             Ok(Some(record(ws, &ask, &facts, false)?))
         };
         let tx = match approve() {
@@ -261,7 +261,7 @@ pub(super) fn review(ws: &Arc<Workspace>, caller: Caller, a: Value) -> Reply {
                 }
                 tell(db, c, &id)
             })
-            .and_then(|_| d.undo(&key, &o.account, || o.attempt(&ws, &id, &tx))?);
+            .and_then(|_| d.undo(&key, &o.pin, || o.attempt(&ws, &id, &tx))?);
         let _ = set(&ws, &id, done.as_ref().copied().unwrap_or("expired"));
         if let Err(e) = done {
             let _ = tx.send(Err(e));

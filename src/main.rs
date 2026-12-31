@@ -1,3 +1,11 @@
+// The daemon's stderr is on the same disk as its state. Reporting a full disk must not abort every session.
+macro_rules! eprintln {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($arg)*);
+    }};
+}
+
 mod ask;
 mod browser;
 mod client;
@@ -27,7 +35,8 @@ use std::{env, fs, io, process};
 const HELP: &str = "bloodline: background browser sessions for coding agents, one per thread
 
   bloodline read URL...  [--selector CSS] [--main] [--offset N] [--max N]
-  bloodline run|exec CODE | --file FILE | -   [--background] [--tab NAME] [--wait S] [--limit S] [-o IMAGE]
+  bloodline run|exec JavaScript | --file FILE | -   [--background] [--tab NAME] [--wait S] [--limit S] [-o IMAGE]
+    await open(url); return snap()   (help: return snap({help:true})). Always await approve(locator,reason) for effects.
   bloodline job list|wait|cancel [ID]    [--wait S] [--all]
   bloodline memory search WORDS | memory get ID | memory propose TEXT | history search WORDS
   bloodline steer TASK TEXT [--now]
@@ -45,7 +54,7 @@ const HELP: &str = "bloodline: background browser sessions for coding agents, on
   bloodline rollback          go back one install.sh update without changing the workspace
   bloodline setup --import FOLDER [--yes]   preview bookmarks, notes and password files; --yes imports
   bloodline doctor [--fix]    what is wrong, and what repairs it
-  bloodline open [questions | task:ID | URL]   the small window, the questions or a task in it, or a page in a window of its own
+  bloodline open [questions | agents | task:ID | URL]   panel, questions, agents at work, a task or a link
   bloodline dock              show the panel beside your windows, or put it away; setup gives it a key
   bloodline browser [URL]     a browser of its own with the panel in it, which starts with what you have in your browser
   bloodline browser --import [--from NAME] [--profile NAME]  preview the move or update sign-ins; repeat with --yes
@@ -58,10 +67,10 @@ const HELP: &str = "bloodline: background browser sessions for coding agents, on
   bloodline pause | resume | receipts
   bloodline hooks add|remove [--yes]   preview or apply Claude Code and Codex hooks
   bloodline ws t3.connect JSON | ws t3.status    local T3 Code, setup in src/workspace/parts/agents/t3.rs
-  bloodline ws OP [JSON]      one request to the workspace; ws watch SCOPE... follows it
+  bloodline ws OP [JSON]      operations in docs/WORKSPACE.md; ws watch SCOPE... follows changes
   bloodline mcp               the same tools as an MCP server on standard I/O
 
-The thread comes from the agent (Codex, T3 Code, Claude Code), or --thread NAME.
+The thread comes from the agent (Codex, T3 Code, Claude Code), or give --thread NAME after the command.
 \"job wait\" exits when the job does, so run it as a background command to be told.";
 
 fn main() {
@@ -134,7 +143,7 @@ fn run(command: &str, given: Vec<String>) -> Result<bool> {
                 &name[2..],
                 serde_json::from_str::<Value>(&value()?).ok().filter(Value::is_number).ok_or_else(|| format!("{name} takes a number."))?,
             ),
-            _ if name.len() > 1 && name.starts_with('-') => return Err(format!("Unknown option: {name}")),
+            _ if name.len() > 1 && name.starts_with('-') => return Err(format!("Unknown option: {name}. See bloodline --help.")),
             _ => {
                 words.push(name);
                 continue;
@@ -225,7 +234,7 @@ fn run(command: &str, given: Vec<String>) -> Result<bool> {
         }
         "profiles" => return workspace::parts::desk::profiles::command(words.collect()),
         "ws" => return workspace::bridge::command(words.collect()),
-        _ => return Err(format!("Unknown command: {command}\n\n{HELP}")),
+        _ => return Err(format!("Unknown command: {command}. See bloodline --help.")),
     }
     let answer = client::call(client::connect(thread, true)?, "tools/call", json!({ "name": command, "arguments": options }))?;
     // `bloodline … | head` ends quietly.

@@ -23,8 +23,12 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
 const site = createServer((q, s) => {
   const { pathname } = new URL(q.url, 'http://x')
   if (pathname === '/pic.png') return s.writeHead(200, { 'content-type': 'image/png' }).end(png)
-  s.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': pathname === '/strict' ? "default-src 'none'; script-src 'unsafe-inline'; img-src 'self'" : '' })
+  if (pathname !== '/text') s.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': pathname === '/strict' ? "default-src 'none'; script-src 'unsafe-inline'; img-src 'self'" : '' })
   if (pathname === '/app') return s.end(`<!doctype html><title>App</title><main id=m></main><script>const views={'/app':'The first view speaks about copper gutters and their price.','/app/two':'The second view speaks about lead flashing and who may solder it.'};const draw=()=>{m.innerHTML='<p>'+views[location.pathname]+'</p>'};draw();window.go=p=>{history.pushState(null,'',p);draw()}</script>`)
+  if (pathname === '/table') return s.end(`<!doctype html><html lang=ar dir=rtl><title>Table</title><main><h1>Roofs</h1><p>${lorem(1).repeat(20)}</p><table class="wikitable sticky-header"><thead><tr class="header"><th>Country</th><th>Roofs</th></tr></thead><tr><td>Wales</td><td>1912</td></tr></table><table class="sidebar"><tr><td>Other pages</td></tr></table></main>`)
+  if (pathname === '/text') return s.writeHead(200, { 'content-type': 'text/plain' }).end(lorem(1).repeat(40))
+  if (pathname === '/old') return s.end(`<title>Old</title><body text="#000000"><p>${lorem(1).repeat(20)}</p><table><tr><th>Year</th></tr><tr><td>Slate 1912</td></tr></table>`)
+  if (pathname === '/thread') return s.end(`<!doctype html><title>A thread</title><table>${Array.from({ length: 30 }, (_, i) => `<tr><td>user${i}</td><td><div class="comment"><p>${lorem(i).repeat(i === 7 ? 6 : 2)}</p></div></td></tr>`).join('')}</table>`)
   if (pathname === '/short') return s.end('<title>Short</title><p>Hello.</p>')
   s.end(article(page))
 }).listen(0, '127.0.0.1')
@@ -185,6 +189,48 @@ test('the reading view keeps pictures, code and his place, and nothing that acts
   assert.deepEqual(p.errors, [])
 })
 
+test('the reading view keeps a table whose head stays in view, and its own bar reads from left to right on an Arabic page', async (d, c) => {
+  const p = await open(c, '/table')
+  await p.key('Alt+Shift+r')
+  await says(p, 'Reading view')
+  const all = await read(p)
+  const view = all.slice(all.findIndex(n => n.name?.value === 'Reading view'))
+  for (const words of ['Country', 'Wales', '1912']) assert(view.some(n => n.name?.value === words), words)
+  assert(!view.some(n => n.name?.value === 'Other pages'))
+  const x = async name => (await p.cdp('DOM.getBoxModel', { backendNodeId: view.find(n => n.role?.value === 'button' && n.name?.value.startsWith(name)).backendDOMNodeId })).model.content[0]
+  assert(await x('Mark') < await x('Close'))
+})
+
+test('the reading view of a discussion has all of it, not the longest comment', async (d, c) => {
+  const p = await open(c, '/thread')
+  await p.key('Alt+Shift+r')
+  await says(p, 'Reading view')
+  const all = await read(p)
+  const view = all.slice(all.findIndex(n => n.name?.value === 'Reading view')).map(n => n.name?.value).join(' ')
+  for (const i of [0, 7, 29]) assert(view.includes(`roofs number ${i} `), `comment ${i}`)
+})
+
+test('a table of an old page can be read in the reading view of a dark desktop', async (d, c) => {
+  const p = await open(c, '/old')
+  await p.look(['prefers-color-scheme', 'dark'])
+  await p.key('Alt+Shift+r')
+  await says(p, 'Reading view')
+  const cell = (await read(p)).filter(n => n.name?.value === 'Slate 1912' && n.backendDOMNodeId).at(-1)
+  const { object } = await p.cdp('DOM.resolveNode', { backendNodeId: cell.backendDOMNodeId })
+  const { result } = await p.cdp('Runtime.callFunctionOn', { objectId: object.objectId, functionDeclaration: 'function () { return getComputedStyle(this.closest ? this : this.parentElement).color }', returnByValue: true })
+  assert.notEqual(result.value, 'rgb(0, 0, 0)')
+})
+
+test('the lines of a text file end where the reading view does', async (d, c) => {
+  const p = await open(c, '/text')
+  await p.key('Alt+Shift+r')
+  await says(p, 'Reading view')
+  const all = await read(p)
+  const text = all.slice(all.findIndex(n => n.name?.value === 'Reading view')).find(n => n.role?.value === 'StaticText' && n.name?.value.startsWith('Paragraph 1'))
+  const { model } = await p.cdp('DOM.getBoxModel', { backendNodeId: text.backendDOMNodeId })
+  assert(model.width < 1200, `${model.width}`)
+})
+
 test('he goes on where he stopped, at another visit', async (d, c) => {
   page = {}
   let p = await open(c)
@@ -275,7 +321,7 @@ test('the list: search, edit, take away, folder and who may read', async (d, c) 
   await s.type('second thoughts')
   await s.key('Enter')
   await until('kept', async () => (await marks(d)).find(m => m.id === 'm5').note === 'second thoughts')
-  await push(s, 'Take away', '[data-mark=m99]')
+  await push(s, 'Delete', '[data-mark=m99]')
   await until('gone', async () => (await marks(d)).length === 2)
   await push(s, 'Undo', '#tip')
   await until('back', async () => (await marks(d)).length === 3)

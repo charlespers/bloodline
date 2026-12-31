@@ -260,7 +260,7 @@ function one(box, id, screen) {
         r.enabled && next.length && r.trigger.once && ['Next', `${moment(next[0])}, once`],
         !digests(r) && ['Result', result(r)],
         r.trigger.schema && ['Answers', `Rows: ${line(r.trigger.schema)}`],
-        !digests(r) && ['May', { read: 'Read only. It changes nothing', guard: 'Ask first, before it sends, pays, posts or deletes', full: 'Do everything without asking' }[r.access]],
+        !digests(r) && ['May', { read: 'Reads only, and changes nothing', guard: 'Asks first, before it sends, pays, posts or deletes', full: 'Full access, without asking' }[r.access]],
         !digests(r) && ['Plan', [plan(r.engine).name, r.model].filter(Boolean).join(', ')],
         limits(r.budget) && ['Limits', limits(r.budget)],
         r.catch_up === false && ['If missed', 'It’s left out'],

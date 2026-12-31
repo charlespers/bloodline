@@ -16,8 +16,8 @@
 .bl-cap-rect {
   position: fixed;
   pointer-events: none;
-  border: 1.5px solid #2563eb;
-  background: rgba(37, 99, 235, 0.08);
+  border: 2px solid var(--bl-accent);
+  background: color-mix(in srgb, var(--bl-accent) 8%, transparent);
   box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.22);
 }
 .bl-cap-size {
@@ -28,22 +28,9 @@
   font-size: 11px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   padding: 2px 6px;
-  border-radius: 3px;
 }
 `);
   }
-
-  const sendMsg = (msg) =>
-    new Promise((resolve) => {
-      try {
-        chrome.runtime.sendMessage(msg, (res) => {
-          void chrome.runtime.lastError;
-          resolve(res || {});
-        });
-      } catch {
-        resolve({});
-      }
-    });
 
   // ---- Interactive region selection ----
   function startRegion() {
@@ -117,7 +104,7 @@
       cleanup();
       if (rect.width < 4 || rect.height < 4) return;
       await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-      const res = await sendMsg({
+      const res = await UI.sendMsg({
         type: 'page.capture.regionDone',
         rect,
         dpr: window.devicePixelRatio || 1,

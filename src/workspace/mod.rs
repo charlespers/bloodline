@@ -185,9 +185,8 @@ impl Workspace {
     }
     /// One front end: a request per line, an answer per line, and changes in between.
     fn front(self: &Arc<Self>, link: UnixStream) {
-        let Ok(write) = link.try_clone() else { return };
-        let out = hub::Line::new(write);
-        let mut lines = BufReader::new(link);
+        let out = hub::Line::new(link);
+        let mut lines = BufReader::new(out.link.as_ref());
         // The profile, when it comes from Chrome.
         let mut chrome = None;
         loop {

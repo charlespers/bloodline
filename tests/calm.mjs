@@ -18,6 +18,7 @@ const PAGES = {
   '/letter': `<body>${text}<div id="letter" ${fixed('left:30%;top:30%;width:40%')}><h2>Join our newsletter</h2><input type="email"><button>Subscribe</button></div>`,
   '/app': `<body><div id="app" ${fixed('left:0;right:0;top:0')}>Read this in our app <a href="#">Open in app</a></div>${text}`,
   '/header': `<body style="margin:0"><div id="head" style="position:sticky;top:0;height:300px;background:#eee"><nav><a href="#">Home</a></nav></div>${text}`,
+  '/beside': `<body style="margin:0 25%"><div id="nav" ${fixed('left:0;top:0;bottom:0;width:20%')}><nav><a href="#">Sessions</a><br><a href="#">Cookies</a><br><a href="#">Settings</a></nav></div><div id="side" style="position:sticky;top:0;float:right;width:200px;height:500px;margin-right:-220px"><h2>Hot questions</h2><a href="#">Which cookies does a login need?</a><br><a href="#">Options for a small server</a></div>${text}`,
   '/his': `<body>${text}<div id="login" ${fixed('left:5%;top:20%;width:25%')}><p>Sign in to go on. We use cookies.</p><input type="email"><input type="password"><button>Sign in</button></div>
     <div id="pay" ${fixed('right:5%;top:20%;width:25%')}><p>Subscribe to continue reading. Already a subscriber?</p><button>Subscribe</button></div>`,
   '/terms': `<body>${text}<div id="terms" ${fixed('left:5%;top:20%;width:25%')}><p>By continuing you agree to our Privacy Policy. Log in to go on.</p><button>Continue</button></div>${COOKIE(ACCEPT)}<a href="#" id="recipe" style="position:absolute;top:0;left:0">Best chocolate chip cookies</a>`,
@@ -29,7 +30,7 @@ const PAGES = {
   '/question': `<body><p>We use cookies.</p>${ACCEPT}<button ${post('reject')}>Reject all</button>`,
   '/ads': `<body>${text}<script>window.broken=[];document.addEventListener('securitypolicyviolation',e=>broken.push(e.violatedDirective))</script><div class="ad-banner" id="banner">BUY NOW</div><div class="ad-slot" id="gap" style="height:250px"></div><script src="http://securepubads.g.doubleclick.net/tag/js/gpt.js"></script><script src="http://js.hcaptcha.com/1/api.js"></script><img src="http://ib.adnxs.com/seen.gif">`,
   '/wall': `<body>${text}<template><div id="wall" ${fixed('left:0;top:0;width:100%;height:100%')}>Please turn off your ad blocker <button>I have</button></div></template><script src="http://securepubads.g.doubleclick.net/tag/js/gpt.js" onerror="document.body.insertAdjacentHTML('beforeend',document.querySelector('template').innerHTML)"></script>`,
-  '/films': `<body>${text}<div style="position:absolute;top:0;left:0"><video id="film" src="/film.webm" muted autoplay></video><video id="loop" src="/film.webm" muted autoplay loop></video><video id="mute" src="/mute.webm" muted autoplay></video></div>`,
+  '/films': `<body>${text}<div style="position:absolute;top:0;left:0"><video id="film" src="/film.webm" muted autoplay></video><video id="loop" src="/film.webm" muted autoplay loop></video><video id="mute" src="/mute.webm" muted autoplay></video></div><video id="peek" src="/film.webm" muted style="position:absolute;top:400px;left:0;width:200px;height:120px;background:#888" onmouseenter="this.play()"></video>`,
   '/form': `<body>${COOKIE(ACCEPT)}${text}<input id="name" style="position:absolute;top:0;left:0">`,
 }
 let site
@@ -57,7 +58,7 @@ const calm = c => c.worker.run(`chrome.storage.local.get('calm').then(x => x.cal
 
 test('hides what lies over a page, and leaves what is his', async (d, c) => {
   await settled(c)
-  const all = ['unknown', 'known', 'late', 'letter', 'app', 'header', 'his', 'terms', 'opened', 'pay', 'veil', 'sealed']
+  const all = ['unknown', 'known', 'late', 'letter', 'app', 'header', 'beside', 'his', 'terms', 'opened', 'pay', 'veil', 'sealed']
   const tabs = {}
   for (const name of all) tabs[name] = await c.tab(`http://news.example/${name}`)
   const front = p => c.send('Target.activateTarget', { targetId: p.target })
@@ -78,6 +79,9 @@ test('hides what lies over a page, and leaves what is his', async (d, c) => {
   await tabs.header.cdp('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 600, y: 600, deltaX: 0, deltaY: 900 })
   await until('the header goes with the page', () => tabs.header.run(`document.querySelector('#head').getBoundingClientRect().bottom < 0`))
   // What he may have to answer himself.
+  await front(tabs.beside)
+  await stays(tabs.beside, '#nav')
+  assert(await shown(tabs.beside, '#side'), 'a column beside the text is part of the page')
   await front(tabs.his)
   await stays(tabs.his, '#login')
   assert(await shown(tabs.his, '#pay'), 'a request to pay is not ours to hide')
@@ -132,6 +136,10 @@ test('a film with sound that starts by itself stops, a moving picture goes on, a
   const p = await c.attach(t => t.targetId === targetId)
   const state = async () => (await p.cdp('Runtime.evaluate', { expression: `['film', 'loop', 'mute'].map(id => { const v = document.getElementById(id); return [v.paused, v.controls, v.currentTime > 0].join() }).join(' ')`, returnByValue: true })).result.value
   await until('only the film stands', async () => { const now = await state(); if (now !== 'true,true,true false,false,true false,false,true') throw new Error(now); return true })
+  // The preview he points at is one he started.
+  for (const x of [600, 100]) await p.cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y: 460 })
+  await sleep(1500)
+  assert.equal((await p.cdp('Runtime.evaluate', { expression: `(v => [v.paused, v.controls, v.currentTime > 0.5].join())(document.getElementById('peek'))`, returnByValue: true })).result.value, 'false,false,true')
   await p.run(`document.getElementById('film').play()`)
   await sleep(1000)
   assert.equal(await p.run(`document.getElementById('film').paused`), false, 'he started it')

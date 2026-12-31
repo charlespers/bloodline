@@ -173,7 +173,7 @@ test('MEM-04 facts are read, kept, changed and dropped where they stand', async 
   await p.key('Escape')
   await has(p, 'Fact number 3 and more!', '[data-fact=f3]')
 
-  await push(p, 'Drop', '[data-fact=w1]')
+  await push(p, 'Delete', '[data-fact=w1]')
   await until('dropped', async () => (await sum(p)).startsWith('60 facts'))
   await push(p, 'Undo', '#tip')
   await until('back', async () => (await sum(p)).startsWith('61 facts'))

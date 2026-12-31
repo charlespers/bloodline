@@ -78,7 +78,7 @@ globalThis.calm = ({ no = false, sheets = true } = {}) => {
     if (box.querySelector('main,article,video') || box.matches('main,article') || text.length > 5000) return ''
     if (frame && text.length < 200) return 'cookie banner'
     const all = buttons(box).map(says)
-    const asks = !box.querySelector('input[type=email],input[type=password],input[type=tel],textarea') && (COOKIE.test(text) || PRIVACY.test(text) && !HIS.test(text) && !seen.get(box))
+    const asks = !box.matches('nav') && !box.querySelector('nav,input[type=email],input[type=password],input[type=tel],textarea') && (COOKIE.test(text) || PRIVACY.test(text) && !HIS.test(text) && !seen.get(box))
     if (asks && all.length < 80 && all.some(t => t.length < 60 && (ANSWER.test(t) || text.length < 1500 && area < 0.4 && /^[×✕✖x]?$/i.test(t)))) return 'cookie banner'
     if (seen.get(box) || box.querySelector('input[type=password],input[type=search]') || HIS.test(text)) return ''
     const head = box.matches('header,nav') || box.querySelector('nav,header')
@@ -95,7 +95,8 @@ globalThis.calm = ({ no = false, sheets = true } = {}) => {
       let outer = null
       for (let e = document.elementFromPoint(w * x, h * y); e && e !== document.body && e !== document.documentElement; e = e.parentElement) {
         const { position } = getComputedStyle(e)
-        if (position === 'fixed' || position === 'sticky' || e.matches('dialog[open],[aria-modal=true]')) outer = e
+        // A narrow one that is sticky is a column beside the text.
+        if (position === 'fixed' || position === 'sticky' && e.offsetWidth > w * 0.6 || e.matches('dialog[open],[aria-modal=true]')) outer = e
       }
       if (outer) boxes.add(outer)
     }
@@ -202,6 +203,13 @@ globalThis.calm = ({ no = false, sheets = true } = {}) => {
     addEventListener('keydown', e => /^(Enter| )$/.test(e.key) && press(e), true)
     // Muted, with a sound track and an end: that is a film, not a moving picture. It stops once there is something to see, and gets
     // its buttons, so he can start it.
+    // One that begins where he points is a preview he asked for.
+    let [x, y] = [-1, -1]
+    addEventListener('mouseover', e => ([x, y] = [e.clientX, e.clientY]), { passive: true, capture: true })
+    addEventListener('play', ({ target: v }) => {
+      const r = v.getBoundingClientRect()
+      if (x > r.left && x < r.right && y > r.top && y < r.bottom) v._calm = true
+    }, true)
     addEventListener('timeupdate', e => {
       const v = e.target
       if (!on || !(v instanceof HTMLVideoElement) || v._calm || !v.muted || v.loop || v.currentTime < 0.2 || !v.webkitAudioDecodedByteCount) return

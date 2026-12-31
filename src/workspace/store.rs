@@ -44,22 +44,12 @@ impl Store {
              CREATE TABLE IF NOT EXISTS request (key TEXT PRIMARY KEY, what TEXT NOT NULL, answer TEXT NOT NULL, at REAL NOT NULL);",
         )
         .map_err(fail)?;
-        let had = |db: &Connection, module: &Module| {
-            db.query_row("SELECT COUNT(*) FROM migration WHERE module = ?", [module.name], |r| r.get::<_, i64>(0)).map_err(fail)
-        };
-        // Before tables that hold something are changed, so that he can go back to the version before.
+        let mut pending = Vec::new();
         for module in modules {
-            let had = had(&db, module)? as usize;
-            if had > 0 && had < module.migrations.len() {
-                super::parts::desk::backup::before_update()?;
-                break;
-            }
-        }
-        // Install the whole version or none. One durable commit, not one disk sync per migration.
-        let tx = db.transaction().map_err(fail)?;
-        for module in modules {
-            let had = had(&tx, module)?;
-            if had as usize > module.migrations.len() {
+            let had = db
+                .query_row("SELECT COUNT(*) FROM migration WHERE module = ?", [module.name], |r| r.get::<_, i64>(0))
+                .map_err(fail)? as usize;
+            if had > module.migrations.len() {
                 let older = file.with_file_name("backups");
                 return Err(format!(
                     "{} was written by a newer bloodline. Go back to that, or bring back what this one can read with: bloodline restore {}/NAME",
@@ -67,7 +57,20 @@ impl Store {
                     older.display()
                 ));
             }
-            for (number, sql) in module.migrations.iter().enumerate().skip(had as usize) {
+            if had < module.migrations.len() {
+                pending.push((module, had));
+            }
+        }
+        // The previous release knew logins with zero migrations; even its first table prevents rollback.
+        if pending.iter().any(|(m, had)| *had > 0 || m.name == "logins")
+            && db.query_row("SELECT EXISTS(SELECT 1 FROM migration)", [], |r| r.get::<_, bool>(0)).map_err(fail)?
+        {
+            super::parts::desk::backup::before_update()?;
+        }
+        // Install the whole version or none. One durable commit, not one disk sync per migration.
+        let tx = db.transaction().map_err(fail)?;
+        for (module, had) in pending {
+            for (number, sql) in module.migrations.iter().enumerate().skip(had) {
                 tx.execute_batch(sql).map_err(|e| format!("{} {number}: {e}", module.name))?;
                 tx.execute("INSERT INTO migration VALUES (?, ?)", params![module.name, number as i64]).map_err(fail)?;
             }

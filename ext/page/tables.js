@@ -336,14 +336,13 @@
   };
 
   function startHover() {
-    if (hoverActive) return;
-    hoverActive = true;
+    if (hoverActive) return true;
     const first = findAllTables()[0];
     if (!first) {
-      hoverActive = false;
       UI?.toast('No visible table found. Try again once it has loaded.');
-      return;
+      return false;
     }
+    hoverActive = true;
     showBadgeFor(first);
     document.addEventListener('pointermove', onHoverMove, { passive: true, capture: true });
   }

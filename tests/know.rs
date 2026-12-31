@@ -1,42 +1,18 @@
 //! What the pages for memory, history, skills and permissions rest on. The pages themselves are in panel-know.mjs.
 #[macro_use]
 mod common;
+#[path = "common/front.rs"]
+mod front;
 use common::Home;
+use front::Front;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
+use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::time::Duration;
 
-struct Front(BufReader<UnixStream>, u64);
 impl Front {
-    /// With a HOME of its own, so that nobody's Chrome, skills or notes are read.
-    fn new(h: &Home) -> Front {
-        assert!(h.command(&["ws", "task.list"]).env("HOME", &h.dir).output().unwrap().status.success());
-        let link = UnixStream::connect(h.dir.join("bloodline.front")).unwrap();
-        link.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
-        Front(BufReader::new(link), 0)
-    }
-    fn ask(&mut self, op: &str, arg: Value) -> Value {
-        self.1 += 1;
-        let id = self.1;
-        writeln!(self.0.get_mut(), "{}", json!({ "id": id, "op": op, "arg": arg })).unwrap();
-        loop {
-            let mut line = String::new();
-            self.0.read_line(&mut line).unwrap();
-            let got: Value = serde_json::from_str(&line).unwrap();
-            if got["id"] == id {
-                return got;
-            }
-        }
-    }
-    fn ok(&mut self, op: &str, arg: Value) -> Value {
-        let mut got = self.ask(op, arg);
-        assert!(got.get("error").is_none(), "{op}: {got}");
-        got["ok"].take()
-    }
     fn code(&mut self, op: &str, arg: Value) -> String {
         let got = self.ask(op, arg);
         got["error"]["code"].as_str().unwrap_or_else(|| panic!("{op}: {got}")).into()

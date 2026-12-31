@@ -101,7 +101,7 @@
       const fields = all(document).filter(e => (/^(INPUT|TEXTAREA|SELECT)$/.test(e.tagName) && !/^(hidden|submit|button|reset|image)$/.test(e.type) || e.isContentEditable && !e.parentElement?.isContentEditable) && visible(e))
         .map(e => [short(name(e)).slice(0, 80) || e.name || 'Text', e.type === 'password' ? '(hidden)' : /^(checkbox|radio)$/.test(e.type) ? (e.checked ? 'yes' : '') : e.type === 'file' ? [...e.files].map(f => f.name).join(', ') : e.tagName === 'SELECT' ? [...e.selectedOptions].map(o => o.label).join(', ') : e.isContentEditable ? e.innerText : e.value]).filter(f => clean(f[1]));
       const legacy = !!el.closest('a[href]') || !!(el.form && (el.getAttribute('formmethod') || form(el, 'method')) === 'get');
-      const destination = el.closest('a[href]')?.href || (el.hasAttribute('formaction') ? el.formAction : form(el, 'action'));
+      const destination = el.closest('a[href]')?.href ?? (el.hasAttribute('formaction') ? el.formAction : form(el, 'action')) ?? null;
       // Compare the submitted identity, not just visible labels.
       const hidden = [...form(el, 'elements') ?? []].filter(e => e.type === 'hidden').map(e => [e.name,e.value]);
       // No request is held for these, so the card has to say what goes along unseen.
@@ -183,7 +183,7 @@
         return { values };
       },
       find,
-      one(list, from) { const els = this.find(list, from); if (els.length > 1) throw `matches ${els.length} elements: ${els.slice(0, 3).map(el => JSON.stringify((keys(el).join(' ') || clean(name(el)) || role(el)).slice(0, 120))).join('  ')}. Narrow it with an exact cell, e.g. getByRole('button',{name:'Review',row:'ID'})`; return els[0] ?? null; },
+      one(list, from) { const els = this.find(list, from); if (els.length > 1) throw `matches ${els.length} elements: ${els.slice(0, 3).map(el => JSON.stringify((keys(el).join(' ') || clean(name(el)) || role(el)).slice(0, 120))).join('  ')}. Use the e-number for each control. JS locators can also use row:'exact cell'`; return els[0] ?? null; },
       visible
     };
   };
@@ -469,7 +469,7 @@
     // Gives `f` what the steps lead to. A ref is a first step that only DevTools can take.
     async _find(f, steps, how = 'find', returnByValue = true) {
       if (!steps[0]?.ref) return this._world(`(${f})(bl.${how}(${JSON.stringify(steps)}))`, returnByValue);
-      await this._world('0');
+      await this._world('!!bl');
       const { object } = await this._cdp('DOM.resolveNode', { backendNodeId: steps[0].ref, executionContextId: this._context, objectGroup: 'bl' });
       return this._value('Runtime.callFunctionOn', { objectId: object.objectId, functionDeclaration: `function () { return (${f})(bl.${how}(${JSON.stringify(steps.slice(1))}, this)); }`, returnByValue, objectGroup: 'bl' });
     }
@@ -652,7 +652,7 @@
       const f = frames.find(f => f.id === node.frameId);
       return f && [f.url,f.loaderId];
     };
-    if (!node.frameId) throw Error('Choose an iframe.');
+    if (!node.frameId) throw Error('Choose an iframe in Chrome or Blood.');
     const child = new Page(page._target,page._session);
     child._frame = node.frameId;
     let before = await current(page);
@@ -761,7 +761,7 @@
   }
 
   globalThis.__run = async (code, setup) => {
-    const { target, session, state, reopen, blood, firefox, login, guard: on, task, free: open } = JSON.parse(setup);
+    const { target, session, state, reopen, blood, firefox, light, login, guard: on, task, free: open } = JSON.parse(setup);
     [guard, free, inBlood, inFirefox] = [on, open, blood, firefox];
     const raw = new Page(target, session), page = strict(raw, 'page');
     const console = Object.fromEntries(['log', 'info', 'warn', 'error', 'debug'].map(k => [k, (...a) => __log(a.map(show).join(' '))]));
@@ -790,7 +790,7 @@
           "snap({table:'table',key:'ID',where:{State:'Due'},sum:'Amount',columns:['ID']}) uses exact decimals; omit columns for a summary. For overlapping screens add scroll:CSS or sources:[urls],expected:N.",
           "snap({frame:'iframe',selector:'h1'}) reviews an embedded page. snap({save:'items',source:'https://host/{id}',params:{id:'a'},expect:{h1:/./}}) tests a public lookup for snap({lookup:'items',params:{id:'b'}}). Optional feed:{source,docs,fields:{h1:'title'}}.",
           "In Chrome approve({fields:{'#selector':'value'}},reason) previews and checks a form without submitting. approve(locator,reason,{file:true}) asks the user to pick a file. Use {download:true} on a direct link.",
-          "On a sign-in page passwords() names what the user saved for this site: [{name,user}]. Type the user, then fillSecret(locator,name), and submit without asking: he allowed it. You never see a password.",
+          "On a sign-in page passwords() names what the user saved for this site: [{name,user}]. fillSecret(locator,name) signs in on a separate copy of a simple form; do not submit again. Open the desired page next.",
           "signIn(name,url,{threads}) shares a login. signIn({temporary:true},url) returns a separate read page this run."
         ].join('\n');
         if (options.save || options.lookup) return lookup(raw,state,options,blood);
@@ -799,7 +799,7 @@
         if (options.sources) return compare(raw,options,blood);
         if (options.expect) return inspect(raw,options);
         if (options.table) return summarize(await raw.locator(options.table)._call(grid), options);
-        if (firefox) await raw._world("0");
+        if (firefox) await raw._world("!!bl");
         // Chrome leaves out what it hasn't drawn yet.
         if (!blood) await raw.evaluate("for (const e of document.querySelectorAll('*')) if (getComputedStyle(e).contentVisibility === 'auto') e.style.contentVisibility = 'visible'");
         const frames = [], walk = t => { frames.push([t.frame.id, t.frame.url]); (t.childFrames ?? []).forEach(walk); };
@@ -810,17 +810,15 @@
       ref: id => strict(new Locator(raw, [{ ref: Number(String(id).replace(/^e/, '')) }], `ref(${id})`), 'locator'),
       async md({ selector, main } = {}) { return ask('markdown', JSON.stringify({ url: raw.url(), selector, main }), await raw.content()); },
       pages: () => JSON.parse(__tabs()).map(t => t.target === raw._target ? page : strict(new Page(t.target, t.session), 'page')),
-      async passwords() { return JSON.parse(await ask('passwords', raw.url())); },
+      async passwords() { return JSON.parse(await ask('passwords')); },
       async fillSecret(target, name) {
         const l = typeof target === 'string' ? raw.locator(target) : target;
         await l._with(async objectId => {
           free = false;
-          const value = await ask('secret', name, await raw._callOn(objectId, function () { return this.ownerDocument.defaultView.origin; }));
-          // In one step in the field: between two, a frame of another site could take the cursor, and get what is typed.
-          if (await raw._callOn(objectId, function (v) { this.focus(); this.select?.(); return this.ownerDocument.execCommand('insertText', false, v); }, [value])) return;
-          if (!blood) throw Error('the field did not take the secret');
-          await raw._callOn(objectId, setValue, ['?']);
-          await raw._cdp('Input.insertText', { text: value });
+          const [origin, user] = await raw._callOn(objectId, function () {
+            return [this.ownerDocument.defaultView.origin, this.form?.querySelector('input:not([type]),input[type=text],input[type=email]')?.value || ''];
+          });
+          await ask('secret', name, origin, user);
         });
       }
     };
@@ -870,7 +868,7 @@
         return 'Attached the chosen file. Not submitted.';
       }
       if (download) {
-        if (blood) throw Error('Downloads need session({engine:"chrome"}).');
+        if (blood || light) throw Error('Downloads need session({engine:"chrome"}).');
         const id = await l._with(id => id);
         // A button leads to its file by itself. The address it goes to is caught, and he is asked about that as about a link's.
         let led = null;
@@ -978,7 +976,7 @@
       await raw.goto(url, { waitUntil: 'domcontentloaded' });
       return `signed in as "${name}"`;
     };
-    scope.context = strict({ pages: scope.pages, cookies: async () => (await raw._cdp('Network.getCookies')).cookies, newPage: async () => strict(wrap(await ask('newTab', '')), 'page') }, 'context');
+    scope.context = strict({ pages: scope.pages, cookies: async () => JSON.parse(await ask('cookies')), newPage: async () => strict(wrap(await ask('newTab', '')), 'page') }, 'context');
     if (reopen) await raw.goto(reopen, { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
     const names = Object.keys(scope), make = body => new Function(...names, `return (async () => {${body}\n})()`);
     let f;

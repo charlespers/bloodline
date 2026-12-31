@@ -12,6 +12,7 @@ process.env.BLOODLINE_BROWSER = '1' // as `bloodline browser` starts it
 const P = 'He wrote about the river, the bridge and the people who crossed it every morning on their way to work. '.repeat(4)
 const PAGES = {
   '/article': `<title>The bridge at Mostar</title><article><h1>The bridge</h1>${`<p>${P}</p>`.repeat(160)}</article>`,
+  '/book': `<title>A long book</title><h1>A long book</h1>${`<p>${P}</p>`.repeat(1600)}`,
   '/list': `<title>Many small ones</title>${`<article><p>${P}</p></article>`.repeat(60)}`,
   '/form': `<title>Apply for a stand</title><form action="/sent"><input name="name"><input name="mail" type="email"><input name="firm"><textarea name="why"></textarea><input name="pin" type="password"><button>Send</button></form>`,
   '/video': `<title>A talk on engines</title><video controls width="400" src="/talk.wav"></video>`,
@@ -281,6 +282,23 @@ test('pages he leaves halfway are there, and one press goes back to the place', 
   await form.click('button')
   await until('the form is done', async () => !(await kept(c))['Apply for a stand'])
 })
+test('a book of which he has read five screens is there too, and opens at the line', async (d, c) => {
+  await owned(c)
+  const url = await site()
+  const a = await c.tab(url + '/book')
+  await sleep(8200)
+  await a.run('scrollTo(0, 4500)')
+  await a.close()
+  await until('kept', async () => (await kept(c))['A long book'])
+  // By its address alone, as after a restart.
+  const at = 'home:page:' + url + '/book'
+  await c.worker.run(`chrome.storage.local.get(${JSON.stringify(at)}).then(all => chrome.storage.local.set({ [${JSON.stringify(at)}]: { ...all[${JSON.stringify(at)}], go: Date.now() } }))`)
+  const p = await c.tab(url + '/book')
+  await until('the line', async () => { const y = await p.run('scrollY'); if (Math.abs(y - 4500) > 20) throw new Error(y); return true })
+  const h = await c.open('home.html', [1300, 900])
+  await until('how far', async () => /\b\d% read/.test(await h.text()))
+})
+
 test('what goes from Chrome’s history or is forgotten goes from here too', async (d, c) => {
   await owned(c)
   const url = await site()
@@ -353,6 +371,7 @@ test('work given on the line is begun, and its result is the first thing on the 
   await p.key('Ctrl+Enter')
   await until('its task', () => p.run(`location.pathname === '/task.html' && location.search.startsWith('?id=')`))
   const id = await p.run(`new URLSearchParams(location.search).get('id')`)
+  assert.equal((await d.call('task.get', { id })).task.access, 'full')
   await until('it is done', async () => (await d.call('task.get', { id })).task.state === 'done', 15_000)
   await p.close()
   const next = await c.open('home.html', [1300, 900])

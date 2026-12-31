@@ -9,18 +9,6 @@
   let expandedMode = null; // null | 'ask' | 'task'
   let siteSkills = [];
 
-  const sendMsg = (msg) =>
-    new Promise((resolve) => {
-      try {
-        chrome.runtime.sendMessage(msg, (res) => {
-          void chrome.runtime.lastError;
-          resolve(res || {});
-        });
-      } catch {
-        resolve({});
-      }
-    });
-
   const isEditable = (node) => {
     const el = node && node.nodeType === 1 ? node : node && node.parentElement;
     if (!el) return false;
@@ -58,17 +46,17 @@
     }
     if (action === 'disable-site') {
       const host = location.hostname || location.protocol;
-      await sendMsg({ type: 'page.selection.disableSite', host });
+      await UI.sendMsg({ type: 'page.selection.disableSite', host });
       hide();
       UI.toast(`Selection bar off on ${host}`);
       return;
     }
     if (action === 'translate') {
       hide();
-      await sendMsg({ type: 'page.action', action: 'translate', selectionOnly: true, text });
+      await UI.sendMsg({ type: 'page.action', action: 'translate', selectionOnly: true, text });
       return;
     }
-    const res = await sendMsg({
+    const res = await UI.sendMsg({
       type: 'page.selection.action',
       action,
       text,
@@ -111,7 +99,7 @@
     if (mode === 'task') {
       taskSelect = UI.el('select', { class: 'bl-select', 'aria-label': 'Task' });
       taskSelect.appendChild(UI.el('option', { value: '' }, 'New task'));
-      const res = await sendMsg({ type: 'page.tasks.list' });
+      const res = await UI.sendMsg({ type: 'page.tasks.list' });
       if (res && Array.isArray(res.tasks)) {
         for (const t of res.tasks.slice(0, 12)) {
           taskSelect.appendChild(UI.el('option', { value: t.id }, t.title || t.id));
@@ -212,7 +200,7 @@
     addBtn('Translate', () => dispatchAction('translate'));
     addBtn('Mark', () => { UI.unmount(SLOT); globalThis.__blMargin?.do('mark'); }, '', 'Alt+Shift+M. With a note: Alt+Shift+N');
     addBtn('Add to task', () => renderExpanded('task'));
-    addBtn('Tell me when…', () => { hide(); globalThis.__blEyeHow = 'selection'; sendMsg({ type: 'page.need', mod: 'eye' }); });
+    addBtn('Tell me when…', () => { hide(); globalThis.__blEyeHow = 'selection'; UI.sendMsg({ type: 'page.need', mod: 'eye' }); });
     addBtn('Copy', () => dispatchAction('copy'));
 
     for (const sk of siteSkills.slice(0, 2)) {
@@ -249,7 +237,7 @@
   }, { passive: true, capture: true });
 
   // Fetch matching site skills once lazily (non-blocking)
-  sendMsg({ type: 'page.skills.match', url: location.href }).then((res) => {
+  UI.sendMsg({ type: 'page.skills.match', url: location.href }).then((res) => {
     if (res && Array.isArray(res.skills)) {
       siteSkills = res.skills;
     }

@@ -10,6 +10,7 @@ body { display: block; }
 /* In the empty space above, so that it moves nothing when it comes. */
 #off { position: absolute; bottom: 100%; inset-inline: 0; border: 0; padding: 0 var(--side) 7px; }
 #ways { padding-top: 6px; }
+#ways small { white-space: normal; }
 #lists { display: grid; column-gap: 48px; align-items: start; }
 #lists h2 { padding-top: 26px; }
 #lists h2 button { margin-inline-start: auto; }

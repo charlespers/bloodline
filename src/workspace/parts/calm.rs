@@ -141,7 +141,7 @@ pub fn hide(b: &Browser, session: &str) {
         // In Blood 0.1.11 one sheet from a script, even an empty one, makes linear.app lose most of its page.
         sheets = b.holds
     );
-    b.tell(Some(session), "Page.addScriptToEvaluateOnNewDocument", json!({ "source": source, "worldName": "calm" }));
+    b.tell(Some(session), "Page.addScriptToEvaluateOnNewDocument", json!({ "source": source, "worldName": "bloodline" }));
 }
 
 // ---- ads and trackers

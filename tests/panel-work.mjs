@@ -100,7 +100,7 @@ test('TIME-01 the list says what each does, when it runs next and how it went, a
   const p = await c.open('task.html?panel', [360, 800])
   // On the first page only what failed is there, once, and the proposal as a question.
   await shows(p, 'Page returned HTTP 500', '#list')
-  assert.match(await p.text('#list'), /Turn on routine "Watch the news"/)
+  assert.match(await p.text('#list'), /Turn on routine “Watch the news”/)
   await p.click(`#list [data-id="${broken.id}"]`)
   await shows(p, 'Run now')
   await p.key('Escape')

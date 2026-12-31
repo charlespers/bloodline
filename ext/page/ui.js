@@ -24,15 +24,15 @@
 }
 
 .bl-layer {
-  --bl-bg: #f8f8f7;
+  --bl-bg: #fcfcfb;
   --bl-bg-elev: #ffffff;
-  --bl-fg: #18181b;
+  --bl-fg: #202124;
   --bl-muted: #52525b;
   --bl-border: #d4d4d8;
   --bl-hover: #ebebea;
-  --bl-accent: #18181b;
+  --bl-accent: #2459b3;
   --bl-accent-fg: #fafafa;
-  --bl-danger: #b91c1c;
+  --bl-danger: #b3261e;
   --bl-shadow: 0 4px 16px rgba(0, 0, 0, 0.12), 0 1px 3px rgba(0, 0, 0, 0.08);
   color: var(--bl-fg);
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -45,15 +45,15 @@
 
 @media (prefers-color-scheme: dark) {
   .bl-layer {
-    --bl-bg: #1c1c1f;
+    --bl-bg: #17181b;
     --bl-bg-elev: #242428;
-    --bl-fg: #f4f4f5;
+    --bl-fg: #dcdee2;
     --bl-muted: #a1a1aa;
     --bl-border: #38383f;
     --bl-hover: #2c2c32;
-    --bl-accent: #f4f4f5;
+    --bl-accent: #86aef5;
     --bl-accent-fg: #18181b;
-    --bl-danger: #f87171;
+    --bl-danger: #f28b82;
     --bl-shadow: 0 6px 20px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.35);
   }
 }
@@ -76,7 +76,6 @@
   background: var(--bl-bg);
   color: var(--bl-fg);
   border: 1px solid var(--bl-border);
-  border-radius: 4px;
   box-shadow: var(--bl-shadow);
   user-select: none;
   white-space: nowrap;
@@ -89,7 +88,6 @@
   background: transparent;
   color: var(--bl-fg);
   padding: 4px 8px;
-  border-radius: 3px;
   cursor: pointer;
   font-size: 12px;
   font-weight: 500;
@@ -107,12 +105,12 @@
 }
 
 .bl-btn-primary {
-  background: var(--bl-accent);
-  color: var(--bl-accent-fg);
+  background: var(--bl-fg);
+  color: var(--bl-bg);
 }
 
 .bl-btn-primary:hover, .bl-btn-primary:focus-visible {
-  background: var(--bl-accent);
+  background: var(--bl-fg);
   opacity: 0.9;
 }
 
@@ -128,13 +126,29 @@
   flex-shrink: 0;
 }
 
+.bl-hint {
+  position: fixed;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  pointer-events: auto;
+  background: var(--bl-bg);
+  color: var(--bl-fg);
+  border: 1px solid var(--bl-border);
+  box-shadow: var(--bl-shadow);
+  padding: 5px 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
 .bl-card {
   position: fixed;
   pointer-events: auto;
   background: var(--bl-bg);
   color: var(--bl-fg);
   border: 1px solid var(--bl-border);
-  border-radius: 4px;
   box-shadow: var(--bl-shadow);
   padding: 10px;
   width: 320px;
@@ -173,7 +187,6 @@
   background: var(--bl-bg-elev);
   color: var(--bl-fg);
   border: 1px solid var(--bl-border);
-  border-radius: 3px;
   padding: 5px 7px;
   font-size: 12px;
   line-height: 1.35;
@@ -192,7 +205,6 @@
   background: var(--bl-bg);
   color: var(--bl-fg);
   border: 1px solid var(--bl-border);
-  border-radius: 4px;
   box-shadow: var(--bl-shadow);
   padding: 7px 11px;
   font-size: 12px;
@@ -396,8 +408,21 @@
     maybeCleanup();
   };
 
+  const sendMsg = (msg) =>
+    new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage(msg, (res) => {
+          void chrome.runtime.lastError;
+          resolve(res || {});
+        });
+      } catch {
+        resolve({});
+      }
+    });
+
   // Expose ONLY in the extension's isolated world (invisible to page scripts)
   globalThis.__blUI = {
+    sendMsg,
     mount,
     unmount,
     has,

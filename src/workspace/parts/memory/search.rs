@@ -158,35 +158,40 @@ struct DocRow {
     score: f64,
 }
 
-fn run_unfiltered_fts(db: &Connection, expr: &str, cap: usize, now_ts: f64) -> Result<Vec<DocRow>, Fault> {
+fn doc_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<DocRow> {
+    Ok(DocRow {
+        doc_id: r.get(0)?,
+        kind: r.get(1)?,
+        id: r.get(2)?,
+        url: r.get(3)?,
+        title: r.get(4)?,
+        snippet: r.get(5)?,
+        project: r.get(6)?,
+        site: r.get(7)?,
+        trust: r.get(8)?,
+        ts: r.get(9)?,
+        score: r.get(10)?,
+    })
+}
+
+fn candidates(db: &Connection, expr: &str, cap: usize) -> Result<Vec<(i64, f64)>, Fault> {
     let mut fts = db.prepare_cached("SELECT rowid, -bm25(search_fts, 10, 5, 1) FROM search_fts(?) ORDER BY 2 DESC, rowid DESC LIMIT ?")?;
     let candidates: Vec<(i64, f64)> =
         fts.query_map(params![expr, cap as i64], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?)))?.collect::<Result<_, _>>()?;
+    Ok(candidates)
+}
+
+fn run_unfiltered_fts(db: &Connection, expr: &str, cap: usize, now_ts: f64) -> Result<Vec<DocRow>, Fault> {
+    let candidates = candidates(db, expr, cap)?;
     if candidates.is_empty() {
         return Ok(vec![]);
     }
-    let mut fetch =
-        db.prepare_cached("SELECT doc_id, kind, ref_id, url, title, snippet, project, site, trust, ts FROM search_doc WHERE doc_id = ?")?;
+    let mut fetch = db.prepare_cached(
+        "SELECT doc_id, kind, ref_id, url, title, snippet, project, site, trust, ts, 0.0 FROM search_doc WHERE doc_id = ?",
+    )?;
     let mut out = Vec::with_capacity(candidates.len());
     for (doc_id, bm25) in candidates {
-        if let Some(mut row) = fetch
-            .query_row([doc_id], |r| {
-                Ok(DocRow {
-                    doc_id: r.get(0)?,
-                    kind: r.get(1)?,
-                    id: r.get(2)?,
-                    url: r.get(3)?,
-                    title: r.get(4)?,
-                    snippet: r.get(5)?,
-                    project: r.get(6)?,
-                    site: r.get(7)?,
-                    trust: r.get(8)?,
-                    ts: r.get(9)?,
-                    score: 0.0,
-                })
-            })
-            .optional()?
-        {
+        if let Some(mut row) = fetch.query_row([doc_id], doc_row).optional()? {
             let age = (now_ts - row.ts).max(0.0);
             row.score = bm25 * (1.0 + 0.1 / (1.0 + age / 1_209_600.0));
             out.push(row);
@@ -231,21 +236,7 @@ fn run_filtered_query(
     );
     let mut stmt = db.prepare_cached(&sql)?;
     let rows = stmt
-        .query_map(params![expr, project, since, until, site, kinds_json, limit, model, allow_facts, allow_project, pinned], |r| {
-            Ok(DocRow {
-                doc_id: r.get(0)?,
-                kind: r.get(1)?,
-                id: r.get(2)?,
-                url: r.get(3)?,
-                title: r.get(4)?,
-                snippet: r.get(5)?,
-                project: r.get(6)?,
-                site: r.get(7)?,
-                trust: r.get(8)?,
-                ts: r.get(9)?,
-                score: r.get(10)?,
-            })
-        })?
+        .query_map(params![expr, project, since, until, site, kinds_json, limit, model, allow_facts, allow_project, pinned], doc_row)?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(rows)
 }
@@ -335,10 +326,10 @@ pub fn search_op_named(ws: &Arc<Workspace>, caller: Caller, arg: Value, op_name:
         let allow_project = agent_scope.as_ref().and_then(|s| s.project.as_deref());
         let cap = (limit as usize * 3).clamp(64, 256);
 
-        let rows = if plan.fts_or.is_empty() {
+        let filtered = |expr: &str| {
             run_filtered_query(
                 &db,
-                "",
+                expr,
                 a.project.as_deref(),
                 since,
                 until,
@@ -349,29 +340,15 @@ pub fn search_op_named(ws: &Arc<Workspace>, caller: Caller, arg: Value, op_name:
                 allow_facts,
                 allow_project,
                 a.pinned,
-            )?
+            )
+        };
+        let rows = if plan.fts_or.is_empty() {
+            filtered("")?
         } else {
             let tiers = fts_tiers(&db, &plan.terms, &plan.fts_or)?;
             let mut merged: HashMap<i64, DocRow> = HashMap::new();
             for (expr, stop_if_hit) in tiers {
-                let batch = if unfiltered {
-                    run_unfiltered_fts(&db, &expr, cap, now_ts)?
-                } else {
-                    run_filtered_query(
-                        &db,
-                        &expr,
-                        a.project.as_deref(),
-                        since,
-                        until,
-                        site.as_deref(),
-                        kinds_json.as_deref(),
-                        limit,
-                        model,
-                        allow_facts,
-                        allow_project,
-                        a.pinned,
-                    )?
-                };
+                let batch = if unfiltered { run_unfiltered_fts(&db, &expr, cap, now_ts)? } else { filtered(&expr)? };
                 for row in batch {
                     merged
                         .entry(row.doc_id)
@@ -485,45 +462,15 @@ pub fn pick_op(ws: &Arc<Workspace>, caller: Caller, arg: Value) -> Reply {
          WHERE d.doc_id = ?1 AND d.kind IN ('memory', 'note', 'snapshot', 'bookmark', 'history')
            AND (?2 IS NULL OR d.project IS NULL OR d.project = ?2)";
 
-    if terms.is_empty() {
+    let recent = terms.is_empty();
+    let ids = if recent {
         let mut stmt = db.prepare_cached(
             "SELECT doc_id FROM search_doc
              WHERE kind IN ('memory', 'note', 'snapshot', 'bookmark', 'history')
                AND (?1 IS NULL OR project IS NULL OR project = ?1)
              ORDER BY ts DESC, doc_id DESC LIMIT ?",
         )?;
-        let ids: Vec<i64> = stmt.query_map(params![a.project, (limit * 2) as i64], |r| r.get(0))?.collect::<Result<_, _>>()?;
-        let mut fetch = db.prepare_cached(hydrate_sql)?;
-        for doc_id in ids {
-            if let Some((ts, val)) = fetch
-                .query_row(params![doc_id, a.project], |r| {
-                    let kind: String = r.get(1)?;
-                    let chars = r.get::<_, i64>(8)?.max(0) as usize;
-                    let tokens = chars.div_ceil(4).max(usize::from(chars > 0));
-                    let url: String = r.get(3)?;
-                    let title: String = r.get(4)?;
-                    let ts: f64 = r.get(7)?;
-                    Ok((
-                        ts,
-                        json!({
-                            "kind": kind,
-                            "id": r.get::<_, String>(2)?,
-                            "title": title,
-                            "subtitle": url,
-                            "url": url,
-                            "project": r.get::<_, Option<String>>(5)?,
-                            "site": r.get::<_, Option<String>>(6)?,
-                            "chars": chars,
-                            "tokens": tokens,
-                            "ts": ts,
-                        }),
-                    ))
-                })
-                .optional()?
-            {
-                ranked.push((1.0, ts, val));
-            }
-        }
+        stmt.query_map(params![a.project, (limit * 2) as i64], |r| Ok((r.get(0)?, 1.0)))?.collect::<Result<Vec<_>, _>>()?
     } else {
         // Prefix-match the last token so typing `@pri` autocompletes `pricing`.
         let last_idx = terms.len() - 1;
@@ -533,32 +480,26 @@ pub fn pick_op(ws: &Arc<Workspace>, caller: Caller, arg: Value) -> Reply {
             .map(|(i, w)| if i == last_idx && w.len() >= 2 { format!("\"{w}\"*") } else { format!("\"{w}\"") })
             .collect();
         let and_expr = parts.join(" ");
-        let cap = (limit * 3).clamp(40, 120) as i64;
-
-        let mut fts =
-            db.prepare_cached("SELECT rowid, -bm25(search_fts, 10, 5, 1) FROM search_fts(?) ORDER BY 2 DESC, rowid DESC LIMIT ?")?;
-        let mut candidates: Vec<(i64, f64)> =
-            fts.query_map(params![and_expr, cap], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?)))?.collect::<Result<_, _>>()?;
-
-        if candidates.len() < limit && terms.len() >= 2 {
-            let or_expr = parts.join(" OR ");
-            let mut seen_ids: HashSet<i64> = candidates.iter().map(|(id, _)| *id).collect();
-            let extra: Vec<(i64, f64)> =
-                fts.query_map(params![or_expr, cap], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?)))?.collect::<Result<_, _>>()?;
-            for (id, sc) in extra {
+        let cap = (limit * 3).clamp(40, 120);
+        let mut ids = candidates(&db, &and_expr, cap)?;
+        if ids.len() < limit && terms.len() >= 2 {
+            let mut seen_ids: HashSet<i64> = ids.iter().map(|(id, _)| *id).collect();
+            for (id, sc) in candidates(&db, &parts.join(" OR "), cap)? {
                 if seen_ids.insert(id) {
-                    candidates.push((id, sc));
+                    ids.push((id, sc));
                 }
             }
         }
-
+        ids
+    };
+    {
         let mut fetch = db.prepare_cached(hydrate_sql)?;
-        for (doc_id, bm25) in candidates {
+        for (doc_id, bm25) in ids {
             if let Some((kind, ts, val)) = fetch
                 .query_row(params![doc_id, a.project], |r| {
                     let kind: String = r.get(1)?;
                     let chars = r.get::<_, i64>(8)?.max(0) as usize;
-                    let tokens = chars.div_ceil(4).max(usize::from(chars > 0));
+                    let tokens = chars.div_ceil(4);
                     let url: String = r.get(3)?;
                     let title: String = r.get(4)?;
                     let ts: f64 = r.get(7)?;
@@ -587,14 +528,14 @@ pub fn pick_op(ws: &Arc<Workspace>, caller: Caller, arg: Value) -> Reply {
                     "snapshot" | "bookmark" => 1.05,
                     _ => 1.0,
                 };
-                let sc = bm25 * kind_boost * (1.0 + 0.1 / (1.0 + age / 1_209_600.0));
+                let sc = if recent { 1.0 } else { bm25 * kind_boost * (1.0 + 0.1 / (1.0 + age / 1_209_600.0)) };
                 ranked.push((sc, ts, val));
             }
         }
     }
     drop(db);
 
-    if terms.is_empty() {
+    if recent {
         ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
     } else {
         ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| b.1.total_cmp(&a.1)));

@@ -41,6 +41,10 @@ fn answer(mut to: TcpStream, seen: &Mutex<Vec<String>>) -> Option<()> {
             (200, "<title>Slow</title><h1>Here</h1>".into())
         }
         "/links" => (200, "<a href=\"/slow\">Go</a> <form action=\"/slow\"><input name=\"q\"></form>".into()),
+        "/test/login" => (200, "<form method=post action=/test/session><input name=n value=alice><input type=password name=w></form>".into()),
+        "/test/session" if method == "POST" => {
+            return write!(to, "HTTP/1.1 303 See Other\r\nSet-Cookie: sid=fixture; Path=/; HttpOnly\r\nLocation: /orders\r\nConnection: close\r\n\r\n").ok();
+        }
         "/sign-in" => (200, "<script>document.cookie = 'sid=7'; localStorage.token = 't'; fetch('/done')</script>".into()),
         "/popup" => (200, "<a target=\"_blank\" href=\"/\">Open</a>".into()),
         "/tricky" => (200, "<button>Plain</button><fieldset disabled><input id=\"f\"></fieldset><button id=\"b\" aria-disabled=\"true\">Off</button><div aria-hidden=\"true\"><button>Hidden</button></div><div id=\"h\"></div><script>document.querySelector('#h').attachShadow({ mode: 'open' }).innerHTML = '<button>Shadow</button>'</script>".into()),
@@ -103,6 +107,10 @@ impl Home {
     }
     pub fn run(&self, thread: &str, code: &str) -> String {
         self.run_with(thread, code, &[])
+    }
+    // The client can see EOF before the dying daemon stops accepting new connections.
+    pub fn wait_for_stop(&self) {
+        until("the old daemon to stop listening", || UnixStream::connect(self.dir.join("bloodline.front")).err());
     }
     pub fn status(&self) -> Value {
         serde_json::from_str(&self.cli("", &["status"])).unwrap()

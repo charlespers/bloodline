@@ -76,18 +76,21 @@ fn decimals_typed_into_a_number_field_arrive_whole() {
 #[test]
 fn a_secret_goes_only_to_its_own_site_and_never_into_output() {
     let h = Home::new(json!({}));
-    let secret = |origin: &str| h.configure(json!({ "secrets": { "PW": { "origin": origin, "command": ["echo", "hunter2-value"] } } }));
+    let secret = |origin: &str| {
+        h.configure(json!({ "ask":["echo","yes"],"secrets": { "PW": { "origin": origin, "command": ["echo", "hunter2-value"] } } }))
+    };
     secret("http://127.0.0.1:1");
-    has!(h.run("a", "await open('SITE'); await fillSecret('[name=w]', 'PW')"), "It was not filled in");
+    has!(h.run("a", "await open('SITE/test/login'); await fillSecret('[name=w]', 'PW')"), "It was not filled in");
     secret(&h.url);
     let out = h.run(
         "a",
         "await fillSecret('[name=w]', 'PW'); const v = await page.inputValue('[name=w]'); console.log(v); throw new Error(v + v.length)",
     );
-    has!(out, "[PW]\nError: [PW]13");
+    has!(out, "Error: 0");
+    assert_eq!(h.seen("POST /test/session"), 1);
     assert!(!out.contains("hunter2"));
-    h.configure(json!({ "secrets": { "PW": { "origin": h.url, "command": ["sleep", "50"] } } }));
-    has!(h.run_with("a", "await fillSecret('[name=w]', 'PW')", &["--limit", "0.5"]), "cancelled");
+    h.configure(json!({ "ask":["echo","yes"],"secrets": { "PW": { "origin": h.url, "command": ["sleep", "50"] } } }));
+    has!(h.run_with("b", "await open('SITE/test/login');await fillSecret('[name=w]', 'PW')", &["--limit", "1.5"]), "cancelled");
 }
 #[test]
 fn read_only_blocks_what_changes_things() {
@@ -116,7 +119,7 @@ fn a_signed_out_page_works_as_in_any_browser_until_it_acts_in_your_name() {
         let out = h.run(engine, &format!("const p = await context.newPage(); await p.goto('SITE/two'); return p.{}", &post("/tab")[5..]));
         assert!(out.starts_with("sent"), "{engine}: {out}");
         // Once a secret is in it, it could be signed in as him. That lasts, also over another page and a restart.
-        let typed = format!("await open('SITE'); await fillSecret('[name=w]', 'PW'); return {}", post("/after"));
+        let typed = format!("await open('SITE/test/login'); await fillSecret('[name=w]', 'PW'); return {}", post("/after"));
         has!(h.run(engine, &typed), "blocked");
         let later = format!("await open('SITE/x'); return {}", post("/after"));
         has!(h.run(engine, &later), "blocked");
@@ -296,4 +299,32 @@ fn a_daemon_that_starts_slowly_is_waited_for() {
         has!(h.cli("a", &["status"]), "running");
         has!(h.run("a", "return 'here'"), "here");
     });
+}
+
+#[test]
+fn a_configured_secret_is_not_visible_to_page_code_either() {
+    let h = Home::new(json!({}));
+    h.configure(json!({"ask":["sh","-c","echo no"],"secrets":{"PW":{"origin":h.url,"command":["echo","stand-in"]}}}));
+    let out = h.run("private", "await open('SITE/test/login');try { await fillSecret('[name=w]', 'PW') } catch {} return page.evaluate(()=>document.querySelector('[name=w]').value ? 'exposed' : 'safe')");
+    has!(out, "safe");
+    assert_eq!(h.seen("POST"), 0);
+}
+
+#[test]
+fn an_unreadable_config_does_not_turn_off_read_only() {
+    let h = Home::new(json!({"access":"read"}));
+    has!(h.cli("a", &["session", "--engine", "chrome"]), "read-only");
+    let file = h.dir.join("config.json");
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(file).unwrap();
+    let out = h.command(&["session", "--thread", "b", "--engine", "chrome"]).output().unwrap();
+    assert!(!out.status.success() || String::from_utf8_lossy(&out.stdout).contains("read-only"));
+}
+
+#[test]
+fn save_and_forget_are_not_the_same_command() {
+    let h = Home::new(json!({}));
+    let out = h.command(&["session", "stop", "--close"]).output().unwrap();
+    assert!(!out.status.success());
+    has!(String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr), "stop", "close");
 }

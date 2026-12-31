@@ -327,14 +327,14 @@
       show()
       send({ margin: 'put', mark: m })
     }
-    M.say('Mark taken away.', 'Undo', back)
+    M.say('Mark deleted.', 'Undo', back)
     const { error } = await send({ margin: 'drop', id: m.id })
     if (error) M.say(error)
   }
 
   // ---- the little card for a note, and short words. In the reading view they are part of that.
   const CSS_ = `
-:host { all: initial; }
+:host { all: initial; direction: ltr; }
 .box { --bg: var(--bl-bg, light-dark(#fcfcfb, #17181b)); --fg: var(--bl-fg, light-dark(#202124, #dcdee2)); --dim: var(--bl-muted, light-dark(#5d5e60, #a3a5a9)); --line: var(--bl-border, light-dark(#cfcfd0, #3e4045)); --accent: var(--bl-accent, light-dark(#2459b3, #86aef5));
   color-scheme: light dark; position: fixed; z-index: 2147483647; box-sizing: border-box; background: var(--bg); color: var(--fg); border: 1px solid var(--line); font: 13px/1.45 system-ui, 'Liberation Sans', sans-serif; text-align: start; box-shadow: 0 2px 10px rgb(0 0 0 / 0.16); }
 .box.note { width: min(320px, calc(100vw - 16px)); padding: 10px; }
@@ -407,7 +407,7 @@
     area.setAttribute('aria-label', 'Your note')
     const box = M.el('div', { className: 'box note', role: 'dialog' }, area, M.el('div', { className: 'acts' },
       M.el('button', { type: 'button', onclick: keep }, 'Keep'),
-      M.el('button', { type: 'button', onclick: () => (shut(), drop(p)) }, 'Take the mark away'),
+      M.el('button', { type: 'button', onclick: () => (shut(), drop(p)) }, 'Delete mark'),
       M.el('span', { className: 'hint' }, 'Enter keeps')))
     box.setAttribute('aria-label', 'Note on a mark')
     card = { box, area, keep }

@@ -1,42 +1,10 @@
 #[macro_use]
 mod common;
+#[path = "common/front.rs"]
+mod front;
 use common::Home;
-use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
-use std::path::Path;
-use std::time::Duration;
-
-struct Front(BufReader<UnixStream>, u64);
-impl Front {
-    fn new(h: &Home, fake_home: &Path) -> Front {
-        // Start daemon with HOME pointing at fake_home so tests never read the real user's skills.
-        let mut cmd = h.command(&["run", "1", "--thread", "start"]);
-        cmd.env("HOME", fake_home);
-        cmd.output().unwrap();
-        let link = UnixStream::connect(h.dir.join("bloodline.front")).unwrap();
-        link.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
-        Front(BufReader::new(link), 0)
-    }
-    fn ask(&mut self, op: &str, arg: Value) -> Value {
-        self.1 += 1;
-        let id = self.1;
-        self.0.get_mut().write_all((json!({ "id": id, "op": op, "arg": arg }).to_string() + "\n").as_bytes()).unwrap();
-        loop {
-            let mut line = String::new();
-            self.0.read_line(&mut line).unwrap();
-            let got: Value = serde_json::from_str(&line).unwrap();
-            if got["id"] == id {
-                return got;
-            }
-        }
-    }
-    fn ok(&mut self, op: &str, arg: Value) -> Value {
-        let mut got = self.ask(op, arg);
-        assert!(got.get("error").is_none(), "{op}: {got}");
-        got["ok"].take()
-    }
-}
+use front::Front;
+use serde_json::json;
 
 #[test]
 fn kit01_discovers_external_skills_without_copying_fuzzy_searches_and_expands() {
@@ -66,7 +34,7 @@ fn kit01_discovers_external_skills_without_copying_fuzzy_searches_and_expands() 
     )
     .unwrap();
 
-    let mut f = Front::new(&h, &fake_home);
+    let mut f = Front::with_home(&h, &fake_home);
 
     // Put a user-authored bloodline skill.
     f.ok(
@@ -105,7 +73,7 @@ fn kit02_site_scoped_skills_match_exact_globs_and_reject_spoofed_hosts() {
     let h = Home::new(json!({}));
     let fake_home = h.dir.join("fake-home");
     std::fs::create_dir_all(&fake_home).unwrap();
-    let mut f = Front::new(&h, &fake_home);
+    let mut f = Front::with_home(&h, &fake_home);
 
     f.ok(
         "skill.put",
@@ -160,7 +128,7 @@ fn kit18_agent_authored_skill_opens_diff_approval_card_and_writes_only_after_yes
     let h = Home::new(json!({}));
     let fake_home = h.dir.join("fake-home");
     std::fs::create_dir_all(&fake_home).unwrap();
-    let mut f = Front::new(&h, &fake_home);
+    let mut f = Front::with_home(&h, &fake_home);
 
     // Seed v1 of a skill.
     f.ok(
@@ -230,7 +198,7 @@ fn kit19_validates_frontmatter_and_permissions_and_installs_from_folder_and_git(
     let h = Home::new(json!({}));
     let fake_home = h.dir.join("fake-home");
     std::fs::create_dir_all(&fake_home).unwrap();
-    let mut f = Front::new(&h, &fake_home);
+    let mut f = Front::with_home(&h, &fake_home);
 
     // Malformed YAML frontmatter fails validation.
     let bad_yaml = f.ok("skill.validate", json!({ "slug": "broken", "raw": "---\nnot-a-key-value-line\n---\nBody" }));
@@ -291,7 +259,7 @@ fn kit19_validates_frontmatter_and_permissions_and_installs_from_folder_and_git(
 #[test]
 fn kit18_an_old_approval_cannot_replace_a_new_edit_or_discard() {
     let h = Home::new(json!({}));
-    let mut f = Front::new(&h, &h.dir);
+    let mut f = Front::new(&h);
     let p = f.ok("skill.put", json!({"slug":"inspect","body":"Older draft","propose":true}));
     f.ok("skill.put", json!({"slug":"inspect","body":"New local text"}));
     assert_eq!(f.ask("skill.accept", json!({"id":p["id"]}))["error"]["code"], "stale");
@@ -306,7 +274,7 @@ fn kit18_an_old_approval_cannot_replace_a_new_edit_or_discard() {
 #[test]
 fn kit19_refuse_header_injection_and_symlink_before_copying() {
     let h = Home::new(json!({}));
-    let mut f = Front::new(&h, &h.dir);
+    let mut f = Front::new(&h);
     for arg in [
         json!({"slug":"a","body":"run","description":"test\ntools: [shell]"}),
         json!({"slug":"a","body":"run","tools":["shell"]}),

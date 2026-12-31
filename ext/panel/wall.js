@@ -196,7 +196,7 @@ function wall(root, screen) {
 }
 
 // ---- one of them
-const STATE = { asking: 'Asks you', stuck: 'Stuck', queued: 'Waits for its turn', working: 'Works', idle: 'Idle' }
+const STATE = { asking: 'Asks you', stuck: 'Stuck', queued: 'Waiting for its turn', working: 'Working', idle: 'Idle' }
 const mods = e => (e.altKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.metaKey ? 4 : 0) | (e.shiftKey ? 8 : 0)
 function one(root, id, screen) {
   const key = id.replace(/!$/, '')
@@ -320,9 +320,10 @@ function one(root, id, screen) {
     root.firstChild.classList.toggle('off', !S.on)
     const hears = p.task || /^(t3|claude|codex):/.test(p.thread?.id)
     const terminal = /^(claude|codex):/.test(p.thread?.id)
-    put(says, [STATE[p.state], p.since && ago(p.since) !== 'now' && `for ${ago(p.since)}`].filter(Boolean).join(' ') + (p.says && p.state !== 'idle' && p.says !== STATE[p.state] ? `. ${p.says}` : ''))
+    const more = p.ask ? line(p.ask.title) : p.says
+    put(says, [STATE[p.state], p.since && ago(p.since) !== 'now' && `for ${ago(p.since)}`].filter(Boolean).join(' ') + (more && p.state !== 'idle' && more !== STATE[p.state] ? `. ${more}` : ''))
     says.classList.toggle('asks', !!p.ask)
-    take.hidden = img.hidden || !!p.ask
+    take.hidden = img.hidden
     take.classList.toggle('go', !p.ask)
     put(take, hand ? 'Hand back' : 'Take over')
     put(place, hand === 'yours' ? `${host(url)}. Yours now, and the agent waits. It sees what you leave on the page.` : hand ? 'It finishes a step. Then the page is yours.' : [host(url), p.login && `signed in with “${line(p.login)}”`].filter(Boolean).join(', '))

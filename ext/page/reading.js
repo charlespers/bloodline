@@ -108,6 +108,8 @@
       // Without the button that copies it.
       const text = ((n.querySelector('button') && n.querySelector('code')) || n).innerText.replace(/\n+$/, '')
       if (text.trim()) e.append(text)
+      // A text file wraps on the page too.
+      if (getComputedStyle(n).whiteSpace === 'pre-wrap') e.style.whiteSpace = 'pre-wrap'
     }
     walk(root, art, false)
     return pairs
@@ -127,7 +129,7 @@
   }
 
   const STYLE = `
-:host { all: initial; }
+:host { all: initial; direction: ltr; }
 dialog { --bg: var(--bl-bg, light-dark(#fcfcfb, #17181b)); --fg: var(--bl-fg, light-dark(#202124, #dcdee2)); --dim: var(--bl-muted, light-dark(#5d5e60, #a3a5a9)); --line: var(--bl-border, light-dark(#dcdcdc, #33353a)); --raise: var(--bl-bg-elev, light-dark(#f2f2f1, #202226)); --accent: var(--bl-accent, light-dark(#2459b3, #86aef5));
   color-scheme: light dark; box-sizing: border-box; position: fixed; inset: 0; width: 100vw; height: 100vh; max-width: none; max-height: none; margin: 0; padding: 0 0 40vh; border: 0; outline: 0; overflow: auto; overscroll-behavior: contain; background: var(--bg); color: var(--fg); font: 19px/1.62 'Source Serif 4', 'Noto Serif', Charter, Georgia, 'Liberation Serif', serif; text-align: start; scrollbar-width: thin; scrollbar-color: color-mix(in oklab, var(--fg) 25%, var(--bg)) transparent; }
 dialog.dark { color-scheme: dark; } dialog.light { color-scheme: light; }
@@ -153,7 +155,7 @@ img, svg, canvas { display: block; max-width: 100%; height: auto; margin: 0 auto
 figure > * { margin-bottom: 0.5em; } figcaption, caption { font: 14px/1.5 system-ui, 'Liberation Sans', sans-serif; color: var(--dim); text-align: start; }
 pre, code, samp { font-family: ui-monospace, 'JetBrainsMono Nerd Font', 'JetBrains Mono', 'Liberation Mono', monospace; font-size: 0.8em; font-variant-ligatures: none; }
 code { background: var(--raise); padding: 0.1em 0.3em; } pre { font-size: 14.5px; line-height: 1.5; background: var(--raise); padding: 14px 16px; overflow-x: auto; white-space: pre; tab-size: 4; } pre code { font-size: inherit; padding: 0; background: none; }
-.wide { overflow-x: auto; } table { border-collapse: collapse; font: 15px/1.45 system-ui, 'Liberation Sans', sans-serif; } th, td { padding: 6px 12px 6px 0; border-bottom: 1px solid var(--line); text-align: start; vertical-align: top; min-width: 3em; } th { font-weight: 600; } table img { margin: 0; }
+.wide { overflow-x: auto; } table { border-collapse: collapse; color: var(--fg); font: 15px/1.45 system-ui, 'Liberation Sans', sans-serif; } th, td { padding: 6px 12px 6px 0; border-bottom: 1px solid var(--line); text-align: start; vertical-align: top; min-width: 3em; } th { font-weight: 600; } table img { margin: 0; }
 .long :is(p, ul, ol, dl, figure, pre, .wide):not(:is(p, ul, ol, dl, figure, .wide) *) { content-visibility: auto; contain-intrinsic-height: auto 7em; }
 hr { border: 0; border-top: 1px solid var(--line); margin: 2em 0; } sup, sub { line-height: 0; font-size: 0.72em; } mark { background: none; color: inherit; font-weight: 600; } summary { cursor: pointer; }
 aside { position: absolute; left: calc(100% + 8px); width: 200px; font: 13px/1.45 system-ui, 'Liberation Sans', sans-serif; color: var(--dim); padding-inline-start: 10px; border-inline-start: 2px solid rgb(230 170 30 / 0.8); white-space: pre-wrap; overflow-wrap: anywhere; cursor: pointer; }

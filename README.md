@@ -60,7 +60,7 @@ return snap({ find: "comments" })   // an outline with refs; after a plain snap(
 
 **A browser of its own.** `bloodline browser`, or Bloodline in the launcher, opens a second browser with the panel in it. Choose a profile in [Move to Bloodline](docs/parts/MOVE.md) or start empty. Its tabs stand at the side. Right-click them for the top. Preview with `bloodline browser --import --from chrome --profile Work`. Repeat with `--yes` to move. After a move this only updates sign-in cookies.
 
-**Passwords.** `bloodline password --from-chrome` copies the passwords your Chrome has saved, `bloodline password add ADDRESS USER` adds one. Agents sign in with them on their own site without asking you, and only see the user name. What they send once signed in, you are asked about. They are encrypted with a key in your keyring.
+**Passwords.** `bloodline password --from-chrome` copies the passwords your Chrome has saved, `bloodline password add ADDRESS USER` adds one. See and forget them under **Set up → Sign-ins**. Agents can submit a simple sign-in form on the exact site without asking you. As with a [password manager](docs/parts/KEYS.md), the live page never receives the password. For scripts or codes use a sign-in window. What they send once signed in, you are asked about. They are encrypted with a key in your keyring.
 
 Alt+B opens the panel, Alt+K searches everything. On Hyprland they also work in web apps and link
 windows, where Chrome gives an extension no keys. Super+B works everywhere. How it works, and every operation: [docs/WORKSPACE.md](docs/WORKSPACE.md).
@@ -95,7 +95,7 @@ Before the first one, run `bloodline ws login.protect`. It makes a key in your k
 
 A site can look signed out and prompt a renewal after you let a task use the account. Check the site and who is waiting. Only the names on the final card can continue from that answer. Replacing the account elsewhere does not answer it. This does not restrict separate agents that can already use your saved logins.
 
-Secrets are filled in on one exact site and removed from output. Configure them in `~/.config/bloodline/config.json`:
+For a command-backed sign-in, fill the user name on the sign-in page first. `fillSecret` asks before submitting a simple form privately on that exact site. Configure them in `~/.config/bloodline/config.json`:
 
 ```json
 {

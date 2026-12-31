@@ -43,23 +43,18 @@ impl Default for Site {
 }
 
 impl Site {
-    pub fn ready(&self) -> bool {
-        Instant::now() >= *self.after.lock().unwrap()
+    pub fn ready(&self) -> Result<()> {
+        if Instant::now() >= *self.after.lock().unwrap() { Ok(()) } else { Err("This site asked us to wait. Try again later.".into()) }
     }
 
-    pub fn get(&self, url: &Url, args: &ReadArgs, end: Instant) -> Result<Response> {
+    pub fn get(&self, url: &Url, args: &ReadArgs, end: Instant, fox: bool) -> Result<Response> {
         check(url)?;
-        if !self.ready() {
-            return Err("This site asked us to wait. Try again later.".into());
-        }
+        self.ready()?;
         let sent = Instant::now();
-        let mut r = CLIENT
-            .as_ref()
-            .map_err(Clone::clone)?
-            .get(url.clone())
-            .timeout(end.saturating_duration_since(sent))
-            .send()
-            .map_err(|e| e.without_url().to_string())?;
+        let mut r =
+            CLIENT.as_ref().map_err(Clone::clone)?.get(url.clone()).timeout(end.saturating_duration_since(sent)).send().map_err(|e| {
+                if e.is_connect() { "Cannot connect. Check the address and server.".into() } else { e.without_url().to_string() }
+            })?;
         let status = r.status().as_u16();
         let h = r.headers();
         if matches!(status, 429 | 503) || h.contains_key(RETRY_AFTER) {
@@ -85,7 +80,8 @@ impl Site {
             h.get(CONTENT_TYPE).and_then(|h| h.to_str().ok()).unwrap_or("text/html").split(';').next().unwrap().trim().to_ascii_lowercase();
         let html = matches!(mime.as_str(), "text/html" | "application/xhtml+xml");
         if !html && !mime.starts_with("text/") && mime != "application/json" && !mime.ends_with("+json") {
-            return Err(format!("Cannot read {mime} as text (status {status})."));
+            let hint = if status == 200 { " For a file link use approve(locator,reason,{download:true})." } else { "" };
+            return Err(format!("Cannot read {mime} as text (status {status}).{hint}"));
         }
         let mut body = Vec::with_capacity(r.content_length().unwrap_or(8192).min(LIMIT as u64) as usize);
         r.by_ref().take(LIMIT as u64 + 1).read_to_end(&mut body).map_err(|e| e.to_string())?;
@@ -117,8 +113,11 @@ impl Site {
             }
         }
         // Some local development servers accept only a browser. Never retry a public refusal.
-        if status == 403 && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")) && self.ready() {
+        if status == 403 && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")) {
             return Ok(Response::Render("status 403"));
+        }
+        if fox && html && status == 200 {
+            return Ok(Response::Render("selected browser"));
         }
         // A part he names is that part and nothing else.
         let video = html && status == 200 && args.selector.is_none() && reel::shows(&body);
@@ -126,6 +125,9 @@ impl Site {
         if html {
             match markdown::extract(&mut page, url, args.selector.as_deref(), args.main, local)? {
                 markdown::Draw::Chrome if status == 200 => return Ok(Response::Render("page script")),
+                _ if status == 200 && page.content.trim_end_matches(['.', '…']).eq_ignore_ascii_case("loading") => {
+                    return Ok(Response::Render("loading screen"));
+                }
                 markdown::Draw::Offline => cache = None,
                 _ => {}
             }
@@ -137,13 +139,13 @@ impl Site {
             }
             reel::join(&mut page);
         }
-        Ok(Response::Page(Read { page, note: String::new() }, cache))
+        Ok(Response::Page(page, cache, String::new()))
     }
 }
 
 pub(super) enum Response {
     Redirect(Url),
-    Page(Read, Option<Fresh>),
+    Page(Page, Option<Fresh>, String),
     Render(&'static str),
 }
 

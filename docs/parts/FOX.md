@@ -13,7 +13,6 @@ Use `ref('e…').click()` with the number from the outline.
 `approve('a#file', 'Save the report', {download:true})`.
 Check the address and choose Download. Use the returned path.
 `read` opens public pages separately, without the thread's account.
-It fetches a page directly and opens Firefox only if the page needs its scripts.
 Markdown conversion still needs blood-browser.
 
 Tested with Firefox 162 on Linux. No window or extension. One temporary

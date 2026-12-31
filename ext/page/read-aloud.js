@@ -8,18 +8,6 @@
   let sentences = [];
   let state = { state: 'idle', index: 0, total: 0, speed: 1.0, backend: '', message: '' };
 
-  const sendMsg = (msg) =>
-    new Promise((resolve) => {
-      try {
-        chrome.runtime.sendMessage(msg, (res) => {
-          void chrome.runtime.lastError;
-          resolve(res || {});
-        });
-      } catch {
-        resolve({});
-      }
-    });
-
   function splitSentences(text) {
     const clean = String(text || '')
       .replace(/```[\s\S]*?```/g, ' Code block omitted. ')
@@ -40,7 +28,7 @@
     bar.style.bottom = '14px';
 
     const control = async (action, extra = {}) => {
-      const res = await sendMsg({ type: 'page.tts.control', action, ...extra });
+      const res = await UI.sendMsg({ type: 'page.tts.control', action, ...extra });
       if (res && res.ok && res.state) {
         state = res.state;
         if (state.state === 'idle') {
@@ -113,7 +101,7 @@
       UI && UI.toast('Nothing to read aloud');
       return { ok: false, error: 'Nothing to read aloud.' };
     }
-    const res = await sendMsg({
+    const res = await UI.sendMsg({
       type: 'page.tts.speak',
       sentences,
       speed: opts.speed || 1.0,
@@ -131,7 +119,7 @@
   }
 
   async function stop() {
-    await sendMsg({ type: 'page.tts.control', action: 'stop' });
+    await UI.sendMsg({ type: 'page.tts.control', action: 'stop' });
     UI && UI.unmount(SLOT);
     return { ok: true };
   }

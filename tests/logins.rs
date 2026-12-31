@@ -419,6 +419,9 @@ echo accepted >> checks"#,
     fs::write(h.dir.join("refuse"), "").unwrap();
     refused(&h, "login.limits.set", json!({}));
     refused(&h, "login.forget", json!({"name":"shop","confirm":"shop"}));
+    let saved = ws(&h, "password.add", json!({"site":h.url,"user":"ana","password":"stand-in"}));
+    refused(&h, "password.forget", saved);
+    assert_eq!(ws(&h, "password.list", json!({}))[0]["user"], "ana");
     assert!(h.dir.join("logins/shop.json").exists());
     has!(h.cli("a", &["session", "--engine", "chrome"]), "Engine: chrome");
     let out = h.run(
@@ -788,50 +791,34 @@ fn a_password_goes_only_into_its_own_site_and_is_never_told() {
         has!(own, "ana", &name);
         assert!(!own.contains("bank.example"), "{own}");
         let form = "await page.evaluate(()=>{document.body.innerHTML='<input id=p type=password>'});";
-        let typed = h.run(engine, &format!("await open('SITE');{form}await fillSecret('#p','{name}');return [await page.inputValue('#p'),await page.evaluate(()=>p.value.length)]"));
-        has!(typed, "14", &format!("[{name}]"));
+        let typed = h.run(engine, &format!("await open('SITE');{form}try{{await fillSecret('#p','{name}')}}catch(e){{console.log(e.message)}};return page.evaluate(()=> 'typed '+p.value.length)"));
+        has!(typed, "typed 0", "sign-in page");
         assert!(!typed.contains("NOT-A"), "{typed}");
         // The page says that it is somebody else.
         let lie = "await page.evaluate(()=>{Object.defineProperty(window,'origin',{value:'https://bank.example',configurable:true})});";
         let lied = h.run(engine, &format!("await open('SITE');{form}{lie}try{{await fillSecret('#p','bank.example')}}catch(e){{console.log(e.message)}};return page.evaluate(()=>'typed '+p.value.length)"));
         has!(lied, "typed 0", "It was not filled in");
     }
-    // In Chrome it gets in with that by itself, but only with that: what the page sends next asks.
-    let went = |thread: &str, form: &str| {
-        let form = format!(
-            "await page.evaluate(()=>{{document.body.innerHTML=`<form method=post action=/enter><input name=user value=ana><input id=p name=p type=password><button {form}>Sign in</button></form>`}});"
-        );
-        h.run(thread, &format!("await open('SITE');{form}await fillSecret('#p','{name}');await page.getByRole('button',{{name:'Sign in'}}).click();await sleep(300);return 'went on'"))
-    };
-    h.cli("in", &["session", "--engine", "chrome"]);
-    let said = went("in", "");
-    assert_eq!(h.seen("POST /enter"), 1, "{said}");
-    // Signed in, a password confirms something, and that is not for the agent to send.
-    let said = went("in", "");
-    assert_eq!(h.seen("POST /enter"), 1, "{said}");
-    // It doesn't go to another site, whatever the page makes of the form.
-    let other = Home::new(json!({}));
-    h.cli("out", &["session", "--engine", "chrome"]);
-    let said = went("out", &format!("formaction={}/enter", other.url));
-    assert_eq!((h.seen("POST /enter"), other.seen("POST")), (1, 0), "{said}");
-    // Many sites ask for the user name first. A task with full access sends nothing by itself but these two.
+    // A task cannot grant a write by putting a saved user name or a password field in a request.
     let task = "task-t~a~wide";
+    let other = Home::new(json!({}));
     h.cli(task, &["session", "--engine", "chrome"]);
     let said = h.run(
         task,
         &format!(
             "await open('SITE/login');await passwords();await page.evaluate(async()=>{{
-        const go=(to,body)=>fetch(to,{{method:'POST',body}}).catch(()=>{{}});
-        await go('/news','hello');await go('/name','user=ana-of-this-site');await go('/name2','user=ana-of-this-site');
-        document.body.innerHTML='<input id=p type=password>';
-    }});await fillSecret('#p','{name}');return page.evaluate(async()=>{{
-        const go=(to,body)=>fetch(to,{{method:'POST',body}}).catch(()=>{{}});
-        await go('/word',JSON.stringify({{password:p.value}}));await go('/word2',JSON.stringify({{password:p.value}}));return 'went on'
-    }})"
+            await fetch('/news',{{method:'POST',body:'user=ana-of-this-site'}}).catch(()=>{{}});
+            document.body.innerHTML='<form method=post action=/enter><input name=user><input id=p type=password name=p></form>'
+        }});try{{await fillSecret('#p','{name}')}}catch(e){{console.log(e.message)}}
+        return page.evaluate(async()=>{{
+            for (const to of ['/enter','{}/enter']) await fetch(to,{{method:'POST',body:p.value}}).catch(()=>{{}});
+            return 'typed '+p.value.length
+        }})",
+            other.url
         ),
     );
-    let sent = |path: &str| h.seen(&format!("POST {path}"));
-    assert_eq!(["/news", "/name", "/name2", "/word", "/word2"].map(sent), [0, 1, 0, 1, 0], "{said}");
+    has!(said, "typed 0", "simple sign-in form");
+    assert_eq!((h.seen("POST"), other.seen("POST")), (0, 0), "{said}");
     // Locked with the screen, there again with it. What he locked himself stays so.
     ws(&h, "desk.locked", json!({"locked":true}));
     has!(h.run("late", "await open('SITE'); return passwords()"), "locked");
@@ -881,4 +868,54 @@ fn passwords_come_from_his_chrome() {
     assert!(!said.contains("never.example") && !said.contains("chrome-pass"), "{said}");
     has!(run(&["password"]), "shop.example  ana");
     assert_eq!(before, fs::read(profile.join("Login Data")).unwrap());
+}
+
+#[test]
+fn password_import_never_guesses_a_browser_or_profile() {
+    let h = Home::new(json!({}));
+    script(&h, "secret-tool", r#"case "$1" in store) cat > "$0.key";; lookup) cat "$0.key";; esac"#);
+    let path = format!("{}:{}", h.dir.display(), std::env::var("PATH").unwrap());
+    let run = || h.command(&["password", "--from-chrome"]).env("HOME", &h.dir).env("PATH", &path).output().unwrap();
+    for dir in ["BraveSoftware/Brave-Browser/Default", "google-chrome/Default", "google-chrome/Profile 1"] {
+        let path = h.dir.join(".config").join(dir);
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join("History"), "").unwrap();
+    }
+    let out = run();
+    assert!(String::from_utf8_lossy(&out.stderr).contains("More than one profile"), "{out:?}");
+    fs::remove_dir_all(h.dir.join(".config/google-chrome")).unwrap();
+    let out = run();
+    assert!(String::from_utf8_lossy(&out.stderr).contains("No matching browser"), "{out:?}");
+}
+
+#[test]
+fn no_password_prompt_if_the_terminal_would_echo_it() {
+    let h = Home::new(json!({}));
+    service(&h);
+    script(&h, "stty", "exit 1");
+    let mut d = daemon(&h);
+    ws(&h, "login.protect", json!({}));
+    let bin = std::env::var("BLOODLINE").unwrap_or_else(|_| env!("CARGO_BIN_EXE_bloodline").into());
+    let out = std::process::Command::new("python3")
+        .env("BLOODLINE_HOME", &h.dir)
+        .env("PATH", format!("{}:{}", h.dir.display(), std::env::var("PATH").unwrap()))
+        .args([
+            "-c",
+            r#"
+import os,pty,sys,subprocess
+master,slave=pty.openpty()
+p=subprocess.Popen([sys.argv[1],'password','add','shop.example','ana'],stdin=slave,stderr=subprocess.PIPE)
+os.write(master,b'stand-in\n')
+print(p.communicate(timeout=10)[1])
+assert p.returncode!=0
+"#,
+            &bin,
+        ])
+        .output()
+        .unwrap();
+    let saved = ws(&h, "password.list", json!({}));
+    h.cli("", &["stop", "--force"]);
+    d.wait().unwrap();
+    assert!(out.status.success() && !String::from_utf8_lossy(&out.stdout).contains("Password:"), "{out:?}");
+    assert_eq!(saved, json!([]));
 }

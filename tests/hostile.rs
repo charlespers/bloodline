@@ -193,6 +193,7 @@ fn undo_needs_another_yes_and_does_not_believe_the_button() {
     for (name, path, after, expected, answer) in [
         ("api", "/posts", "", "delete", "yes"),
         ("replaced", "/posts", "", "delete", ""),
+        ("refreshed", "/posts", "", "delete", ""),
         (
             "new",
             "/posts",
@@ -227,7 +228,7 @@ fn undo_needs_another_yes_and_does_not_believe_the_button() {
             let fake = json!({"signed":version,"url":url,"cookies":[{"domain":"127.0.0.1","name":"test","value":"fake","path":"/"}]});
             std::fs::write(dir.join("local.json"), fake.to_string()).unwrap();
         };
-        if matches!(name, "api" | "replaced") {
+        if matches!(name, "api" | "replaced" | "refreshed") {
             account("one");
             has!(h.cli(name, &["session", "--login", "local"]), "Signed in with: local");
         }
@@ -246,8 +247,12 @@ fn undo_needs_another_yes_and_does_not_believe_the_button() {
         });
         let receipt = &call(&h, "receipt.list", json!({}))[0];
         assert_eq!(receipt["undo"].as_str().unwrap_or(""), expected, "{name} {receipt}");
-        if name == "replaced" {
+        if matches!(name, "replaced" | "refreshed") {
             account("two");
+            // As with an idle save, the session can already know about the replacement.
+            if name == "refreshed" {
+                has!(h.cli(name, &["session", "resume"]), "Signed in with: local");
+            }
             has!(h.cli("", &["ws", "receipt.undo", &json!({"id":receipt["id"]}).to_string()]), "sign-in changed");
         }
         if name == "stale" {

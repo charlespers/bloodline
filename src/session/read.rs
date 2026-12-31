@@ -1,9 +1,9 @@
 //! Public reads. One MCP result in request order, with individual pages as they finish.
 use super::*;
+use crate::browser::light;
 use crate::markdown::{self, Page};
 use crate::workspace::parts::engines::pick;
 use crate::workspace::parts::reel;
-use std::io::Write;
 use std::sync::LazyLock;
 use url::Url;
 #[path = "read/http.rs"]
@@ -14,23 +14,23 @@ static RENDER: LazyLock<String> = LazyLock::new(|| include_str!("read/render.js"
 #[derive(Default)]
 pub struct Pages {
     sites: Mutex<HashMap<String, Arc<http::Site>>>,
-    cache: Mutex<HashMap<String, (http::Fresh, Arc<Read>)>>,
+    cache: Mutex<HashMap<String, (http::Fresh, Arc<Page>)>>,
 }
 impl Pages {
     pub fn expire(&self) {
         self.cache.lock().unwrap().retain(|_, (f, _)| f.until > Instant::now());
-        self.sites.lock().unwrap().retain(|_, s| Arc::strong_count(s) > 1 || !s.ready());
+        self.sites.lock().unwrap().retain(|_, s| Arc::strong_count(s) > 1 || s.ready().is_err());
     }
     /// A block or a Forget must not leave a continuation of what it erased.
     pub fn clear(&self) {
         self.cache.lock().unwrap().clear();
     }
 
-    fn keep(&self, key: String, read: Arc<Read>, fresh: Option<http::Fresh>) {
+    fn keep(&self, key: String, read: Arc<Page>, fresh: Option<http::Fresh>) {
         let mut pages = self.cache.lock().unwrap();
         pages.remove(&key);
         let Some(fresh) = fresh.filter(|f| f.until > Instant::now()) else { return };
-        let size = |key: &String, r: &Read| key.capacity() + r.page.content.capacity() + r.page.title.capacity() + r.page.url.capacity();
+        let size = |key: &String, r: &Page| key.capacity() + r.content.capacity() + r.title.capacity() + r.url.capacity();
         let mut bytes = pages.iter().map(|(k, (_, r))| size(k, r)).sum::<usize>() + size(&key, &read);
         if size(&key, &read) > 16 << 20 {
             return;
@@ -58,11 +58,6 @@ fn address(s: &str) -> Result<Url> {
     Ok(url)
 }
 
-struct Read {
-    page: Page,
-    /// Fully formatted, like pick::Read's: blank, or " (read with Chrome: why)".
-    note: String,
-}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ReadArgs {
@@ -83,7 +78,7 @@ impl Progress<'_> {
     fn page(&self, count: usize, total: usize, text: &str) -> bool {
         let params = json!({"progressToken":self.meta["progressToken"], "progress":count, "total":total, "message":text});
         let notice = json!({"jsonrpc":"2.0","method":"notifications/progress","params":params});
-        writeln!(self.out.lock().unwrap(), "{notice}").is_ok()
+        crate::ask::send(self.out, notice.to_string())
     }
 }
 
@@ -164,42 +159,47 @@ impl Daemon {
             .map(|(_, r)| r.clone());
         if let Some(r) = kept {
             http::check(&url)?;
-            return Ok(Self::show(&r, args));
+            return Ok(Self::show(&r, args, ""));
         }
         let mut end = None;
         for hop in 0..=5 {
-            let site = self.pages.sites.lock().unwrap().entry(url.origin().ascii_serialization()).or_default().clone();
+            let origin = url.origin().ascii_serialization();
+            let site = self.pages.sites.lock().unwrap().entry(origin.clone()).or_default().clone();
             let fetch = || -> Result<http::Response> {
                 let end = *end.get_or_insert_with(|| Instant::now() + Duration::from_secs(12));
                 if Instant::now() >= end {
                     return Err("Timed out waiting to read.".into());
                 }
-                let response = site.get(&url, args, end)?;
+                let response = site.get(&url, args, end, fox)?;
                 let http::Response::Render(why) = response else { return Ok(response) };
                 http::check(&url)?;
-                let site = url.origin().ascii_serialization();
-                let remembered = (!fox).then(|| pick::choice(&self.workspace, &site)).flatten();
-                let engine = if fox { "firefox" } else { remembered.unwrap_or("chrome") };
-                let page = self.render(&url, args, engine)?;
-                if !fox {
-                    pick::remember_choice(&self.workspace, &url, engine, why);
+                site.ready()?;
+                if fox {
+                    return Ok(http::Response::Page(self.render(&url, args, "firefox")?, None, String::new()));
                 }
-                let reason = if remembered.is_some() { "worked here before".into() } else { why.to_string() };
-                Ok(http::Response::Page(Read { page, note: format!(" (read with {}: {reason})", name_of(engine)) }, None))
+                let remembered = pick::choice(&self.workspace, &origin);
+                let (engine, name) = match remembered {
+                    Some("blood") => ("blood", "Blood"),
+                    Some(light::NAME) => (light::NAME, "Lightpanda"),
+                    None if why == "loading screen" && paths::which(light::NAME).is_some() => (light::NAME, "Lightpanda"),
+                    _ => ("chrome", "Chrome"),
+                };
+                let page = self.render(&url, args, engine)?;
+                pick::remember_choice(&self.workspace, &url, engine, why);
+                let reason = if remembered.is_some() { "worked here before" } else { why };
+                Ok(http::Response::Page(page, None, format!(" (read with {name}: {reason})")))
             };
             let load = || self.reading.with(limit, || false, fetch);
-            let loaded = site.slots.with(2, || false, load).flatten().unwrap()?;
-            match loaded {
+            match site.slots.with(2, || false, load).flatten().unwrap()? {
                 http::Response::Redirect(next) => {
                     http::check(&next)?;
                     url = next
                 }
-                http::Response::Page(read, fresh) => {
+                http::Response::Page(read, fresh, note) => {
                     http::check(&url)?;
                     let read = Arc::new(read);
-                    let shown = Self::show(&read, args);
-                    let keep = fresh.filter(|_| hop == 0);
-                    self.pages.keep(key, read, keep);
+                    let shown = Self::show(&read, args, &note);
+                    self.pages.keep(key, read, fresh.filter(|_| hop == 0));
                     return Ok(shown);
                 }
                 http::Response::Render(_) => unreachable!(),
@@ -208,8 +208,7 @@ impl Daemon {
         Err("Too many redirects.".into())
     }
 
-    fn show(read: &Read, args: &ReadArgs) -> String {
-        let page = &read.page;
+    fn show(page: &Page, args: &ReadArgs, note: &str) -> String {
         let max = args.max.unwrap_or(8000);
         let rest = page.content.char_indices().nth(args.offset).map_or("", |(i, _)| &page.content[i..]);
         let mut end = rest.char_indices().nth(max).map_or(rest.len(), |(i, _)| i);
@@ -219,11 +218,11 @@ impl Daemon {
         {
             end = line
         }
-        let mut out = format!("# {}\n{}", if page.title.is_empty() { &page.url } else { &page.title }, page.url);
+        let mut out = if page.title.is_empty() { format!("# {}", page.url) } else { format!("# {}\n{}", page.title, page.url) };
         if page.status >= 400 {
             out += &format!(" (status {})", page.status)
         }
-        out += &read.note;
+        out += note;
         out.push_str("\n\n");
         out.push_str(&rest[..end]);
         if end < rest.len() {
@@ -244,7 +243,7 @@ impl Daemon {
         let code = format!("const url={}, selector={};\n{}", json!(url.as_str()), json!(args.selector), RENDER.as_str());
         let script = Script {
             code,
-            tab: None,
+            tab: Some("main".into()),
             cancelled: Arc::default(),
             end: Arc::new(Mutex::new(Instant::now() + Duration::from_secs(40))),
             job: String::new(),
@@ -263,14 +262,5 @@ impl Daemon {
         markdown::extract(&mut page, &at, args.selector.as_deref(), args.main, false)?;
         reel::join(&mut page);
         Ok(page)
-    }
-}
-
-fn name_of(engine: &str) -> &'static str {
-    match engine {
-        "chrome" => "Chrome",
-        "firefox" => "Firefox",
-        crate::browser::light::NAME => "Lightpanda",
-        _ => "Blood",
     }
 }

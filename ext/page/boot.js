@@ -116,9 +116,6 @@
       if (k === 'p') {
         e.preventDefault();
         need('point');
-      } else if (k === 'h') {
-        e.preventDefault();
-        need('handle-this');
       } else if (k === 'w') {
         e.preventDefault();
         need('eye');

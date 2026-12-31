@@ -1,14 +1,14 @@
 //! His passwords, for agents to sign in with. They lie in one file under the same key as the sign-ins. An agent sees names and user
 //! names for the site it is on, never a password: that goes from here into a field of exactly that site.
 use super::*;
-use crate::workspace::parts::desk::kin::source::Profile;
+use crate::workspace::parts::desk::kin::source::{self, Profile};
 use aes::cipher::{BlockDecrypt, KeyInit, generic_array::GenericArray};
 use paths::Result;
 use ring::pbkdf2;
 use serde::Serialize;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::Mutex;
 use zeroize::Zeroizing;
 
@@ -56,13 +56,10 @@ pub fn here(url: &str) -> Result<Value> {
     }
     Ok(load()?.iter().filter(|e| e.site == origin).map(|e| json!({"name":e.name,"user":e.user})).collect())
 }
-/// The password itself, for a field on that origin. None when no password has that name.
-pub fn fill(name: &str, origin: &str) -> Result<Option<Zeroizing<String>>> {
-    let Some(e) = load()?.into_iter().find(|e| e.name == name) else { return Ok(None) };
-    if e.site != origin || asks::blocked(origin) {
-        return Err(format!("the password \"{name}\" is for {}, and this field is on {origin}. It was not filled in", e.site));
-    }
-    Ok(Some(e.password))
+pub(super) fn fill(name: &str, origin: &str) -> Result<(String, Zeroizing<String>)> {
+    let entry =
+        load()?.into_iter().find(|e| e.name == name && e.site == origin).ok_or("Check passwords() for this site. It was not filled in.")?;
+    Ok((entry.user, entry.password))
 }
 fn put(all: &mut Vec<Entry>, site: String, user: String, password: Zeroizing<String>, from: Option<String>) -> Option<String> {
     if let Some(had) = all.iter_mut().find(|e| e.site == site && e.user == user) {
@@ -115,6 +112,8 @@ struct Name {
 pub fn forget(ws: &Arc<Workspace>, c: Caller, a: Value) -> Reply {
     user(c)?;
     let Name { name } = args(a)?;
+    vault::present(ws)?;
+    check::deletion()?;
     let _turn = TURN.lock().unwrap();
     let mut all = load()?;
     let before = all.len();
@@ -129,24 +128,15 @@ pub fn forget(ws: &Arc<Workspace>, c: Caller, a: Value) -> Reply {
 
 // ---- from Chrome
 /// Chrome keeps the word for its key in the keyring, under the name of the program.
-fn word(profile: &Profile) -> Result<Zeroizing<Vec<u8>>> {
+fn word(profile: &Profile) -> Result<Zeroizing<String>> {
     let app = match profile.browser {
         "chromium" | "ungoogled-chromium" => "chromium",
         "brave" => "brave",
         _ if profile.chromium().is_some() => "chrome",
         _ => return Err(format!("Passwords can't be copied from {} yet. Use bloodline password add.", profile.app)),
     };
-    let out = Command::new("timeout")
-        .args(["-k", "1", "5", "secret-tool", "lookup", "application", app])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .map_err(|e| e.to_string())?;
-    let mut word = Zeroizing::new(out.stdout);
-    if word.last() == Some(&b'\n') {
-        word.pop();
-    }
-    if word.is_empty() { Err("Chrome's key isn't in the keyring, or the keyring is locked.".into()) } else { Ok(word) }
+    keys::read("timeout", &["-k", "1", "5", "secret-tool", "lookup", "application", app])
+        .map_err(|_| "Chrome's key isn't in the keyring, or the keyring is locked.".into())
 }
 type Block = Zeroizing<[u8; 16]>;
 fn chromes(word: &[u8]) -> Block {
@@ -195,8 +185,18 @@ pub fn from_chrome(ws: &Arc<Workspace>, c: Caller, a: Value) -> Reply {
         return Err(Fault::new("locked", "Unlock sign-ins first. Run bloodline ws login.protect to set up storage."));
     }
     let From { profile, sites, not } = args(a)?;
-    let profile = bring::profile(profile.as_deref())?;
-    let key = chromes(&word(&profile)?);
+    let profile = match profile {
+        Some(path) => source::find(&path)?,
+        None => {
+            let mut profiles = source::profiles().into_iter().filter(|p| p.browser == "chrome");
+            let first = profiles.next().ok_or("No matching browser profile. See bloodline ws history.chrome.")?;
+            if profiles.next().is_some() {
+                return Err("More than one profile. Give password.bring a profile path from bloodline ws history.chrome.".into());
+            }
+            first
+        }
+    };
+    let key = chromes(word(&profile)?.as_bytes());
     let profile = profile.path;
     let temp = session::profile()?;
     let _turn = TURN.lock().unwrap();
@@ -286,19 +286,17 @@ pub fn command(words: &[String]) -> Result<bool> {
 fn hidden() -> Result<Zeroizing<String>> {
     use std::io::{IsTerminal, stdin};
     let shown = stdin().is_terminal();
-    let echo = |on: &str| {
-        if shown {
-            let _ = Command::new("stty").arg(on).status();
-        }
-    };
+    let echo = |mode| Command::new("stty").arg(mode).status().is_ok_and(|s| s.success());
     if shown {
+        if !echo("-echo") {
+            return Err("Cannot hide the password in this terminal. Nothing was read.".into());
+        }
         eprint!("Password: ")
     }
-    echo("-echo");
     let mut line = Zeroizing::new(String::new());
     let got = stdin().read_line(&mut line);
-    echo("echo");
     if shown {
+        echo("echo");
         eprintln!()
     }
     got.map_err(|e| e.to_string())?;

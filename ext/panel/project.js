@@ -39,9 +39,9 @@ function all(box) {
     title: 'Projects',
     draw() {
       const rows = [...S.projects.values()].sort((a, b) => a.name.localeCompare(b.name))
-      const parts = [['Projects', rows.filter(p => !p.archived)], ['Archived', rows.filter(p => p.archived)]].filter(x => x[1].length)
+      const parts = [['In use', rows.filter(p => !p.archived)], ['Archived', rows.filter(p => p.archived)]].filter(x => x[1].length)
       keyed(list, parts.length ? parts : [['', []]], x => x[0], ([name, rows], old) => {
-        if (!name) return old || h('p', { className: 'nothing' }, 'No projects yet. A project keeps a folder, its tasks, its routines and what agents should remember together.')
+        if (!name) return old || h('p', { className: 'nothing' }, 'No projects yet. A project keeps its folder, tasks, routines and memory together.')
         const node = old || h('section', { 'aria-label': name }, h('h2', {}, name), h('div'))
         keyed(node.lastChild, rows, p => p.id, item)
         return node

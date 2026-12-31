@@ -7,8 +7,8 @@
   if (!UI) return
   const [FRAME, CARD] = ['eye-frame', 'eye-card']
   UI.addSheet(`
-.bl-eye-box { position: fixed; pointer-events: none; border: 2px solid #2563eb; background: rgba(37, 99, 235, 0.1); border-radius: 3px; }
-.bl-eye-bar { position: fixed; top: 10px; left: 50%; transform: translateX(-50%); pointer-events: auto; background: var(--bl-bg); color: var(--bl-fg); border: 1px solid var(--bl-border); border-radius: 4px; box-shadow: var(--bl-shadow); padding: 5px 6px 5px 11px; display: flex; align-items: center; gap: 10px; font-size: 12px; white-space: nowrap; }
+.bl-eye-box { position: fixed; pointer-events: none; border: 2px solid var(--bl-accent); background: color-mix(in srgb, var(--bl-accent) 8%, transparent); }
+.bl-eye-bar { position: fixed; top: 10px; left: 50%; transform: translateX(-50%); pointer-events: auto; background: var(--bl-bg); color: var(--bl-fg); border: 1px solid var(--bl-border); box-shadow: var(--bl-shadow); padding: 5px 6px 5px 11px; display: flex; align-items: center; gap: 10px; font-size: 12px; white-space: nowrap; }
 .bl-eye-now { font-size: 17px; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .bl-eye-now.long { font-size: 13px; font-weight: 400; }
 .bl-eye-says { font-size: 12px; color: var(--bl-muted); min-height: 2.7em; overflow-wrap: anywhere; }

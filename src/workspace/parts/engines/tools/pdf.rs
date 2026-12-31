@@ -2,10 +2,14 @@
 // build a URL, or turn a link into permission to visit another site.
 use super::*;
 
-pub(super) fn wanted(words: &str) -> bool {
+pub(super) fn wanted(words: &str, page: &url::Url) -> bool {
     static FILES: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r"(?i)\b(pdfs?|invoices?|bills?|statements?|receipts?|rechnungen|vat|mwst|netto)\b").unwrap());
-    FILES.is_match(words)
+    words.lines().filter(|line| FILES.is_match(line)).any(|line| {
+        let mut named = Named::default();
+        named.add(page, line, &Value::Null, false);
+        named.exact || !line.contains("://")
+    })
 }
 
 const LINKS: &str = r#"(()=>{

@@ -1,10 +1,11 @@
 //! The Model Context Protocol, spoken by the daemon itself. What an agent starts only passes lines on.
+use crate::ask::send;
 use crate::daemon::{Answer, Daemon};
 use crate::paths::Result;
 use crate::workspace::{Caller, parts::apps};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json, value::RawValue};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader};
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -39,17 +40,13 @@ struct Request<'a> {
 }
 
 pub fn serve(caller: UnixStream, daemon: Arc<Daemon>) {
-    let Ok(out) = caller.try_clone() else { return };
-    let out = Arc::new(Mutex::new(out));
-    let send = |out: &Mutex<UnixStream>, message: String| {
-        let _ = out.lock().unwrap().write_all((message + "\n").as_bytes());
-    };
-    let mut lines = BufReader::new(caller).lines().map_while(|l| l.ok());
+    let out = Arc::new((caller, Mutex::new(())));
+    let mut lines = BufReader::new(&out.0).lines().map_while(|l| l.ok());
     let Some(hello) = lines.next().and_then(|l| serde_json::from_str::<Hello>(&l).ok()) else { return };
     // After an update, the first to connect while nothing is under way starts the new version.
     let ready = !newer(&hello.version) || !daemon.leave_if_idle();
     if !ready {
-        daemon.stop()
+        daemon.stop();
     }
     send(&out, json!({ "ready": ready }).to_string());
     if !ready {
@@ -82,7 +79,7 @@ pub fn serve(caller: UnixStream, daemon: Arc<Daemon>) {
                     send(&out, reply(id.get(), "result", result))
                 }
                 Err(message) => send(&out, reply(id.get(), "error", json!({ "code": -32601, "message": message }))),
-            }
+            };
             if method == "bloodline/stop" && daemon.leaving() {
                 process::exit(0)
             }
@@ -148,7 +145,9 @@ fn answer(daemon: &Daemon, method: &str, params: &Value) -> Result<Value> {
                 }
                 thread::sleep(Duration::from_millis(20))
             }
-            daemon.stop();
+            if !daemon.stop() {
+                return Err("Stopped, but some sessions were not saved. See daemon.log.".into());
+            }
             json!({})
         }
         _ => return Err(format!("Unknown method: {method}")),

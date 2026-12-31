@@ -108,7 +108,7 @@ export function open(root, id, screen) {
     others.hidden = !more.length
     keyed(others.lastChild, more, r => r.id, asked)
     if (!all.length && more.length) return list.replaceChildren(), void (list._nodes = null)
-    if (!all.length) return list.replaceChildren(h('p', { className: 'nothing' }, S.on ? 'Nothing is watched yet. Open a page, press the button above, and click a price, a “sold out”, a status or a number.' : 'Not connected.')), void (list._nodes = null)
+    if (!all.length) return list.replaceChildren(h('p', { className: 'nothing' }, S.on ? 'Nothing is watched yet. Open a page, press the button and click a price, a “sold out” or a number.' : 'Not connected.')), void (list._nodes = null)
     list.querySelector(':scope > .nothing')?.remove()
     // What happened first, then the newest. It stays in its place while he looks.
     const order = all.sort((a, b) => b.made - a.made)

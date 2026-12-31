@@ -8,7 +8,7 @@ use crate::session::{self, Engines, Secrets, Session, Tab};
 use crate::workspace::parts::{
     asks::{self, Kind},
     engines,
-    logins::{bring, check, human, lost, passwords, who},
+    logins::{bring, check, human, keys, lost, passwords, who},
     receipts, wall,
 };
 use rquickjs::{CatchResultExt, Context, Function, Module, Runtime, Value as Js, WriteOptions, prelude::MutFn};
@@ -16,7 +16,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json, value::RawValue};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::process::Command;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, LazyLock, Mutex, mpsc};
@@ -63,6 +62,7 @@ pub struct Outcome {
     pub text: String,
     /// It was cancelled or reached its end.
     pub stopped: bool,
+    pub state_changed: bool,
     pub images: Vec<Picture>,
     pub notes: Vec<String>,
     pub place: String,
@@ -103,6 +103,9 @@ const MOST_PICTURES: usize = 64 << 20;
 const CANCELLED: &str = "This job was cancelled.";
 
 pub fn run(script: &Script, session: &Mutex<Session>, engines: &Engines, events: Events) -> Outcome {
+    // Compile while the first browser starts, not after it has opened its tab.
+    static FIRST: std::sync::Once = std::sync::Once::new();
+    FIRST.call_once(|| drop(std::thread::Builder::new().spawn(|| LazyLock::force(&PAGE))));
     let mut out = Outcome::default();
     let mut made = Vec::new(); // tabs that end with this run
     let end = attempt(script, session, engines, events, &mut out, &mut made);
@@ -130,9 +133,10 @@ pub fn run(script: &Script, session: &Mutex<Session>, engines: &Engines, events:
             }
         }
     }
-    if !made.is_empty()
-        && let Some(browser) = s.browser()
-    {
+    if let Some(browser) = s.browser().filter(|_| !made.is_empty()) {
+        if out.stopped && browser.holds {
+            made.iter().for_each(|tab| browser.tell(Some(&tab.session), "Page.stopLoading", json!({})));
+        }
         made.iter().for_each(|tab| s.keep_storage(tab));
         let popups = session::opened_by(&browser, &made);
         made.iter().map(|t| &t.target).chain(&popups).for_each(|t| s.close_tab(t));
@@ -153,18 +157,6 @@ pub fn run(script: &Script, session: &Mutex<Session>, engines: &Engines, events:
         out.place.clear()
     }
     out
-}
-/// A secret as it is, and as it looks in an address, in JSON and in the source of a page.
-fn forms(value: &str) -> Vec<String> {
-    let html = value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-    let json = json!(value).to_string();
-    let form: String = url::form_urlencoded::byte_serialize(value.as_bytes()).collect();
-    let mut all = vec![value.into(), json[1..json.len() - 1].into(), html.replace('"', "&quot;"), html, form.replace('+', "%20"), form];
-    all.push(url::Url::parse_with_params("http://x", [("", value)]).map_or(String::new(), |u| u.query().unwrap_or("=")[1..].into()));
-    all.sort_by_key(|v: &String| std::cmp::Reverse(v.len()));
-    all.dedup();
-    all.retain(|v| !v.is_empty());
-    all
 }
 fn redact(secrets: &Secrets, text: &str) -> String {
     secrets.lock().unwrap().iter().fold(text.into(), |t, (value, name)| t.replace(value, &format!("[{name}]")))
@@ -209,7 +201,7 @@ fn attempt(
         if (s.temporary || login.is_some()) && guard && browser.holds {
             browser.draft(&tab.target)?;
         }
-        json!({ "target": tab.target, "session": tab.session, "state": state, "reopen": reopen, "blood": s.engine() == "blood", "firefox": s.engine()=="firefox", "login": login, "guard": guard, "task":task, "free": free }).to_string()
+        json!({ "target": tab.target, "session": tab.session, "state": state, "reopen": reopen, "blood": s.engine() == "blood", "firefox": s.engine()=="firefox", "light": s.engine()=="lightpanda", "login": login, "guard": guard, "task":task, "free": free }).to_string()
     };
 
     let runtime = Runtime::new().map_err(|e| e.to_string())?;
@@ -286,6 +278,7 @@ fn attempt(
 
     let work = Work {
         browser: &browser,
+        context_id: &context_id,
         session,
         engines,
         script,
@@ -422,18 +415,15 @@ fn attempt(
         s.close()
     }
     *made = work.made.take();
-    let end: End = serde_json::from_str(&result?).map_err(|e| e.to_string())?;
+    let mut end: End = serde_json::from_str(&result?).map_err(|e| e.to_string())?;
     let images = work.images.take();
     out.images = end.images.iter().filter_map(|i| images.get(*i).filter(|p| !p.data.is_empty()).cloned()).collect();
     let mut s = session.lock().unwrap();
-    if let Some(after) = &end.state {
+    if let Some(after) = end.state.take() {
+        out.state_changed = after != state;
         // Only what this run changed, as others may have run beside it.
         s.saved.state.retain(|k, _| !state.contains_key(k) || after.contains_key(k));
-        for (k, v) in after {
-            if state.get(k) != Some(v) {
-                s.saved.state.insert(k.clone(), v.clone());
-            }
-        }
+        s.saved.state.extend(after.into_iter().filter(|(k, v)| state.get(k) != Some(v)));
     } else {
         out.notes.push("state holds something that isn't plain data, so its changes were not kept.".into())
     }
@@ -476,7 +466,6 @@ fn allowed(ask: &Ask, chrome: bool) -> Result<()> {
         "Input.dispatchKeyEvent",
         "Input.dispatchMouseEvent",
         "Input.insertText",
-        "Network.getCookies",
         "Network.setBypassServiceWorker",
         "Page.createIsolatedWorld",
         "Page.getFrameTree",
@@ -504,6 +493,7 @@ fn give<'js>(ctx: &rquickjs::Ctx<'js>, name: &str, f: rquickjs::Result<Function<
 /// What scripts ask of us rather than of the page.
 struct Work<'a> {
     browser: &'a Arc<Browser>,
+    context_id: &'a str,
     session: &'a Mutex<Session>,
     engines: &'a Engines,
     script: &'a Script,
@@ -706,7 +696,7 @@ impl Work<'_> {
                                 let note = match status.recv_timeout(Duration::from_secs(2)) {
                                     Ok((n, headers)) => {
                                         if released.is_ok() && (200..300).contains(&n) && h.method == "POST" && granted.is_none() {
-                                            probe.after(&asks.ws, &h, &headers, &receipt, &secrets, &facts);
+                                            probe.after(&asks.ws, &h, &headers, &receipt, &secrets, pin);
                                         }
                                         format!("{} reply: HTTP {n}. Check the page for the result.", h.method)
                                     }
@@ -971,6 +961,10 @@ impl Work<'_> {
             }
             "taskPage" => {
                 let mut s = self.session.lock().unwrap();
+                if s.engine() == crate::browser::light::NAME && a.starts_with("http") {
+                    self.browser.sources.lock().unwrap().insert(self.tab.borrow().session.clone(), a.clone());
+                    return Ok(String::new());
+                }
                 s.sealed |= a.is_empty();
                 self.browser.page_access(&self.tab.borrow().target, a, s.read_only(), s.temporary || s.saved.login.is_some())
             }
@@ -1028,21 +1022,16 @@ impl Work<'_> {
                 self.session.lock().unwrap().close_tab(a);
                 Ok(String::new())
             }
-            "secret" => self.secret(a, b),
-            "passwords" => {
-                let all = passwords::here(a)?;
-                // Many sites ask for the user name first, on a page of its own.
-                let (target, new) = (self.tab.borrow().target.clone(), self.signs_in());
-                let page = session::url_of(self.browser, &target);
-                if new && session::origin(&page).is_some() && session::origin(&page) == session::origin(a) && paths::sign_in(&page) {
-                    all.as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|e| e["user"].as_str())
-                        .for_each(|u| self.browser.enter(&target, &page, u))
+            "cookies" => {
+                // Even HttpOnly cookies come back here. Never give the script their values to log, transform or save in state.
+                let mut jar = self.browser.call(Some(&self.tab.borrow().session), "Network.getCookies", json!({}), session::SOON)?;
+                for cookie in jar["cookies"].as_array_mut().into_iter().flatten() {
+                    cookie["value"] = "(hidden)".into();
                 }
-                Ok(all.to_string())
+                Ok(jar["cookies"].to_string())
             }
+            "secret" => self.secret(a, b, c),
+            "passwords" => Ok(passwords::here(&session::url_of(self.browser, &self.tab.borrow().target))?.to_string()),
             other => Err(format!("unknown operation {other}")),
         }
     }
@@ -1118,46 +1107,20 @@ impl Work<'_> {
         Ok(outline::limit(&lines, max, hint))
     }
 
-    fn secret(&self, name: &str, origin: &str) -> Result<String> {
-        let config = paths::config()?;
-        let Some(secret) = config.secrets.get(name) else {
-            let missing = || format!("There is no secret \"{name}\". Names for this page: await passwords().");
-            let value = passwords::fill(name, origin)?.ok_or_else(missing)?;
-            let new = self.signs_in();
-            let typed = self.typed(name, &value)?;
-            if new {
-                self.browser.enter(&self.tab.borrow().target, origin, &value)
-            }
-            return Ok(typed);
-        };
-        let local =
-            ["http://localhost", "http://127.0.0.1"].iter().any(|l| secret.origin == *l || secret.origin.starts_with(&format!("{l}:")));
-        if secret.origin != origin || !(secret.origin.starts_with("https://") || local) {
-            return Err(format!("the secret \"{name}\" is for {}, and this field is on {origin}. It was not filled in", secret.origin));
-        }
-        let (program, args) = secret.command.split_first().ok_or_else(|| format!("The secret \"{name}\" has no command."))?;
-        // It may be asking someone to unlock a keyring who isn't there.
-        let (script, end) = (self.script, Instant::now() + Duration::from_secs(30));
-        let got = paths::output(Command::new(program).args(args), || script.over() || Instant::now() > end);
-        let failed = || format!("The command for the secret \"{name}\" failed.");
-        let got = got.ok().filter(|o| o.status.success()).ok_or_else(failed)?;
-        let value = String::from_utf8(got.stdout).map_err(|_| "The secret isn't text.")?.trim_end_matches(['\r', '\n']).to_string();
-        if value.is_empty() {
-            return Err(format!("The secret \"{name}\" is empty."));
-        }
-        self.typed(name, &value)
-    }
-    /// Whether nobody is signed in here yet. Where somebody is, a password confirms something, and that he is asked about.
-    fn signs_in(&self) -> bool {
+    fn secret(&self, name: &str, origin: &str, user: &str) -> Result<String> {
+        let tab = self.tab.borrow().clone();
+        let page = session::url_of(self.browser, &tab.target);
+        let url = login::destination(&page)?;
         let s = self.session.lock().unwrap();
-        !(s.saved.his || s.saved.login.is_some() || s.temporary || s.read_only())
-    }
-    fn typed(&self, name: &str, value: &str) -> Result<String> {
-        // Whoever types a password is signed in as him from then on.
+        if url.origin().ascii_serialization() != origin || s.saved.his || s.saved.login.is_some() || s.temporary || s.read_only() {
+            return Err("Use a signed-out, writable session on the exact site. It was not filled in.".into());
+        }
+        drop(s);
+        let jar = keys::agent(self.script, &url, name, user, || !self.script.over() && session::url_of(self.browser, &tab.target) == page)?;
         let mut s = self.session.lock().unwrap();
-        s.now_his(&self.tab.borrow())?;
-        s.secrets.lock().unwrap().extend(forms(value).into_iter().map(|v| (v, name.into())));
-        Ok(value.into())
+        s.now_his(&tab)?;
+        self.browser.call(None, "Storage.setCookies", json!({"browserContextId":self.context_id,"cookies":jar}), session::SOON)?;
+        Ok(String::new())
     }
 }
 fn told(tab: &Tab) -> Value {

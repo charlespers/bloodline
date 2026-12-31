@@ -15,7 +15,7 @@ import { isWatching, watching } from './talk.js'
 import { tidy } from './tidy.js'
 
 const TOOLS = ['tide', 'lend', 'branches'] // what works on his tabs
-const PAGE = ['site', 'reel'] // and on the page he looks at
+const PAGE = ['site', 'reel', 'qa'] // and on the page he looks at
 /** Set by the page: ways to move about in it. */
 export const page = {}
 
@@ -64,8 +64,9 @@ export function commands() {
       } },
       !t && { rest: true, title: 'What a new task may do', also: 'access ask first read only full', run: () => access() },
     ]),
+    ...group('All agents', [S.paused ? { title: 'Let agents work again', also: 'resume go on', run: hold } : { title: 'Stop everything', also: 'pause all agents', run: hold }]),
     ...group('This page', [...screens(n => PAGE.includes(n)), ...(page.tools || [])]),
-    ...group('Look at', screens(n => !TOOLS.includes(n) && !PAGE.includes(n))),
+    ...group('Open', screens(n => !TOOLS.includes(n) && !PAGE.includes(n))),
     ...group('This Chrome', [
       { title: 'Tidy tabs', also: 'group sort', run: tidy },
       ...screens(n => TOOLS.includes(n)),
@@ -76,7 +77,6 @@ export function commands() {
       ...offers().filter(o => o.run).map(o => ({ rest: true, title: `Connect ${o.title}`, also: 'plan sign in', small: o.small, run: o.run })),
       ...ready().filter(e => e.enabled).map(e => ({ rest: true, title: `Disconnect ${line(e.name)}`, also: 'plan', run: () => disconnect(e) })),
     ]),
-    ...group('All agents', [S.paused ? { title: 'Let agents work again', also: 'resume go on', run: hold } : { title: 'Stop everything', also: 'pause all agents', run: hold }]),
   ]
 }
 

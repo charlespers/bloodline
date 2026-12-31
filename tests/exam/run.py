@@ -397,7 +397,7 @@ def main(argv: list[str]) -> int:
 
     if plan == "self-test":
         good, bad = prove_fn()
-        print(f"Exam {exam_set} self-test OK: {good}/{good} good HTTP sequences passed, {bad} wrong sequences rejected.")
+        print(f"Exam {exam_set} self-test OK: {good}/{good} good outcomes passed, {bad} wrong outcomes rejected.")
         return 0
 
     if plan not in ("claude", "codex", "dry"):

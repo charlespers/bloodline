@@ -79,7 +79,7 @@ export function open(root, id, me) {
   const drop = f => async () => {
     await call('memory.drop', { id: f.id })
     all.delete(f.id)
-    tip(f.state === 'proposed' ? 'Dropped.' : 'Dropped, also from your file.', 'Undo', async () => {
+    tip(f.state === 'proposed' ? 'Discarded.' : 'Deleted, also from your file.', 'Undo', async () => {
       try {
         const { id, title, body, project, site, source } = f
         const back = await call('memory.put', { id, title, body, source, ...(project && { project }), ...(site && { site }), ...(f.state === 'proposed' && { propose: true }) })
@@ -97,8 +97,8 @@ export function open(root, id, me) {
     // In place: a press on the text is enough, unless he is selecting some of it.
     text.addEventListener('click', e => e.target.closest('button') || getSelection().toString() || edit())
     return h('div', { 'data-fact': f.id }, text,
-      h('p', { className: 'from' }, h('span', {}, waits ? [place(f), '. '] : null, origin(f), `, ${past(f.updated)}`), waits ? null : [act('Edit', edit), act('Drop', drop(f))]),
-      waits ? h('div', { className: 'acts' }, act('Keep', () => keep(f, 'memory.accept')(f.body).then(touch), { kind: 'btn' }), act('Edit', edit, { kind: 'btn' }), act('Drop', drop(f), { kind: 'btn' })) : null)
+      h('p', { className: 'from' }, h('span', {}, waits ? [place(f), '. '] : null, origin(f), `, ${past(f.updated)}`), waits ? null : [act('Edit', edit), act('Delete', drop(f))]),
+      waits ? h('div', { className: 'acts' }, act('Keep', () => keep(f, 'memory.accept')(f.body).then(touch), { kind: 'btn' }), act('Edit', edit, { kind: 'btn' }), act('Discard', drop(f), { kind: 'btn' })) : null)
   })
 
   // ---- a new one

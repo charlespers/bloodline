@@ -13,11 +13,8 @@
 .eye .one-eye p { margin: 0; overflow-wrap: anywhere; }
 .eye .one-eye .dim, .eye .one-eye small { color: var(--dim); font-size: 12px; }
 .eye .one-eye small.bad { color: var(--bad); }
-.eye .one-eye input { border: 0; border-bottom: 1px solid var(--edge); background: none; padding: 3px 0; width: 100%; outline: 0; font-size: 14px; }
-.eye .one-eye input:focus { border-color: var(--accent); box-shadow: 0 1px 0 var(--accent); }
 .eye .one-eye label { display: grid; gap: 4px; }
 .eye .one-eye ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; font-size: 12px; }
 .eye .one-eye li { display: grid; grid-template-columns: 15ch minmax(0, 1fr); gap: 8px; }
 .eye .one-eye li time { color: var(--dim); font-variant-numeric: tabular-nums; }
 .eye .one-eye .acts { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0; }
-.eye .one-eye .btn { padding: 4px 10px; font-size: 13px; }

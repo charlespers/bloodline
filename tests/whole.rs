@@ -99,7 +99,7 @@ impl Front {
     }
     fn restart(&mut self, h: &Home) {
         assert_eq!(unsafe { libc::kill(h.status()["pid"].as_i64().unwrap() as i32, libc::SIGKILL) }, 0);
-        pause(150);
+        h.wait_for_stop();
         *self = Self::start(h)
     }
     fn answer(&mut self, q: &Value) {

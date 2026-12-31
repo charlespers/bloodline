@@ -156,7 +156,7 @@ fn checks(place: &Place) -> Vec<(&'static str, Found)> {
         Some(Err(Is::Not(why))) => all.push(("desktop", Not(why))),
         _ => {}
     }
-    let answers = as_chrome(place);
+    let answers = as_chrome(place).and_then(|answer| crate::client::outdated().map(|_| answer));
     let called = answers.is_ok().then(|| bridge::once("desk.profiles", json!({}))).and_then(Result::ok);
     all.push(("answer", or(answers, "bloodline stop --force")));
     if let Some(profiles) = called {
@@ -170,7 +170,6 @@ fn checks(place: &Place) -> Vec<(&'static str, Found)> {
     all
 }
 
-/// The two keys that Chrome gives to its address bar, and lets only the user move.
 fn keys(place: &Place) -> Vec<(&'static str, Found)> {
     let id = place.id().unwrap_or_default();
     let mut set = Vec::new();
@@ -184,7 +183,7 @@ fn keys(place: &Place) -> Vec<(&'static str, Found)> {
         }
     }
     let there = |command: &str| set.iter().find(|(_, c)| c == command).map(|(key, _)| Fine(key.clone()));
-    [("key: panel", "_execute_action", "Ctrl+E"), ("key: find", "find", "Ctrl+K")]
+    [("key: panel", "_execute_action", "Alt+B"), ("key: find", "find", "Alt+K")]
         .map(|(name, command, key)| {
             (name, there(command).unwrap_or(Not(format!("Not set. In Chrome, open chrome://extensions/shortcuts and press {key} there."))))
         })

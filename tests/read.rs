@@ -235,3 +235,50 @@ fn a_placeholder_in_the_middle_of_other_text_is_not_a_result() {
     let got = h.cli("a", &["read", &addr]);
     assert!(got.contains("Remaining: 264 litres today"), "{got}");
 }
+
+#[test]
+fn untitled_reads_give_the_address_once() {
+    let h = Home::new(json!({}));
+    let url = format!("{}/long", h.url);
+    let text = h.cli("a", &["read", &url, "--max", "100"]);
+    assert_eq!(text.matches(&url).count(), 1, "{text}");
+    assert!(text.contains("Paragraph 1"));
+}
+
+#[test]
+fn a_dead_site_suggests_checking_the_address() {
+    let h = Home::new(json!({}));
+    let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", closed.local_addr().unwrap());
+    drop(closed);
+    let text = h.cli("a", &["read", &url]);
+    assert!(text.contains("connect") && text.contains("address"), "{text}");
+}
+
+#[test]
+fn a_binary_read_explains_how_to_get_the_file() {
+    let h = Home::new(json!({}));
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/bill.pdf", server.local_addr().unwrap());
+    thread::spawn(move || {
+        let (mut s, _) = server.accept().unwrap();
+        BufReader::new(&s).lines().map_while(Result::ok).take_while(|s| !s.is_empty()).for_each(drop);
+        write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Length: 5\r\n\r\n%PDF-").unwrap();
+    });
+    let text = h.cli("a", &["read", &url]);
+    assert!(text.contains("application/pdf") && text.contains("download:true"), "{text}");
+}
+
+#[test]
+fn retry_after_also_stops_a_second_get_in_a_browser() {
+    let h = Home::new(json!({}));
+    let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let calls = hits.clone();
+    let addr = site(move |_, _| {
+        calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        (200, "Retry-After: 120\r\n".into(), "<p>Loading</p>".into())
+    });
+    let text = h.cli("a", &["read", &addr]);
+    assert_eq!(hits.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert!(text.contains("asked us to wait"), "{text}");
+}

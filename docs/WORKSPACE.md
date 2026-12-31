@@ -1,14 +1,14 @@
 # The workspace
 
-What you see of your agents, on Linux: a panel in your own Chrome, questions you can answer from anywhere, tasks on your own AI plans, routines, memory. All of it lives in the bloodline daemon. Chrome, the bar, the command line and MCP are views.
+On Linux the panel, bar, command line and MCP share a daemon for tasks, questions, routines and memory.
 
 ## Decided
 
-1. **His own Chrome plus an extension.** No browser of our own. Chrome 159 already has vertical tabs, tab groups and split view, and an extension can control the last two. So a task with tabs in his Chrome is a tab group, and we build no second tab list.
-2. **The daemon owns everything that lasts.** Extension storage is a cache for the first paint.
-3. **Steps in his name happen in bloodline's Chrome**, where the outgoing request can be held and shown to him. In his own tabs the extension reads, and fills in what he can see. It never presses Send, Pay, Publish or Delete there. No `debugger` permission, because it puts a warning bar on every window.
-4. **His AI plans run only through the official, signed-in tools** (`claude`, `codex`, `agy`). Nobody reads, copies or passes on their tokens. Work that starts by itself uses a plan only after he has turned that on for the routine, having seen the vendor's rule. Checks for "did it change" never use a model.
-5. **Installed by policy**, in a file of our own with `ExtensionInstallForcelist`. Never set `ExtensionSettings`: Omarchy 4 does, and Chrome keeps only one of the two.
+1. **One extension** in [his browser](parts/KIN.md) or in [Bloodline’s separate profile](parts/MOVE.md). A task with tabs in his browser uses a tab group.
+2. **The daemon keeps the workspace.** Extension storage also holds local settings, pending changes and [reading positions](parts/home.md).
+3. **Agent browser actions** use separate sessions. Chrome can hold an outgoing request for review. The extension can read and fill his own tabs without the `debugger` permission. Even filling a field can trigger a request.
+4. **Plans** use signed-in tools. Local models and paid APIs are separate choices (see [Records and errors](#records-and-errors)). Unattended plan use needs permission. Change checks need no model.
+5. **Setup** uses its own policy file with `ExtensionInstallForcelist`, not `ExtensionSettings`. The [store package](../packaging/store.md) is separate.
 6. **Honest limits.** Any program running as him can reach the sockets and files. We keep honest agents from mistakes, and hostile pages from giving orders. We don't claim more.
 
 ## Hostile text
@@ -33,7 +33,7 @@ One JSON object per line on `bloodline.front`, or through `bloodline native-host
 
 ```
 {"id":1,"op":"task.list","arg":{}}            → {"id":1,"ok":[…]}  or  {"id":1,"error":{"code":"missing","message":"…"}}
-{"id":2,"op":"watch","arg":{"scopes":["tasks","asks","task:t1"]}} → {"id":2,"ok":{"protocol":1,"version":"…","seq":41}}
+{"id":2,"op":"watch","arg":{"scopes":["tasks","asks","task:t1"]}} → {"id":2,"ok":{"protocol":1,"version":"…","seq":41,"forgot":null}}
 {"seq":42,"scope":"tasks","kind":"task","id":"t1","now":{…}}     a change that is in the store; now is null when it is gone
 {"scope":"task:t1","live":{"message":7,"add":"some te"}}          passing: text as it is written, never stored in this form
 ```
@@ -49,7 +49,7 @@ Fields below are JSON keys, not positional arguments. `?` means optional, `[]` a
 | Operation | Mode | Arguments | Value of `ok` |
 | --- | --- | --- | --- |
 | `hello` | P | profile? (Chrome id, up to 64 bytes); first message | {protocol,own}; own says that it is the browser of `bloodline browser`; no reply without a call id. First profile allowed, others may get `unpaired` |
-| `watch` | P | scopes[] (nonempty; trailing * matches prefixes) | {protocol,version,seq,forgot}; replaces the preceding watch. `forgot` is when something was last erased: throw away every copy kept from before it, also on a live change of kind `forgot` in `tasks` |
+| `watch` | P | scopes[] (nonempty; trailing * matches prefixes) | {protocol,version,seq,forgot}; replaces the preceding watch. `forgot` is when something was last erased (null if never): throw away every copy kept from before it, also on a live change of kind `forgot` in `tasks` |
 | `show.list` | R | — | [{name,url,status,running,due}] recorded jobs. Front only, like all that follow. See parts/SHOW.md |
 | `show.get` | R | name | {name,url,steps[],run,status,schedule,due,rows[],shared} |
 | `show.save` | W | name, url, steps[{kind,label,row?,input?}] | {}. Kinds: click, submit, link, and with an input text, email, date (YYYY-MM-DD), number, select, file (blob) |
@@ -317,7 +317,7 @@ Fields below are JSON keys, not positional arguments. `?` means optional, `[]` a
 - **Several accounts of one tool**: Where Omarchy keeps several accounts for Claude Code, Codex or Grok, each is a plan of its own with its own yes. The active one keeps the plain id (`claude`), another is `claude@KEY`. Bloodline starts the official program with that account's own folder and never opens the sign-in itself. A task stays with the account it began on, also when Omarchy's active account changes. If the account is gone or signed out, the task fails rather than moving to another. To sign in again: `omarchy agent account add --reauth KEY TOOL`.
 - **Antigravity** needs a full-access project task and a Google AI Pro or Ultra plan with paid credits off or at zero. Bloodline asks `agy` for both before every connection. **Grok** needs a full-access user task and answers one question per task.
 - **Engine** {id,name,state,why,enabled,login,models:[],usage,path?,checked?,account?,retryAt?}. States: ready, missing, signed-out, blocked. Usage may be null or {primary,secondary,at}; each available window has usedPercent, resetsAt and minutes, possibly null. Only connected ready plans can be chosen automatically. The task shows the choice in `engine`. Prefer the last user plan used, then list order. Antigravity needs an explicit full-access project. Never fall back from an explicit plan.
-- Access is read, guard (default), or full. For Claude and Codex tasks, read allows only addresses in the message. Guard checks each address. Even full cannot approve a press. The task can ask a free question or request one named button on the page it just read. Only the held request can produce a receipt. A proposal never sends anything.
+- `task.new` defaults to guard when access is omitted. For Claude and Codex, read restricts public reads to named addresses. Guard can also ask for a site and remember the answer for this task. See [Local sign-ins](#local-sign-ins) for personal tasks with full access. A proposal never sends anything.
 - Panel `data.attach` is an array of tabs {kind:"tab",title,url,text:blobId,selection?,unread?}, groups {kind:"group",title,tabs:[]}, or references {kind:"task"/"project"/"note"/"fact"/"page",id}, the last three by the id from memory.search (page: a snapshot). Use whole text/plain blobs. A tab includes selection first. A task supplies its title and last finished answer, a project its name and memory pack. Up to 64 items, 16 KiB each, 64 KiB combined with expanded `data.skills` (an array of names). Missing and shortened items produce task notes. A missing skill fails the turn. Only explicit user choices start skills.
 - Message `data` may contain a text excerpt `page:{url,text}`, `attachments:[{name,text}]`, `schema` and `review`. A task also gets its project and memory pack in instructions. The preview binds message content and destination, not changing memory. Answer data can include engine, model, requested, session, turn, tokens:{input,output}, total and checked rows.
 - **Receipt** {id,answer,task,source,made,request:[[label,value]],state,status,ended,resolved,check}. State: pending, sent, failed, unknown or not-sent, and unsent in the list of a task. Status is HTTP status or null. A missing response, including a restart after release, means unknown, not failure. Check the site before resolving. **Claim** {resource,owner,expires,waiting:[]}.
@@ -348,19 +348,18 @@ In the panel a letter acts only on a question: where there is no field in sight,
 
 ## The extension
 
-`ext/`, plain ES modules with no build step and no framework. Manifest V3. The id is fixed by a key.
+`ext/`: plain ES modules, Manifest V3. Setup signs with a machine key; the development id is not the installed id.
 
 | File | Holds | Owner |
 | --- | --- | --- |
-| `manifest.json`, `sw.js`, `link.js` | permissions, commands, the connection to the daemon (`call(op, arg)`, `watch(scopes, onChange)`, reconnects) | panel |
+| `manifest.json`, `sw.js`, `link.js` | permissions, commands and daemon connection (`call(op, arg)`, `watch(...scopes)`, `onChange(callback)`, reconnects) | panel |
 | `task.html/js/css`, `panel/*` | the one page, used as side panel, tab and small window | panel |
 | `groups.js` | tab groups for tasks | panel |
 | `home.html/js/css`, `home-sw.js`, `page/middle.js`, `page/middle-key.js` | the new tab of the Bloodline browser, and what notices pages left halfway | first page |
 | `panel/grow.js` | long answers as they are written: see [parts/panel-speed.md](parts/panel-speed.md) | panel |
-| `panel/screens.js`, `panel/{routines,memory,history,skills,safety,leaving}.js` | the pages beside tasks and questions, each loaded when first opened. A file exports `open(root, id, screen)`; its own style sheet is a `link` it adds to the head. `rest: true` puts it under "Everything else" in the menu | one owner each |
+| `panel/screens.js` | loads each screen on first use and calls its `open(root, id, screen)`; `rest: true` puts it under “Everything else” | one owner each |
 | `panel/know.js`, `panel/know.css` | what the pages for memory, history, skills and permissions share: loading again on a change, rows that survive typing, differences | those pages |
 | `visits.js` | records what he read, once he has turned it on in this Chrome | history page |
-| `panel/screens.js`, `panel/{routines,project,memory,skills,safety}.js` | the pages beside tasks and questions, each loaded when first opened. A file exports `open(root, id, screen)`; its own style sheet is a `link` it adds to the head | one owner each |
 | `eye.js`, `eye-read.js`, `eye-sw.js`, `panel/eye.js`, `panel/eyes.js` | "Tell me when": pointing at something, what can be seen of a page (also used by the daemon), the worker’s half, the list, and its rows on the first page | watched pages |
 | `panel/due.js`, `panel/say.js`, `panel/routine-form.js`, `panel/records.js` | which routines need him (for the first page), the reader that turns a sentence into a routine, the fields to set one up or change it, and rows as a table | routines |
 | `page/reel.js`, `panel/reel*.js` | what is said in a video: finding its captions, and the page for them ([reel](parts/reel.md)) | videos |
@@ -372,7 +371,7 @@ In the panel a letter acts only on a question: where there is no field in sight,
 | `page/*` | what runs in web pages: selection bar, capture, reading, tables, translation | page tools |
 | `sw-page.js` | the worker's half of the page tools, imported by `sw.js` as one line | page tools |
 
-Every page connects by itself with `chrome.runtime.connectNative("io.bloodline")`; the worker keeps one connection for groups. Colours come from CSS variables that `desk` fills from the Omarchy theme; the page has its own light and dark defaults.
+Panel views and the worker connect to `io.bloodline` through `link.js`. The panel has light and dark defaults when `desk` supplies no theme.
 
 ## Done means
 
@@ -393,7 +392,7 @@ Run `bloodline ws login.status`, then `bloodline ws login.protect` from the sign
 
 Passwords are in `passwords/all`, under the same key. On a page an agent calls `passwords()` and gets names and user names for exactly that origin. `fillSecret(locator, name)` types one without telling the agent, and answers never contain it. There is no question: whoever adds a password lets every agent of his use it. Where nobody is signed in yet, the one request that carries it goes to that site too, and so does one with the user name from a sign-in page. From then on the session is his: whatever else it sends needs a yes. The page itself gets what is typed, and code an agent runs in that page could read the field. A task in the panel has no `fillSecret`. It uses saved sign-ins, with **Full access** without a question when your message names the site and one account fits. Watch `logins` for changes. A workspace backup excludes these files. If moving the folder yourself, keep the original keyring and logins/.key-id together. A second machine without the matching key cannot read it. Do not remove the key or its id.
 
-A task he starts in the panel or from the address bar has full access unless he picks less. One from a page, an agent or a routine doesn’t. A task in the panel with full access has the same browser as an agent in a terminal: `run` with his saved sign-ins (`login`) and passwords, without a question. It is told the names and sites of both. It counts for requests in his own words only, not for routines, waits or what an agent sends. What such a task sends is held and shown as always. Without full access `run` refuses and `read` and `press` are what there is. Taking full access back cancels a script under way.
+A task he starts in the panel, on the new tab or from the address bar has full access unless he picks less. One from a page, an agent or a routine doesn’t. A task in the panel with full access has the same browser as an agent in a terminal: `run` with his saved sign-ins (`login`) and passwords, without a question. It is told the names and sites of both. It counts for requests in his own words only, not for routines, waits or what an agent sends. What such a task sends is held and shown as always. Without full access `run` refuses and `read` and `press` are what there is. Taking full access back cancels a script under way.
 
 Only the named sign-ins and enrolled browser thread files are encrypted. Jobs and approval pictures are counted, not moved. Chats, old backups, browser caches, swap and processes running as you are not protected by this key. Use disk encryption. In an isolated headless BLOODLINE_HOME without a desktop bus or display, legacy HTTP 127.0.0.1 test fixtures can still be plain until enrollment. Never use real accounts there.
 

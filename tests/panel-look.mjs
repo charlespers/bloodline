@@ -157,6 +157,35 @@ test('LOOK every word can be read in his themes, nothing is wider than the panel
     }
   }
 })
+test('LOOK a code block after a list stands below it, once', async (d, c) => {
+  const t = d.task({ title: 'How', state: 'done' })
+  d.say(t.id, 'agent', '- One\n- Two\n\n```sh\nnpm test\n```\n\nThat is all.\n\n1. Run this:\n```\nls\n```\n2. Look')
+  const p = await c.open(`task.html?id=${t.id}`, [360, 800])
+  await until('the answer', () => p.run(`!!document.querySelector('.said ol')`))
+  assert.deepEqual(await p.run(`[...document.querySelectorAll('.said figure')].map(f => [f.querySelector('code').textContent, f.closest('li') ? 'in' : 'below'])`), [['npm test', 'below'], ['ls', 'in']])
+  assert.equal(await p.run(`document.querySelectorAll('.said ol > li').length`), 2)
+})
+test('LOOK what a choice means is read whole, and what stops everything is in sight', async (d, c) => {
+  d.engines = [plan()]
+  d.ask()
+  const p = await c.open('task.html?panel', [360, 760])
+  await until('the plan', async () => /Claude/.test(await p.text('#model')))
+  await p.click('#access')
+  assert.deepEqual(await p.run(`[...document.querySelectorAll('.pop small')].filter(e => e.scrollWidth > e.clientWidth).map(e => e.textContent)`), [])
+  await p.key('Escape')
+  await p.click('#more')
+  assert(await p.run(`(() => { const e = [...document.querySelectorAll('.pop .row')].find(e => /Stop everything/.test(e.textContent)).getBoundingClientRect(); return e.bottom < document.querySelector('.pop').getBoundingClientRect().bottom })()`))
+})
+test('LOOK with large letters no word is broken and nothing sticks out', async (d, c) => {
+  d.projects.set('p1', { id: 'p1', name: 'Shop', folder: null, archived: false })
+  for (const at of ['setup', 'history', 'project&of=p1', 'far']) {
+    const p = await c.open('task.html?screen=' + at, [180, 800])
+    await sleep(700)
+    assert.equal(await p.run(`talk.scrollWidth - talk.clientWidth`), 0, at)
+    assert.deepEqual(await p.run(`[...document.querySelectorAll('summary .name, dt, .field > label, .field > .name')].filter(e => { const r = new Range(); return [...(e.firstChild?.data || '').matchAll(/\\w+/g)].some(w => (r.setStart(e.firstChild, w.index), r.setEnd(e.firstChild, w.index + w[0].length), r.getClientRects().length > 1)) }).map(e => e.textContent)`), [], at)
+    await p.close()
+  }
+})
 test('LOOK a no is no fault, and what broke does not stand under what is done', async (d, c) => {
   const no = d.task({ title: 'Answer Priya', state: 'failed', line: 'Not sent: you said no.' })
   d.say(no.id, 'user', 'Answer Priya: 24 months', { state: 'cut' })

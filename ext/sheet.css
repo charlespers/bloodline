@@ -12,8 +12,8 @@ body[data-view='sheet'] #talk > * { max-width: none; }
 
 #only { display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 7px var(--side); font-size: 12px; color: var(--dim); position: sticky; inset-inline-start: 0; }
 #only:empty { display: none; }
-#only button { text-decoration: underline; text-underline-offset: 2px; }
-#only button:hover { color: var(--fg); }
+#only button { color: var(--accent); }
+#only button:hover { text-decoration: underline; }
 
 #grid { border-collapse: separate; border-spacing: 0; min-width: 100%; }
 #grid :is(th, td) { padding: 6px 12px; border-bottom: 1px solid var(--line); border-inline-end: 1px solid var(--line); min-width: 11ch; max-width: 34ch; vertical-align: top; position: relative; }
